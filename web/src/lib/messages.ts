@@ -86,6 +86,8 @@ export const messages: Record<string, string> = {
   'the limits for requests are too high': 'Los límites de peticiones son demasiado altos',
   'the volume goes from 0 to 1': 'El volumen va de 0 a 1',
   'built-in presets cannot be changed': 'Los preajustes incluidos no se pueden cambiar',
+  'a playlist uses this preset': 'Una lista usa este preajuste',
+  'there is no such sound preset': 'Ese preajuste de sonido no existe',
   'the sound schedule of a station uses this preset':
     'El horario de sonido de una estación usa este preajuste',
   '{} must be between {} and {}': '{} debe estar entre {} y {}',

@@ -14,6 +14,7 @@ class Live {
   alerts = $state.raw<S['Alert'][]>([])
   library = $state.raw<S['LibraryStats'] | null>(null)
   meters = $state.raw<S['Meters'] | null>(null)
+  spectrum = $state.raw<S['Spectrum'] | null>(null)
   /** Counts up when something has to be loaded again. */
   queues = new SvelteMap<number, number>()
   requests = new SvelteMap<number, number>()
@@ -67,7 +68,7 @@ class Live {
       this.#socket.onclose = null
       this.#socket.close()
     }
-    const query = this.metered ? `?meters=${this.metered}` : ''
+    const query = this.metered ? `?meters=${this.metered}&spectrum=${this.metered}` : ''
     const base = location.origin.replace(/^http/, 'ws')
     const socket = new WebSocket(`${base}/api/v1/events${query}`)
     this.#socket = socket
@@ -75,18 +76,18 @@ class Live {
     socket.onmessage = (m) => this.#handle(JSON.parse(m.data) as S['Event'])
     socket.onclose = () => {
       this.connected = false
-      this.meters = null
+      this.meters = this.spectrum = null
       this.#retry = Math.min(this.#retry + 1, 6)
       // The status also reveals whether the session has ended.
       setTimeout(() => this.refresh(), 500 * this.#retry)
     }
   }
 
-  /** Receive level meters of a station while a page shows them. */
+  /** Receive level meters and the spectrum of a station while a page shows them. */
   meter(station: number | null) {
     if (this.metered === station) return
     this.metered = station
-    this.meters = null
+    this.meters = this.spectrum = null
     if (this.#socket) this.connect()
   }
 
@@ -142,6 +143,9 @@ class Live {
         break
       case 'meters':
         if (e.station === this.metered) this.meters = e.meters
+        break
+      case 'spectrum':
+        if (e.station === this.metered) this.spectrum = e.spectrum
         break
     }
   }

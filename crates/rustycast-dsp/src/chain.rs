@@ -5,7 +5,8 @@ use crate::eq::{Eq, HighPass};
 use crate::limiter::Limiter;
 use crate::loudness::LoudnessMeter;
 use crate::multiband::Multiband;
-use crate::settings::{COMP_BANDS, DspSettings};
+use crate::settings::{COMP_BANDS, DspSettings, EQ_BANDS};
+use crate::spectrum::{Analyzer, Spectrum};
 use crate::stereo::Stereo;
 use crate::{Ramp, gain_to_db};
 
@@ -22,11 +23,16 @@ pub struct Meters {
     pub momentary_lufs: f32,
     pub short_term_lufs: f32,
     pub agc_gain_db: f32,
+    /// What the dynamics of the equalizer add to the gain of every band.
+    pub eq_change_db: [f32; EQ_BANDS],
+    /// Level around the frequency of every dynamic band, which its threshold is compared with.
+    pub eq_level_db: [f32; EQ_BANDS],
     pub band_reduction_db: [f32; COMP_BANDS],
     pub limiter_reduction_db: f32,
 }
 
 /// The complete processing chain of one station.
+#[derive(Clone)]
 pub struct Chain {
     settings: DspSettings,
     high_pass: HighPass,
@@ -39,6 +45,7 @@ pub struct Chain {
     loudness: LoudnessMeter,
     input_peak: f32,
     output_peak: f32,
+    analyzer: Option<Box<Analyzer>>,
 }
 
 fn peak(audio: &[f32]) -> f32 {
@@ -58,6 +65,7 @@ impl Chain {
             loudness: LoudnessMeter::new(),
             input_peak: 0.0,
             output_peak: 0.0,
+            analyzer: None,
             settings,
         }
     }
@@ -99,7 +107,10 @@ impl Chain {
 
         self.high_pass.process(audio);
         self.agc.process(audio);
-        self.eq.process(audio);
+        let mut before = [0.0f32; CHUNK];
+        let before = &mut before[..audio.len()];
+        before.copy_from_slice(audio);
+        self.eq.process(audio, before);
         self.multiband.process(audio);
         self.stereo.process(audio);
 
@@ -115,6 +126,21 @@ impl Chain {
         self.limiter.process(audio);
         self.output_peak = self.output_peak.max(peak(audio));
         self.loudness.add(audio);
+        if let Some(analyzer) = &mut self.analyzer {
+            analyzer.add(before, audio);
+        }
+    }
+
+    /// Starts or stops the preparations for [`Self::spectrum`]. Starting needs memory.
+    pub fn analyze(&mut self, on: bool) {
+        if on != self.analyzer.is_some() {
+            self.analyzer = on.then(Box::default);
+        }
+    }
+
+    /// Spectrum of the last moments, before the equalizer and after everything.
+    pub fn spectrum(&mut self) -> Option<Spectrum> {
+        self.analyzer.as_mut().map(|a| a.spectrum())
     }
 
     /// Current readings. Peaks and limiter reduction cover the time since the previous call.
@@ -125,6 +151,8 @@ impl Chain {
             momentary_lufs: self.loudness.momentary(),
             short_term_lufs: self.loudness.short_term(),
             agc_gain_db: if self.settings.bypass { 0.0 } else { self.agc.gain_db() },
+            eq_change_db: if self.settings.bypass { [0.0; EQ_BANDS] } else { self.eq.change_db() },
+            eq_level_db: self.eq.level_db(),
             band_reduction_db: self.multiband.reduction_db(),
             limiter_reduction_db: self.limiter.take_reduction_db(),
         }

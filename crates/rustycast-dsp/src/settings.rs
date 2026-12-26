@@ -22,6 +22,22 @@ pub struct EqBand {
     pub freq: f32,
     pub gain_db: f32,
     pub q: f32,
+    #[serde(default)]
+    pub dynamic: EqDynamics,
+}
+
+/// Lets the gain of a band move while the music is loud around its frequency.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct EqDynamics {
+    /// Without effect on a notch, which has no gain.
+    pub enabled: bool,
+    /// How far the gain moves at most. Negative values turn loud parts down.
+    pub range_db: f32,
+    /// Level around the frequency of the band from which the gain begins to move.
+    pub threshold_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -130,6 +146,18 @@ impl Default for HighPassSettings {
     }
 }
 
+impl Default for EqDynamics {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            range_db: -6.0,
+            threshold_db: -30.0,
+            attack_ms: 10.0,
+            release_ms: 150.0,
+        }
+    }
+}
+
 impl Default for AgcSettings {
     fn default() -> Self {
         Self {
@@ -153,6 +181,7 @@ impl Default for EqSettings {
             freq,
             gain_db: 0.0,
             q: 1.0,
+            dynamic: EqDynamics::default(),
         });
         bands[0].kind = EqKind::LowShelf;
         bands[0].q = 0.7;
@@ -275,6 +304,11 @@ impl DspSettings {
             check(format!("eq.bands[{i}].freq"), b.freq, 20.0, 20_000.0)?;
             check(format!("eq.bands[{i}].gain_db"), b.gain_db, -24.0, 24.0)?;
             check(format!("eq.bands[{i}].q"), b.q, 0.1, 18.0)?;
+            let d = &b.dynamic;
+            check(format!("eq.bands[{i}].dynamic.range_db"), d.range_db, -24.0, 24.0)?;
+            check(format!("eq.bands[{i}].dynamic.threshold_db"), d.threshold_db, -80.0, 0.0)?;
+            check(format!("eq.bands[{i}].dynamic.attack_ms"), d.attack_ms, 0.5, 500.0)?;
+            check(format!("eq.bands[{i}].dynamic.release_ms"), d.release_ms, 10.0, 3_000.0)?;
         }
         let x = self.multiband.crossovers;
         check("multiband.crossovers[0]", x[0], 40.0, 16_000.0)?;

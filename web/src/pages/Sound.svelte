@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Headphones, Save, Square, Trash2, Undo2 } from '@lucide/svelte'
+  import { Headphones, ListMusic, Save, Square, Trash2, Undo2 } from '@lucide/svelte'
   import { onDestroy } from 'svelte'
   import { api, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
@@ -28,6 +28,7 @@
   let name = $state('')
   const dirty = $derived(d !== null && JSON.stringify(d) !== saved)
   const m = $derived(live.meters)
+  let analyzer = $state(localStorage.getItem('spectrum') !== 'off')
   const custom = $derived(presets.find((p) => !p.builtin && p.name === station.preset))
 
   function take(sound: S['Sound']) {
@@ -147,6 +148,16 @@
       </div>
     {/if}
   </div>
+  {#if station.playlist_sound}
+    {const own = $derived(station.playlist_sound)}
+    <section class="panel flex items-center gap-3 p-4" role="status">
+      <ListMusic size={20} class="shrink-0 text-soft" />
+      <div>
+        <h2>{t('sound.playlist', { name: own.name, preset: presetName(own.preset) })}</h2>
+        <p class="hint">{t('sound.playlist_hint')}</p>
+      </div>
+    </section>
+  {/if}
   {#if dirty}<p class="hint" role="status">{t('sound.unsaved')}</p>{/if}
 
   <section
@@ -175,8 +186,13 @@
   </section>
 
   <section class="panel grid gap-4 p-4 {d.bypass ? 'opacity-60' : ''}">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2>{t('sound.eq')}</h2>
+    <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+      <h2 class="grow">{t('sound.eq')}</h2>
+      <Check
+        label={t('sound.analyzer')}
+        bind:checked={analyzer}
+        onchange={() => localStorage.setItem('spectrum', analyzer ? 'on' : 'off')}
+      />
       <Check
         label={t('enabled')}
         bind:checked={d.eq.enabled}
@@ -184,7 +200,15 @@
         onchange={changed}
       />
     </div>
-    <EqGraph eq={d.eq} highPass={d.high_pass} bind:selected disabled={locked} onchange={changed} />
+    <EqGraph
+      eq={d.eq}
+      highPass={d.high_pass}
+      bind:selected
+      disabled={locked}
+      onchange={changed}
+      spectrum={analyzer ? live.spectrum : null}
+      change={m?.eq_change_db}
+    />
     {#if d.eq.bands[selected]}
       {const b = $derived(d.eq.bands[selected]!)}
       <div class="grid items-end gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -232,6 +256,77 @@
           disabled={locked}
           onchange={changed}
         />
+      </div>
+      <div class="grid gap-3 rounded-lg border border-line p-4">
+        <Check
+          label={t('sound.dynamic')}
+          hint={t('sound.dynamic_hint')}
+          bind:checked={b.dynamic.enabled}
+          disabled={locked || b.kind === 'notch'}
+          onchange={changed}
+        />
+        {#if b.dynamic.enabled && b.kind !== 'notch'}
+          <div class="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Slider
+              label={t('sound.range')}
+              bind:value={b.dynamic.range_db}
+              min={-24}
+              max={24}
+              step={0.5}
+              unit="dB"
+              disabled={locked}
+              onchange={changed}
+            />
+            <Slider
+              label={t('sound.threshold')}
+              bind:value={b.dynamic.threshold_db}
+              min={-80}
+              max={0}
+              step={0.5}
+              unit="dB"
+              disabled={locked}
+              onchange={changed}
+            />
+            <Slider
+              label={t('sound.attack')}
+              bind:value={b.dynamic.attack_ms}
+              min={0.5}
+              max={500}
+              step={0.5}
+              unit="ms"
+              log
+              disabled={locked}
+              onchange={changed}
+            />
+            <Slider
+              label={t('sound.release')}
+              bind:value={b.dynamic.release_ms}
+              min={10}
+              max={3000}
+              step={1}
+              unit="ms"
+              log
+              disabled={locked}
+              onchange={changed}
+            />
+          </div>
+          <div class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+            <Meter
+              label={t('sound.level')}
+              value={m?.eq_level_db[selected]}
+              min={-80}
+              max={0}
+              mark={b.dynamic.threshold_db}
+            />
+            <Meter
+              label={t('sound.change')}
+              value={m?.eq_change_db[selected]}
+              min={-24}
+              max={24}
+              from={0}
+            />
+          </div>
+        {/if}
       </div>
     {/if}
     <p class="hint">{t('sound.eq_hint')}</p>

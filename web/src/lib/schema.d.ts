@@ -1777,6 +1777,13 @@ export interface components {
              * @default {
              *       "bands": [
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 40,
              *           "gain_db": 0,
@@ -1784,6 +1791,13 @@ export interface components {
              *           "q": 0.699999988079071
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 80,
              *           "gain_db": 0,
@@ -1791,6 +1805,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 160,
              *           "gain_db": 0,
@@ -1798,6 +1819,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 315,
              *           "gain_db": 0,
@@ -1805,6 +1833,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 630,
              *           "gain_db": 0,
@@ -1812,6 +1847,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 1250,
              *           "gain_db": 0,
@@ -1819,6 +1861,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 2500,
              *           "gain_db": 0,
@@ -1826,6 +1875,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 5000,
              *           "gain_db": 0,
@@ -1833,6 +1889,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 10000,
              *           "gain_db": 0,
@@ -1840,6 +1903,13 @@ export interface components {
              *           "q": 1
              *         },
              *         {
+             *           "dynamic": {
+             *             "attack_ms": 10,
+             *             "enabled": false,
+             *             "range_db": -6,
+             *             "release_ms": 150,
+             *             "threshold_db": -30
+             *           },
              *           "enabled": true,
              *           "freq": 16000,
              *           "gain_db": 0,
@@ -1937,6 +2007,7 @@ export interface components {
             track: number;
         };
         EqBand: {
+            dynamic?: components["schemas"]["EqDynamics"];
             enabled: boolean;
             /** Format: float */
             freq: number;
@@ -1946,12 +2017,49 @@ export interface components {
             /** Format: float */
             q: number;
         };
+        /** @description Lets the gain of a band move while the music is loud around its frequency. */
+        EqDynamics: {
+            /**
+             * Format: float
+             * @default 10
+             */
+            attack_ms: number;
+            /**
+             * @description Without effect on a notch, which has no gain.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Format: float
+             * @description How far the gain moves at most. Negative values turn loud parts down.
+             * @default -6
+             */
+            range_db: number;
+            /**
+             * Format: float
+             * @default 150
+             */
+            release_ms: number;
+            /**
+             * Format: float
+             * @description Level around the frequency of the band from which the gain begins to move.
+             * @default -30
+             */
+            threshold_db: number;
+        };
         /** @enum {string} */
         EqKind: "bell" | "low_shelf" | "high_shelf" | "notch";
         EqSettings: {
             /**
              * @default [
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 40,
              *         "gain_db": 0,
@@ -1959,6 +2067,13 @@ export interface components {
              *         "q": 0.699999988079071
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 80,
              *         "gain_db": 0,
@@ -1966,6 +2081,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 160,
              *         "gain_db": 0,
@@ -1973,6 +2095,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 315,
              *         "gain_db": 0,
@@ -1980,6 +2109,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 630,
              *         "gain_db": 0,
@@ -1987,6 +2123,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 1250,
              *         "gain_db": 0,
@@ -1994,6 +2137,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 2500,
              *         "gain_db": 0,
@@ -2001,6 +2151,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 5000,
              *         "gain_db": 0,
@@ -2008,6 +2165,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 10000,
              *         "gain_db": 0,
@@ -2015,6 +2179,13 @@ export interface components {
              *         "q": 1
              *       },
              *       {
+             *         "dynamic": {
+             *           "attack_ms": 10,
+             *           "enabled": false,
+             *           "range_db": -6,
+             *           "release_ms": 150,
+             *           "threshold_db": -30
+             *         },
              *         "enabled": true,
              *         "freq": 16000,
              *         "gain_db": 0,
@@ -2075,6 +2246,12 @@ export interface components {
             station: number;
             /** @enum {string} */
             type: "meters";
+        } | {
+            spectrum: components["schemas"]["Spectrum"];
+            /** Format: int64 */
+            station: number;
+            /** @enum {string} */
+            type: "spectrum";
         };
         Exclude: {
             /** Format: int64 */
@@ -2241,6 +2418,10 @@ export interface components {
             /** Format: float */
             agc_gain_db: number;
             band_reduction_db: number[];
+            /** @description What the dynamics of the equalizer add to the gain of every band. */
+            eq_change_db: number[];
+            /** @description Level around the frequency of every dynamic band, which its threshold is compared with. */
+            eq_level_db: number[];
             /** Format: float */
             input_peak_db: number;
             /** Format: float */
@@ -2611,6 +2792,11 @@ export interface components {
             /** @default shuffled */
             order: components["schemas"]["Order"];
             /**
+             * @description `id` of the sound preset for its tracks. Without one, the sound of the station applies.
+             * @default null
+             */
+            preset: string | null;
+            /**
              * Format: int32
              * @default 0
              */
@@ -2625,6 +2811,14 @@ export interface components {
              * @default []
              */
             windows: components["schemas"]["Window"][];
+        };
+        PlaylistSound: {
+            /** @description Name of the playlist. */
+            name: string;
+            /** Format: int64 */
+            playlist: number;
+            /** @description Name of the preset. */
+            preset: string;
         };
         PresetChoice: {
             /** @description `id` of the preset. */
@@ -2900,6 +3094,13 @@ export interface components {
             /** @enum {string} */
             type: "clockwheel";
         };
+        /** @description Levels in dB. A sine wave at full scale reaches 0. */
+        Spectrum: {
+            /** @description Before the equalizer. */
+            input: number[];
+            /** @description What listeners hear. */
+            output: number[];
+        };
         Station: {
             description: string;
             enabled: boolean;
@@ -3044,7 +3245,8 @@ export interface components {
             page?: string | null;
             /** @description Paused by hand. */
             paused: boolean;
-            /** @description Name of the sound preset in use, if it has not been modified. */
+            playlist_sound?: components["schemas"]["PlaylistSound"] | null;
+            /** @description Name of the sound preset of the station, if it has not been modified. */
             preset?: string | null;
             slug: string;
             /** @example playing */

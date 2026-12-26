@@ -391,6 +391,18 @@ impl Store {
         self.write(|t| found(t.execute("DELETE FROM clockwheel WHERE id = ?1", [id])?))
     }
 
+    /// Whether tracks of a playlist play with this preset.
+    pub fn is_preset_used(&self, id: &str) -> Result<bool> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM playlist
+                 WHERE json_extract(settings, '$.preset') = ?1)",
+                [id],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     pub fn presets(&self) -> Result<Vec<(i64, String, DspSettings)>> {
         self.read(|c| {
             let mut s =

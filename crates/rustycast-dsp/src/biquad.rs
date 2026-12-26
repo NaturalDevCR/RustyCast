@@ -51,6 +51,12 @@ impl Coeffs {
         Self::normalized(1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
     }
 
+    /// Passes `freq` unchanged and gets quieter away from it.
+    pub fn band_pass(freq: f64, q: f64) -> Self {
+        let (cos, alpha) = Self::angle(freq, q);
+        Self::normalized(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
+    }
+
     pub fn notch(freq: f64, q: f64) -> Self {
         let (cos, alpha) = Self::angle(freq, q);
         Self::normalized(1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha)
@@ -128,16 +134,25 @@ impl Biquad {
 
     pub fn set(&mut self, target: Coeffs) {
         if target != self.target {
-            self.target = target;
-            self.left = RAMP_SAMPLES;
-            self.step = target.map2(self.current, |t, c| (t - c) / RAMP_SAMPLES as f64);
+            self.glide(target, RAMP_SAMPLES);
         }
+    }
+
+    /// Reaches the target after `samples`.
+    pub fn glide(&mut self, target: Coeffs, samples: u32) {
+        self.target = target;
+        self.left = samples;
+        self.step = target.map2(self.current, |t, c| (t - c) / samples as f64);
     }
 
     /// True when the filter does nothing and can be skipped. Once unity is reached the remaining
     /// state still has to fade out before that is the case.
     fn is_idle(&self) -> bool {
         self.left == 0 && self.current.is_unity() && self.z == [[0.0; 2]; 2]
+    }
+
+    pub fn is_gliding(&self) -> bool {
+        self.left > 0
     }
 
     pub fn reset(&mut self) {

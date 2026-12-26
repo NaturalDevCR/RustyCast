@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use ipnet::IpNet;
-use rustycast_dsp::Meters;
+use rustycast_dsp::{Meters, Spectrum};
 use rustycast_store::{AccessPolicy, LibraryStats, Store, WebhookEvent, now};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -159,6 +159,11 @@ pub enum Event {
     Meters {
         station: i64,
         meters: Meters,
+    },
+    /// Only sent to clients that asked for it with `?spectrum=<station>`.
+    Spectrum {
+        station: i64,
+        spectrum: Spectrum,
     },
 }
 

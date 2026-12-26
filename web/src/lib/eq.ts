@@ -2,12 +2,17 @@ import type { S } from './api'
 
 const RATE = 48_000
 
+/** Frequency from 20 Hz to 20 kHz, on a logarithmic scale from 0 to 1. */
+export const place = (hz: number) => Math.log(hz / 20) / Math.log(1000)
+
 /** Frequency response of one band in dB. The same formulas as in the server (RBJ cookbook). */
-export function bandDb(b: S['EqBand'], hz: number): number {
+export function bandDb(b: Omit<S['EqBand'], 'dynamic'>, hz: number): number {
   if (!b.enabled) return 0
   const w0 = (2 * Math.PI * b.freq) / RATE
   const cos = Math.cos(w0)
-  const alpha = Math.sin(w0) / (2 * b.q)
+  // A shelf is never steeper than this, as in the server.
+  const shelf = b.kind === 'low_shelf' || b.kind === 'high_shelf'
+  const alpha = Math.sin(w0) / (2 * (shelf ? Math.min(b.q, Math.SQRT1_2) : b.q))
   const a = Math.pow(10, b.gain_db / 40)
   let c: [number, number, number, number, number, number]
   switch (b.kind) {

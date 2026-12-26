@@ -155,6 +155,8 @@ pub struct PlaylistSettings {
     pub requestable: bool,
     /// Color in the calendar, `#rrggbb`.
     pub color: String,
+    /// `id` of the sound preset for its tracks. Without one, the sound of the station applies.
+    pub preset: Option<String>,
 }
 
 impl Default for PlaylistSettings {
@@ -168,6 +170,7 @@ impl Default for PlaylistSettings {
             jingle: false,
             requestable: true,
             color: String::new(),
+            preset: None,
         }
     }
 }

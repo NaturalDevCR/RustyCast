@@ -522,7 +522,13 @@ async fn save_preset(
     if Preset::ALL.iter().any(|p| preset_id(*p) == name) {
         return Err(ApiError::conflict("built-in presets cannot be changed"));
     }
-    let id = app.blocking(move |a| a.store.save_preset(&name, &body.settings)).await?;
+    let id = app
+        .blocking(move |a| -> ApiResult<_> {
+            let id = a.store.save_preset(&name, &body.settings)?;
+            a.lives().iter().for_each(|l| l.refresh_sound());
+            Ok(id)
+        })
+        .await?;
     Ok((StatusCode::CREATED, Json(Created { id })))
 }
 
@@ -541,7 +547,13 @@ async fn delete_preset(
     if used {
         return Err(ApiError::conflict("the sound schedule of a station uses this preset"));
     }
-    app.blocking(move |a| a.store.delete_preset(id)).await?;
+    app.blocking(move |a| {
+        if a.store.is_preset_used(&id.to_string())? {
+            return Err(ApiError::conflict("a playlist uses this preset"));
+        }
+        Ok(a.store.delete_preset(id)?)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

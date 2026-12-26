@@ -11,11 +11,13 @@ mod limiter;
 mod loudness;
 mod multiband;
 mod settings;
+mod spectrum;
 mod stereo;
 
 pub use chain::{Chain, Meters};
 pub use loudness::{KWeighting, LoudnessMeter, energy_to_lufs};
 pub use settings::*;
+pub use spectrum::{SPECTRUM_BANDS, Spectrum};
 
 pub const SAMPLE_RATE_HZ: u32 = 48_000;
 pub const SAMPLE_RATE: f32 = SAMPLE_RATE_HZ as f32;
