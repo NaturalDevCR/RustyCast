@@ -83,7 +83,9 @@ pick_storage() { # variable, content type, question
 }
 
 number() { # name, value, least
-  [[ "$2" =~ ^[0-9]{1,9}$ ]] && [ "$2" -ge "$3" ] || fail "$1 must be a number from $3, not \"$2\""
+  if ! [[ "$2" =~ ^[0-9]{1,9}$ ]] || [ "$2" -lt "$3" ]; then
+    fail "$1 must be a number from $3, not \"$2\""
+  fi
 }
 
 validate() {
