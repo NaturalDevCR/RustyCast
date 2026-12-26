@@ -267,8 +267,16 @@ struct Program {
     rules: Arc<Rules>,
     names: Arc<HashMap<i64, String>>,
     planner: Planner,
-    /// The track that is prepared but not on air yet, and the planner as it was before.
-    prepared: Option<(i64, Planner)>,
+    /// The latest choice. It remains here while it is on air, until the next one is made.
+    prepared: Option<Prepared>,
+}
+
+struct Prepared {
+    instance: i64,
+    /// The planner as it was before this choice.
+    before: Planner,
+    /// The queue has changed, so the engine is about to give this track back.
+    stale: bool,
 }
 
 struct Current {
@@ -386,9 +394,14 @@ impl Program {
     /// Applies a change that has to survive if the prepared track is given back.
     fn change(&mut self, f: impl Fn(&mut Planner)) {
         f(&mut self.planner);
-        if let Some((_, before)) = &mut self.prepared {
-            f(before);
+        if let Some(prepared) = &mut self.prepared {
+            f(&mut prepared.before);
         }
+    }
+
+    /// The choice that has not started yet.
+    fn waiting(&self, on_air: Option<i64>) -> Option<&Prepared> {
+        self.prepared.as_ref().filter(|p| Some(p.instance) != on_air)
     }
 }
 
@@ -538,6 +551,9 @@ impl Live {
 
     /// The queue or the requests have changed.
     pub fn refresh(&self) {
+        if let Some(prepared) = lock(&self.program).as_mut().and_then(|p| p.prepared.as_mut()) {
+            prepared.stale = true;
+        }
         if let Some(engine) = self.engine() {
             engine.refresh();
         }
@@ -721,7 +737,12 @@ impl Live {
     /// Why anti-repetition forbids a request, if it does.
     pub fn conflict(&self, facts: &TrackFacts) -> ApiResult<Option<Relaxed>> {
         let app = self.app().ok_or_else(ApiError::not_found)?;
-        self.with_program(&app, |p| Ok(p.planner.conflict(&p.rules, facts, Timestamp::now())))
+        let on_air = lock(&self.current).as_ref().map(|c| c.instance);
+        self.with_program(&app, |p| {
+            // What is only prepared has not been heard, and gives way to a request.
+            let planner = p.waiting(on_air).map_or(&p.planner, |w| &w.before);
+            Ok(planner.conflict(&p.rules, facts, Timestamp::now()))
+        })
     }
 
     /// Runs `f` with an up-to-date program.
@@ -779,8 +800,9 @@ impl Live {
         }
         let (planned, names) = self.with_program(&app, |p| {
             let mut planned = Vec::new();
-            if let Some((instance, _)) = &p.prepared
-                && Some(*instance) != on_air
+            let waiting = p.waiting(on_air);
+            let planner = waiting.filter(|w| w.stale).map_or(&p.planner, |w| &w.before);
+            if let Some(Prepared { instance, stale: false, .. }) = waiting
                 && let Some((_, play)) = lock(&self.plays).iter().find(|(i, _)| i == instance)
             {
                 planned.push((at, play.decision));
@@ -798,7 +820,7 @@ impl Live {
                 }
             }
             let forecast =
-                p.planner.forecast(&p.rules, &inputs, at, count.saturating_sub(planned.len()));
+                planner.forecast(&p.rules, &inputs, at, count.saturating_sub(planned.len()));
             planned.extend(forecast.into_iter().map(|f| (f.at, f.decision)));
             Ok((planned, p.names.clone()))
         })?;
@@ -949,7 +971,7 @@ impl Live {
         });
         let state = lock(&self.program).as_ref().map(|p| match &p.prepared {
             // Something newer is prepared already; it has not started yet.
-            Some((i, before)) if *i != instance => before.state.clone(),
+            Some(newer) if newer.instance != instance => newer.before.state.clone(),
             _ => p.planner.state.clone(),
         });
         if let Some(state) = state
@@ -1023,7 +1045,7 @@ impl Live {
             let playlist = decision.source.playlist().and_then(|id| p.names.get(&id)).cloned();
             let play = Play { track, decision, playlist: playlist.unwrap_or_default() };
             let instance = self.instance.fetch_add(1, Ordering::Relaxed) as i64;
-            p.prepared = Some((instance, before));
+            p.prepared = Some(Prepared { instance, before, stale: false });
             let mut plays = lock(&self.plays);
             plays.push_back((instance, play.clone()));
             if plays.len() > 8 {
@@ -1112,9 +1134,9 @@ impl TrackSource for ProgramSource {
     fn track_dropped(&mut self, request: &TrackRequest) {
         let live = &self.0;
         if let Some(p) = &mut *lock(&live.program)
-            && let Some((_, before)) = p.prepared.take_if(|(i, _)| *i == request.id)
+            && let Some(dropped) = p.prepared.take_if(|w| w.instance == request.id)
         {
-            p.planner = before;
+            p.planner = dropped.before;
         }
         lock(&live.plays).retain(|(i, _)| *i != request.id);
     }

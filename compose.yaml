@@ -1,0 +1,27 @@
+# docker compose up -d
+# The first start prints a setup code: docker compose logs rustycast
+services:
+  rustycast:
+    image: ghcr.io/naturaldevcr/rustycast:latest
+    # Also plays WMA, Musepack and other rare formats, but is much larger:
+    # image: ghcr.io/naturaldevcr/rustycast:latest-ffmpeg
+    restart: unless-stopped
+    # With the network of the host, RustyCast sees the real addresses of listeners, which rules by
+    # IP address and country need, and Home Assistant can find it. On Docker Desktop, or if you
+    # prefer an isolated network, remove this line and use the ports below.
+    network_mode: host
+    # ports:
+    #   - "8000:8000"
+    volumes:
+      - data:/data
+      # Create this folder first (mkdir music), otherwise Docker creates it for root only.
+      - ./music:/media/music
+    # Owner of the music folder, if it is not user 1000. Then replace the volume "data" by a folder
+    # with the same owner.
+    # user: "1000:1000"
+    environment:
+      # Port of the panel and the streams.
+      RUSTYCAST_LISTEN: 0.0.0.0:8000
+
+volumes:
+  data:
