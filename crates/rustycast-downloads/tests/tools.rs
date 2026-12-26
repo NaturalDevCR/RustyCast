@@ -790,13 +790,15 @@ fn youtube_accepts_only_cookies_with_a_session() {
     let check = |name: &str| {
         cookies.save(&format!(".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\tv\n")).unwrap();
         let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
-        check::youtube_login(&set, copy.path(), &|| false)
+        check::youtube_login(&set, &copy, &|| false)
     };
     check("LOGIN_INFO").unwrap();
     assert!(matches!(check("PREF"), Err(ToolError::Test(_))));
-    let missing = dir.path().join("none");
-    let e = check::youtube_login(&set, &missing, &|| false).unwrap_err();
+    let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
+    std::fs::remove_file(copy.path()).unwrap();
+    let e = check::youtube_login(&set, &copy, &|| false).unwrap_err();
     assert!(matches!(e, ToolError::Test(_)));
+    drop(copy);
     assert_eq!(inside(&set.home), [""; 0]);
 }
 

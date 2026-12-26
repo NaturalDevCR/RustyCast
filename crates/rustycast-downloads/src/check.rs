@@ -1,11 +1,11 @@
 //! Finds out whether tools work before they are used.
 
-use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use crate::ToolError;
-use crate::process::{Cancelled, Limits, command, run};
+use crate::cookies::CookieCopy;
+use crate::process::{Cancelled, Limits, ProcessError, command, run};
 use crate::tools::{Tool, Toolbox};
 
 /// The first video of YouTube, which has always been there.
@@ -82,16 +82,35 @@ pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), To
     Ok(())
 }
 
+/// The error of a run of yt-dlp with `--cookies`, safe to show and to log. When yt-dlp cannot read
+/// the file it quotes lines of it, with their values; such a message is replaced. Every run with
+/// cookies has to report its errors through this.
+pub fn failed_with_cookies(error: ProcessError) -> ToolError {
+    /// Longer than any message of yt-dlp that is worth showing. Only the end of a very long line
+    /// is kept, which may be part of a quoted cookie without the words before it.
+    const LONGEST: usize = 2000;
+    if matches!(error, ProcessError::Failed { .. }) {
+        let line = error.to_string().to_ascii_lowercase();
+        if line.len() > LONGEST
+            || line.contains("cookies file")
+            || line.contains("cookie file entry")
+        {
+            return ToolError::Test("yt-dlp could not read the cookies".into());
+        }
+    }
+    error.into()
+}
+
 /// Whether YouTube accepts the cookies: only somebody who is logged in has this list.
 pub fn youtube_login(
     tools: &Toolbox,
-    cookies: &Path,
+    cookies: &CookieCopy,
     cancelled: Cancelled,
 ) -> Result<(), ToolError> {
     let mut c = yt_dlp(tools);
-    c.arg("--cookies").arg(cookies);
+    c.arg("--cookies").arg(cookies.path());
     c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
-    run(c, ONLINE, cancelled, &mut |_| {})?;
+    run(c, ONLINE, cancelled, &mut |_| {}).map_err(failed_with_cookies)?;
     Ok(())
 }
 
@@ -107,4 +126,33 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
         return Err(ToolError::Test("YouTube offers no audio".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(stderr: &str) -> String {
+        let e = ProcessError::Failed { code: Some(1), stderr: stderr.into() };
+        match failed_with_cookies(e) {
+            ToolError::Test(message) => message,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn no_message_quotes_the_cookies() {
+        for line in [
+            "http.cookiejar.LoadError: invalid Netscape format cookies file '/x': 'a\\tsecret'",
+            "WARNING: skipping cookie file entry due to invalid length 6: 'a\\tsecret'",
+            "ERROR: Cookies File must be Netscape formatted: secret",
+            // The end of a line that was too long to be kept whole, so without its start.
+            &"secret".repeat(1000),
+        ] {
+            assert_eq!(failed(&format!("first\n{line}\n")), "yt-dlp could not read the cookies");
+        }
+        assert_eq!(failed("secret cookies file\nERROR: login required\n"), "ERROR: login required");
+        let e = failed_with_cookies(ProcessError::Cancelled);
+        assert!(matches!(e, ToolError::Cancelled));
+    }
 }

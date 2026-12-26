@@ -22,6 +22,9 @@ const MAX_SIZE: usize = 1 << 20;
 const HEADER: &str = "# Netscape HTTP Cookie File\n";
 /// Marks a cookie that scripts of the page cannot read. Such a line is not a comment.
 const HTTP_ONLY: &str = "#HttpOnly_";
+/// The latest time that is stored: the end of the year 9999. Python reads a time as a floating
+/// point number, which changes very large ones.
+const LATEST: i64 = 253_402_300_799;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -70,8 +73,9 @@ impl Site {
 
     /// The name of the cookie that holds the session of somebody who is logged in.
     ///
-    /// For YouTube only this one tells: YouTube clears it when the session ends, while other
-    /// cookies of the account stay. yt-dlp judges by it too.
+    /// For YouTube it is `LOGIN_INFO`, which YouTube clears when the session ends, while other
+    /// cookies of the account stay. yt-dlp requires it too, and also a cookie of the kind
+    /// `SAPISID`, which is not looked for here.
     fn session(self) -> &'static str {
         match self {
             Self::Youtube => "LOGIN_INFO",
@@ -101,7 +105,9 @@ impl<'a> Cookie<'a> {
         let flag = |text: &str| matches!(text, "TRUE" | "FALSE");
         let mut fields = line.split('\t');
         let mut next = || fields.next().filter(|f| !f.chars().any(char::is_control));
-        let domain = next()?;
+        // Anything else can mean another thing to yt-dlp, like a second mark or a comment.
+        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+        let domain = next().filter(|d| d.bytes().all(plain))?;
         // Whether subdomains are included is written again from the domain.
         next().filter(|f| flag(f))?;
         let path = next()?;
@@ -141,7 +147,7 @@ impl<'a> Cookie<'a> {
 }
 
 /// A time in a file. Some programs write decimals, and nothing or -1 for a cookie that does not
-/// expire.
+/// expire. Times after [`LATEST`] become that.
 fn seconds(text: &str) -> Option<i64> {
     if text.is_empty() {
         return Some(0);
@@ -152,7 +158,11 @@ fn seconds(text: &str) -> Option<i64> {
     };
     let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
     let good = digits(whole.strip_prefix('-').unwrap_or(whole)) && decimals.is_none_or(digits);
-    good.then(|| whole.parse::<i64>().ok()).flatten().map(|n| n.max(0))
+    good.then(|| match whole.strip_prefix('-') {
+        Some(_) => 0,
+        // Only digits: it fails if there are too many.
+        None => whole.parse().map_or(LATEST, |n: i64| n.min(LATEST)),
+    })
 }
 
 /// The cookies of the known sites. Every other line has to be a cookie, a comment or empty.
@@ -177,6 +187,12 @@ fn compose<'a>(cookies: impl IntoIterator<Item = &'a Cookie<'a>>) -> String {
         cookie.write(&mut text);
     }
     text
+}
+
+/// Makes what was renamed or deleted in the folder of a file last through a power cut.
+fn sync_folder(file: &Path) -> io::Result<()> {
+    let folder = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    File::open(folder)?.sync_all()
 }
 
 fn now() -> i64 {
@@ -225,7 +241,8 @@ impl Cookies {
         if text.len() > MAX_SIZE {
             return Err(CookieError::TooLarge.into());
         }
-        let cookies = parse(text)?;
+        // Some editors put a byte order mark first.
+        let cookies = parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
         if cookies.is_empty() {
             return Err(CookieError::Empty.into());
         }
@@ -243,7 +260,9 @@ impl Cookies {
     pub fn remove(&self) -> io::Result<()> {
         let _one = self.lock();
         let file = gone_already(std::fs::remove_file(&self.path));
-        file.and(gone_already(std::fs::remove_file(self.unfinished())))
+        let both = file.and(gone_already(std::fs::remove_file(self.unfinished())));
+        // Without the folder there is nothing to sync.
+        both.and(gone_already(sync_folder(&self.path)))
     }
 
     /// A new file in `dir` with the cookies of one site, for one run of yt-dlp. `None` if there are
@@ -304,7 +323,7 @@ impl Cookies {
         if done.is_err() {
             let _ = std::fs::remove_file(&new);
         }
-        done
+        done.and_then(|()| sync_folder(&self.path))
     }
 }
 
@@ -325,6 +344,9 @@ impl CookieCopy<'_> {
     /// Stores what yt-dlp has renewed in place of the cookies of this site. `false`, and nothing
     /// changes, if the stored file has changed since the copy was made, if the copy is no longer
     /// valid, or if it has lost the session.
+    ///
+    /// Only for a run of yt-dlp that ended by itself: one that was stopped may have left the file
+    /// half written, and a cut at the end of a line cannot be told from a whole file.
     pub fn keep(self) -> io::Result<bool> {
         let _one = self.from.lock();
         let Some(current) = self.from.read()? else { return Ok(false) };
@@ -332,6 +354,10 @@ impl CookieCopy<'_> {
             return Ok(false);
         }
         let Some(renewed) = self.read()? else { return Ok(false) };
+        // As yt-dlp writes it, from the start to the end of the last line.
+        if !renewed.starts_with(HEADER) || !renewed.ends_with('\n') {
+            return Ok(false);
+        }
         let (Ok(old), Ok(new)) = (parse(&current), parse(&renewed)) else { return Ok(false) };
         let ours = |c: &&Cookie<'_>| c.site() == Some(self.site);
         let now = now();
@@ -396,11 +422,11 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const FILE: &str = "# Netscape HTTP Cookie File\n\
-        .youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\tsecret-yt\n\
+        .youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\tsecret-yt\n\
         #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tYSC\tsession\n\
-        .google.com\tTRUE\t/\tTRUE\t1900000000\tSID\tsecret-google\n\
-        .notyoutube.com\tTRUE\t/\tTRUE\t1900000000\tA\tother\n\
-        soundcloud.com\tFALSE\t/\tTRUE\t1800000000\toauth_token\tsecret-sc\n";
+        .google.com\tTRUE\t/\tTRUE\t4000000000\tSID\tsecret-google\n\
+        .notyoutube.com\tTRUE\t/\tTRUE\t4000000000\tA\tother\n\
+        soundcloud.com\tFALSE\t/\tTRUE\t4000000000\toauth_token\tsecret-sc\n";
 
     fn store() -> (tempfile::TempDir, Cookies) {
         let dir = tempfile::tempdir().unwrap();
@@ -414,7 +440,7 @@ mod tests {
         let sites = c.save(&FILE.replace('\n', "\r\n")).unwrap();
         assert_eq!(sites.len(), 2);
         assert!(sites.iter().all(|s| s.logged_in));
-        assert_eq!(sites[0].expires_at, Some(1_900_000_000));
+        assert_eq!(sites[0].expires_at, Some(4_000_000_000));
         let path = dir.path().join("cookies.txt");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("secret-yt") && text.contains("#HttpOnly_.youtube.com"));
@@ -498,12 +524,12 @@ mod tests {
             ("LOGIN_INFO", "1000000000", false, Some(1_000_000_000)),
             ("LOGIN_INFO", "0", true, None),
             ("LOGIN_INFO", "-1", true, None),
-            ("LOGIN_INFO", "1900000000.987", true, Some(1_900_000_000)),
+            ("LOGIN_INFO", "4000000000.987", true, Some(4_000_000_000)),
             ("LOGIN_INFO", "", true, None),
             // It stays when YouTube ends the session.
-            ("__Secure-3PSID", "1900000000", false, None),
-            ("OTHER", "1900000000", false, None),
-            ("oauth_token", "1900000000", false, None),
+            ("__Secure-3PSID", "4000000000", false, None),
+            ("OTHER", "4000000000", false, None),
+            ("oauth_token", "4000000000", false, None),
         ] {
             let saved = c.save(&line(".youtube.com", expires, name, "v")).unwrap();
             assert_eq!(saved, youtube(logged_in, expires_at), "{name} {expires}");
@@ -511,8 +537,8 @@ mod tests {
         }
         // Of several, the one that works longest says how long.
         let two = line(".youtube.com", "1000000000", "LOGIN_INFO", "v")
-            + &line("www.youtube.com", "1900000000", "LOGIN_INFO", "v");
-        assert_eq!(c.save(&two).unwrap(), youtube(true, Some(1_900_000_000)));
+            + &line("www.youtube.com", "4000000000", "LOGIN_INFO", "v");
+        assert_eq!(c.save(&two).unwrap(), youtube(true, Some(4_000_000_000)));
     }
 
     #[test]
@@ -520,13 +546,13 @@ mod tests {
         let (dir, c) = store();
         // yt-dlp skips a line with -1, or decimals in older versions, and shows it in a warning.
         // It refuses a whole file, and shows the line, if the second field does not fit the dot.
-        let text = ".youtube.com\tFALSE\t/\tTRUE\t1900000000.5\tLOGIN_INFO\ta b=\"é\"\n\
+        let text = ".youtube.com\tFALSE\t/\tTRUE\t4000000000.5\tLOGIN_INFO\ta b=\"é\"\n\
                     youtube.com\tTRUE\t/\tFALSE\t-1\tB\t\n";
         c.save(text).unwrap();
         assert_eq!(
             stored(&dir),
             "# Netscape HTTP Cookie File\n\
-             .youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\ta b=\"é\"\n\
+             .youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\ta b=\"é\"\n\
              youtube.com\tFALSE\t/\tFALSE\t0\tB\t\n"
         );
     }
@@ -536,6 +562,27 @@ mod tests {
         let (dir, c) = store();
         c.save(&line(".youtube.com", "", "LOGIN_INFO", "v")).unwrap();
         assert!(stored(&dir).contains("\tTRUE\t0\tLOGIN_INFO\tv\n"));
+    }
+
+    #[test]
+    fn a_very_late_time_is_cut_to_one_that_every_program_keeps() {
+        let (dir, c) = store();
+        for time in ["253402300800", "9007199254740993", "99999999999999999999.5"] {
+            let saved = c.save(&line(".youtube.com", time, "LOGIN_INFO", "v")).unwrap();
+            assert_eq!(saved, youtube(true, Some(253_402_300_799)), "{time}");
+            assert!(stored(&dir).contains("\t253402300799\t"), "{time}");
+        }
+        let text = line(".youtube.com", "-99999999999999999999", "LOGIN_INFO", "v");
+        assert_eq!(c.save(&text).unwrap(), youtube(true, None));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_accepted() {
+        let (dir, c) = store();
+        c.save(&format!("\u{feff}{FILE}")).unwrap();
+        assert!(stored(&dir).starts_with(HEADER));
+        c.save(&format!("\u{feff}{}", line("youtube.com", "0", "a", "b"))).unwrap();
+        assert!(stored(&dir).contains("youtube.com\tFALSE"));
     }
 
     #[test]
@@ -580,13 +627,19 @@ mod tests {
             ".youtube.com\tTRUE\t/\tTRUE\t1e9\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\t1.\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\t.5\ta\tsecret",
-            ".youtube.com\tTRUE\t/\tTRUE\t99999999999999999999\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\t0\ta",
             ".youtube.com\tTRUE\t/\tTRUE\t0\ta\tsecret\tmore",
             ".youtube.com\tTRUE\t/\tTRUE\t0\ta\tsec\0ret",
             ".youtube.com\tTRUE\t/\tTRUE\t0\ta\tsec\rret",
             ".youtube.com\tTRUE\t/\tTRUE\t0\ta\x1b\tsecret",
             "#HttpOnly_secret",
+            // Each program takes one mark off, and then does not know what to make of the rest.
+            "#HttpOnly_#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
+            "#HttpOnly_#x.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
+            "$x.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
+            " .youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
+            "x/.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
+            "bücher.example\tFALSE\t/\tTRUE\t0\tn\tsecret",
         ] {
             let e = c.save(&format!("{FILE}{bad}\n")).unwrap_err();
             assert!(matches!(e, CookieFailure::Invalid(CookieError::Format)), "{bad:?}");
@@ -711,9 +764,17 @@ mod tests {
             ("logged out", &|p, t| {
                 std::fs::write(p, t.replace("LOGIN_INFO", "OTHER")).unwrap();
             }),
-            ("expired", &|p, t| std::fs::write(p, t.replace("1900000000", "1000000000")).unwrap()),
+            ("expired", &|p, t| std::fs::write(p, t.replace("4000000000", "1000000000")).unwrap()),
+            ("cut in a value", &|p, t| {
+                std::fs::write(p, &t[..t.find("secret-yt").unwrap() + 3]).unwrap();
+            }),
+            ("cut at the end of a value", &|p, t| std::fs::write(p, t.trim_end()).unwrap()),
+            ("without its start", &|p, t| {
+                std::fs::write(p, t.strip_prefix(HEADER).unwrap()).unwrap();
+            }),
             ("another site", &|p, _| {
-                std::fs::write(p, line("soundcloud.com", "0", "oauth_token", "x")).unwrap();
+                let other = line("soundcloud.com", "0", "oauth_token", "x");
+                std::fs::write(p, HEADER.to_owned() + &other).unwrap();
             }),
         ];
         for (what, spoil) in spoil {
@@ -735,7 +796,7 @@ mod tests {
         let renewed = "# Netscape HTTP Cookie File\n\
             # This file is generated by yt-dlp.  Do not edit.\n\n"
             .to_owned()
-            + &line(".youtube.com", "1950000000", "LOGIN_INFO", "renewed")
+            + &line(".youtube.com", "4100000000", "LOGIN_INFO", "renewed")
             + &line(".google.com", "0", "SID", "new-google")
             + &line(".soundcloud.com", "0", "oauth_token", "planted");
         std::fs::write(copy.path(), renewed).unwrap();
@@ -743,7 +804,7 @@ mod tests {
         let all = stored(&dir);
         assert!(all.contains("renewed") && all.contains("secret-sc") && !all.contains("YSC"));
         assert!(!all.contains("new-google") && !all.contains("planted"));
-        assert_eq!(c.sites()[0].expires_at, Some(1_950_000_000));
+        assert_eq!(c.sites()[0].expires_at, Some(4_100_000_000));
     }
 
     #[test]
@@ -755,16 +816,16 @@ mod tests {
         let saved = "# Netscape HTTP Cookie File\n\
             # This file is generated by yt-dlp.  Do not edit.\n\n"
             .to_owned()
-            + &line(".youtube.com", "1900000000", "LOGIN_INFO", "secret-yt")
+            + &line(".youtube.com", "4000000000", "LOGIN_INFO", "secret-yt")
             + &line(".youtube.com", "0", "YSC", "session")
-            + &line(".google.com", "1900000000", "SID", "new-google")
+            + &line(".google.com", "4000000000", "SID", "new-google")
             + &line("accounts.google.com", "0", "LSID", "new-account");
         std::fs::write(copy.path(), saved).unwrap();
         assert!(copy.keep().unwrap());
         let all = stored(&dir);
         assert!(all.contains("\t0\tYSC\tsession\n") && all.contains("secret-sc"));
         assert!(!all.contains("google") && !all.contains("new-account"));
-        assert_eq!(c.sites()[0], youtube(true, Some(1_900_000_000))[0]);
+        assert_eq!(c.sites()[0], youtube(true, Some(4_000_000_000))[0]);
     }
 
     #[test]
@@ -782,7 +843,8 @@ mod tests {
         let (dir, c) = store();
         c.save(&line("youtube.com", "0", "PREF", "old")).unwrap();
         let copy = c.copy_for(Site::Youtube, dir.path()).unwrap().unwrap();
-        std::fs::write(copy.path(), line("youtube.com", "0", "PREF", "new")).unwrap();
+        let renewed = HEADER.to_owned() + &line("youtube.com", "0", "PREF", "new");
+        std::fs::write(copy.path(), renewed).unwrap();
         assert!(copy.keep().unwrap());
         assert!(stored(&dir).contains("new"));
     }
