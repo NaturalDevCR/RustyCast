@@ -208,11 +208,17 @@ fn yt_dlp(version: &str, b: &Behavior) -> String {
     format!(
         r#"#!/bin/sh
 {starts}
+cookies= next=
 for a in "$@"; do
+  if [ "$next" = cookies ]; then
+    next=
+    if [ -f "$a" ] && [ -r "$a" ] && grep -q LOGIN_INFO "$a"; then cookies=1; fi
+    continue
+  fi
   case $a in
     --version) echo "{version}"; exit 0 ;;
-    --cookies) cookies=1 ;;
-    :ytwatchlater) if [ "${{cookies:-}}" = 1 ]; then exit 0; fi; echo "ERROR: login required" >&2; exit 1 ;;
+    --cookies) next=cookies ;;
+    :ytwatchlater) if [ "$cookies" = 1 ]; then exit 0; fi; echo "ERROR: login required" >&2; exit 1 ;;
     https://www.youtube.com/*) {youtube} ;;
   esac
 done

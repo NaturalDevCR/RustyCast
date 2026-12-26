@@ -1,5 +1,6 @@
 //! Finds out whether tools work before they are used.
 
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -78,6 +79,19 @@ pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), To
             }
         }
     }
+    Ok(())
+}
+
+/// Whether YouTube accepts the cookies: only somebody who is logged in has this list.
+pub fn youtube_login(
+    tools: &Toolbox,
+    cookies: &Path,
+    cancelled: Cancelled,
+) -> Result<(), ToolError> {
+    let mut c = yt_dlp(tools);
+    c.arg("--cookies").arg(cookies);
+    c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
+    run(c, ONLINE, cancelled, &mut |_| {})?;
     Ok(())
 }
 

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
 use rustycast_downloads::check;
+use rustycast_downloads::cookies::{Cookies, Site};
 use rustycast_downloads::fake::Fake;
 use rustycast_downloads::release::{Asset, Release, fetch, latest};
 use rustycast_downloads::tools::{Channel, Tool, Tools};
@@ -237,7 +238,16 @@ fn the_fake_yt_dlp_behaves_as_told() {
     assert_eq!(sh(&program, &["--version"]), (true, "2026.12.12\n".into()));
     assert_eq!(sh(&program, &["--simulate", "--", video]), (true, "opus\n".into()));
     assert!(!sh(&program, &[":ytwatchlater"]).0);
-    assert!(sh(&program, &["--cookies", "file", ":ytwatchlater"]).0);
+    // Only a file that is there and holds a session counts.
+    let cookies = dir.path().join("cookies");
+    let with_cookies =
+        |program: &Path| sh(program, &["--cookies", cookies.to_str().unwrap(), ":ytwatchlater"]).0;
+    assert!(!with_cookies(&program));
+    std::fs::write(&cookies, "PREF").unwrap();
+    assert!(!with_cookies(&program));
+    std::fs::write(&cookies, "LOGIN_INFO").unwrap();
+    assert!(with_cookies(&program));
+    assert!(!sh(&program, &[":ytwatchlater", "--cookies"]).0);
 
     assert_eq!(sh(&install(NIGHTLY), &["--version"]), (true, "2026.12.22.232701\n".into()));
 
@@ -764,6 +774,30 @@ fn youtube_needs_quickjs() {
         assert!(matches!(&e, ToolError::Test(w) if w.contains("QuickJS")), "{warning}: {e}");
     }
     check("2026.12.29", "[youtube] x: Some formats are missing for another reason").unwrap();
+}
+
+#[test]
+fn youtube_accepts_only_cookies_with_a_session() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let system = system_ffmpeg(dir.path(), 0o755);
+    let t = Tools::new(dir.path().join("tools"), fake.url(), Some(system.into()), None);
+    let yt_dlp = install(&t, Tool::YtDlp).version;
+    let quickjs = install(&t, Tool::Quickjs).version;
+    let version = |x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() });
+    let set = t.toolbox(&version).unwrap();
+    let cookies = Cookies::new(dir.path().join("cookies.txt"));
+    let check = |name: &str| {
+        cookies.save(&format!(".youtube.com\tTRUE\t/\tTRUE\t0\t{name}\tv\n")).unwrap();
+        let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
+        check::youtube_login(&set, copy.path(), &|| false)
+    };
+    check("LOGIN_INFO").unwrap();
+    assert!(matches!(check("PREF"), Err(ToolError::Test(_))));
+    let missing = dir.path().join("none");
+    let e = check::youtube_login(&set, &missing, &|| false).unwrap_err();
+    assert!(matches!(e, ToolError::Test(_)));
+    assert_eq!(inside(&set.home), [""; 0]);
 }
 
 /// What a full disk does to the trash: it cannot be made. A file in its place has the same effect.

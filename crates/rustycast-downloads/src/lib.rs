@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod check;
+pub mod cookies;
 #[cfg(feature = "fake")]
 #[doc(hidden)]
 pub mod fake;

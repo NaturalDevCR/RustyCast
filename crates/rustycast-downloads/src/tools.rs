@@ -130,7 +130,7 @@ fn lacks<'a>(tool: Tool, program: &'a str, version: &Path) -> Option<&'a str> {
     }
 }
 
-fn gone_already(done: std::io::Result<()>) -> std::io::Result<()> {
+pub(crate) fn gone_already(done: std::io::Result<()>) -> std::io::Result<()> {
     match done {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         done => done,
@@ -138,7 +138,7 @@ fn gone_already(done: std::io::Result<()>) -> std::io::Result<()> {
 }
 
 /// Whether this is a folder itself, not a file and not a link to a folder.
-fn is_folder(path: &Path) -> bool {
+pub(crate) fn is_folder(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
@@ -428,7 +428,8 @@ impl Tools {
         release::latest(&self.origin, tool.release(channel))
     }
 
-    /// Deletes all versions of a tool except these. One that cannot be deleted stays.
+    /// Deletes all versions of a tool except these. What cannot be deleted may stay, but may no
+    /// longer be complete.
     ///
     /// Waits for a running installation, which can take many minutes: cancel it first, and do not
     /// call this on an async worker.
