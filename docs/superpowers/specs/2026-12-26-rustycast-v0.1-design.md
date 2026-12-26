@@ -299,3 +299,19 @@ Cada fase tiene su propio plan y termina con algo utilizable.
 | 4. Acceso y API | Usuarios, IP, GeoIP, API, eventos, webhooks y mDNS | Todas las vías respetan las reglas y OpenAPI está completo |
 | 5. Panel | Interfaz completa y páginas públicas | El criterio de éxito 1 se cumple desde el navegador |
 | 6. Distribución | Binarios, Docker, Proxmox, documentación y mediciones | Instalación limpia probada y 24 horas sin cortes |
+
+## 15. Diferencias entre este diseño y la versión 0.1
+
+Cambios decididos durante la implementación. El resto del documento describe lo que hace el programa.
+
+- **Umbrales de auto-cue fijos** (−40 LU y −8 LU), no ajustables por estación. En su lugar, cada pista admite puntos de cue manuales.
+- **Rol adicional:** lector, que ve todo y no cambia nada.
+- **Interfaz con componentes propios** en lugar de shadcn-svelte, y sin wavesurfer.js. Las formas de onda se dibujan con los datos que calcula el servidor.
+- **Sin hls.js.** El reproductor usa HLS donde el navegador lo entiende por sí mismo y MP3 directo en los demás.
+- **La programación es una línea de tiempo** de un día o una semana, con una fila por playlist, en lugar de un calendario semanal. Así ninguna tapa a otra cuando coinciden. La primera fila muestra lo que realmente suena.
+- **Recuperar acceso:** el comando es `rustycast reset-access`.
+- **`rustycast-store` depende** de los tipos de `dsp`, `engine` y `scheduler`, para guardar sus ajustes sin duplicar estructuras.
+- **Proxmox 8** usa Debian 12 en el contenedor, porque su plantilla de Debian 13 requiere una versión más nueva.
+- **Traefik y Cloudflare** están descritos, pero no probados.
+
+Sin comprobar todavía: Raspberry Pi 4, servidor Proxmox real y 24 horas continuas.

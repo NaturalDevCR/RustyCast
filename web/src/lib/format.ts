@@ -34,6 +34,8 @@ export function time(seconds: number, timeZone?: string): string {
   return new Date(seconds * 1000).toLocaleTimeString(lang.code, {
     hour: '2-digit',
     minute: '2-digit',
+    // The same in both languages, and like the hours of the schedule.
+    hourCycle: 'h23',
     timeZone: timeZone || undefined,
   })
 }
@@ -43,6 +45,7 @@ export function dateTime(seconds: number | null | undefined, timeZone?: string):
   return new Date(seconds * 1000).toLocaleString(lang.code, {
     dateStyle: 'medium',
     timeStyle: 'short',
+    hourCycle: 'h23',
     timeZone: timeZone || undefined,
   })
 }
