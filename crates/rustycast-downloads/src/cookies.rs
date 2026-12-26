@@ -196,10 +196,11 @@ fn compose<'a>(cookies: impl IntoIterator<Item = &'a Cookie<'a>>) -> String {
     text
 }
 
-/// Makes what was renamed or deleted in the folder of a file last through a power cut.
-fn sync_folder(file: &Path) -> io::Result<()> {
+/// Makes what was renamed or deleted in the folder of a file last through a power cut, if that is
+/// possible. The change is done already, so a failure must not be reported as if it were not.
+fn sync_folder(file: &Path) {
     let folder = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    File::open(folder)?.sync_all()
+    let _ = File::open(folder).and_then(|f| f.sync_all());
 }
 
 fn now() -> i64 {
@@ -267,9 +268,9 @@ impl Cookies {
     pub fn remove(&self) -> io::Result<()> {
         let _one = self.lock();
         let file = gone_already(std::fs::remove_file(&self.path));
-        let both = file.and(gone_already(std::fs::remove_file(self.unfinished())));
-        // Without the folder there is nothing to sync.
-        both.and(gone_already(sync_folder(&self.path)))
+        file.and(gone_already(std::fs::remove_file(self.unfinished())))?;
+        sync_folder(&self.path);
+        Ok(())
     }
 
     /// A new file in `dir` with the cookies of one site, for one run of yt-dlp. `None` if there are
@@ -330,7 +331,9 @@ impl Cookies {
         if done.is_err() {
             let _ = std::fs::remove_file(&new);
         }
-        done.and_then(|()| sync_folder(&self.path))
+        done?;
+        sync_folder(&self.path);
+        Ok(())
     }
 }
 
@@ -426,6 +429,7 @@ pub fn tidy(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const FILE: &str = "# Netscape HTTP Cookie File\n\
@@ -728,6 +732,20 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("cookies.txt/full")).unwrap();
         assert!(matches!(c.save(FILE), Err(CookieFailure::Io(_))));
         assert_eq!(names(dir.path()), ["cookies.txt"]);
+    }
+
+    #[test]
+    fn what_is_done_counts_even_if_the_folder_cannot_be_synced() {
+        let (dir, c) = store();
+        // Files can be changed in it, but it cannot be opened.
+        std::fs::set_permissions(dir.path(), Permissions::from_mode(0o300)).unwrap();
+        let saved = c.save(FILE);
+        let sites = c.sites().len();
+        let removed = c.remove();
+        std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((saved.unwrap().len(), sites), (2, 2));
+        removed.unwrap();
+        assert!(names(dir.path()).is_empty());
     }
 
     #[test]

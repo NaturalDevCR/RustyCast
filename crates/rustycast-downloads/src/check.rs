@@ -91,11 +91,12 @@ pub fn failed_with_cookies(error: ProcessError) -> ToolError {
     const LONGEST: usize = 2000;
     if matches!(error, ProcessError::Failed { .. }) {
         let line = error.to_string().to_ascii_lowercase();
-        if line.len() > LONGEST
-            || line.contains("cookies file")
-            || line.contains("cookie file entry")
-        {
+        if line.contains("cookies file") || line.contains("cookie file entry") {
             return ToolError::Test("yt-dlp could not read the cookies".into());
+        }
+        if line.len() > LONGEST {
+            let message = "yt-dlp failed with a message that is too long to show";
+            return ToolError::Test(message.into());
         }
     }
     error.into()
@@ -146,11 +147,13 @@ mod tests {
             "http.cookiejar.LoadError: invalid Netscape format cookies file '/x': 'a\\tsecret'",
             "WARNING: skipping cookie file entry due to invalid length 6: 'a\\tsecret'",
             "ERROR: Cookies File must be Netscape formatted: secret",
-            // The end of a line that was too long to be kept whole, so without its start.
-            &"secret".repeat(1000),
         ] {
             assert_eq!(failed(&format!("first\n{line}\n")), "yt-dlp could not read the cookies");
         }
+        // The end of a line that was too long to be kept whole, so without its start. It may have
+        // nothing to do with cookies.
+        let long = failed(&format!("first\n{}\n", "secret".repeat(1000)));
+        assert_eq!(long, "yt-dlp failed with a message that is too long to show");
         assert_eq!(failed("secret cookies file\nERROR: login required\n"), "ERROR: login required");
         let e = failed_with_cookies(ProcessError::Cancelled);
         assert!(matches!(e, ToolError::Cancelled));
