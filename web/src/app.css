@@ -231,7 +231,12 @@
     min-height: 5rem;
     padding-block: 0.5rem;
   }
+  /* Wide content scrolls inside instead of widening the page. */
+  .grid > * {
+    min-width: 0;
+  }
   .panel {
+    min-width: 0;
     @apply rounded-xl border border-line bg-panel shadow-lift;
   }
   .label {
