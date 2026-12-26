@@ -88,6 +88,11 @@ pub(crate) fn active_since(windows: &[Window], now: DateTime) -> Option<DateTime
     windows.iter().filter_map(|w| w.active_since(now)).max()
 }
 
+/// Whether one of the windows is open at the moment. An empty list means always.
+pub fn is_active(windows: &[Window], now: Timestamp, tz: &TimeZone) -> bool {
+    active_since(windows, local(now, tz)).is_some()
+}
+
 pub(crate) fn local(now: Timestamp, tz: &TimeZone) -> DateTime {
     tz.to_datetime(now)
 }

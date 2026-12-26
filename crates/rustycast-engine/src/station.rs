@@ -1,7 +1,7 @@
 //! A running station: the audio thread and the handle the rest of the program uses.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use crate::encode::{EncodeError, Encoder, FlacEncoder, Mp3Encoder, OpusEncoder, 
 use crate::mixer::Mixer;
 use crate::{
     BLOCK_FRAMES, BLOCK_SAMPLES, HlsSegmenter, Hub, MixerEvent, Packet, TrackRequest, TrackSource,
-    lock,
+    lock, secs_to_frames,
 };
 
 const BLOCK_TIME: Duration = Duration::from_micros(BLOCK_FRAMES as u64 * 1_000_000 / 48_000);
@@ -101,6 +101,10 @@ pub enum StationEvent {
     Restarted,
 }
 
+fn crossfade_frames(secs: f64) -> u64 {
+    secs_to_frames(secs.clamp(0.0, 12.0))
+}
+
 struct Output {
     config: OutputConfig,
     hub: Hub,
@@ -112,8 +116,10 @@ pub struct Station {
     pub name: String,
     outputs: Vec<Output>,
     pcm: Option<Hub>,
-    /// Pending skips and whether each wants a new decision.
-    skips: Mutex<Vec<bool>>,
+    skip: AtomicBool,
+    /// Choose the next track again.
+    refresh: AtomicBool,
+    crossfade: Arc<AtomicU64>,
     dsp: Mutex<(DspSettings, bool)>,
     volume: AtomicU32,
     paused: AtomicBool,
@@ -142,7 +148,9 @@ impl Station {
             outputs,
             // A burst would delay Snapcast, and it does its own buffering.
             pcm: config.pcm.then(|| Hub::new(0.0, false)),
-            skips: Mutex::default(),
+            skip: AtomicBool::new(false),
+            refresh: AtomicBool::new(false),
+            crossfade: Arc::new(AtomicU64::new(crossfade_frames(config.crossfade_secs))),
             dsp: Mutex::new((config.dsp, false)),
             volume: AtomicU32::new(config.volume.clamp(0.0, 1.0).to_bits()),
             paused: AtomicBool::new(false),
@@ -153,10 +161,9 @@ impl Station {
             thread: Mutex::default(),
         });
         let running = station.clone();
-        let crossfade = config.crossfade_secs.clamp(0.0, 12.0);
         let thread = thread::Builder::new()
             .name("rc-station".into())
-            .spawn(move || running.supervise(source, crossfade))
+            .spawn(move || running.supervise(source))
             .map_err(|e| EncodeError { codec: "station", reason: e.to_string() })?;
         *lock(&station.thread) = Some(thread);
         Ok(station)
@@ -217,7 +224,17 @@ impl Station {
 
     /// Goes to the next track. With `requeue` the choice is made anew.
     pub fn skip(&self, requeue: bool) {
-        lock(&self.skips).push(requeue);
+        self.refresh.fetch_or(requeue, Ordering::AcqRel);
+        self.skip.store(true, Ordering::Release);
+    }
+
+    /// Call this when something that influences the choice of the next track has changed.
+    pub fn refresh(&self) {
+        self.refresh.store(true, Ordering::Release);
+    }
+
+    pub fn set_crossfade(&self, secs: f64) {
+        self.crossfade.store(crossfade_frames(secs), Ordering::Relaxed);
     }
 
     /// Fades out and stays silent; listeners remain connected.
@@ -258,10 +275,10 @@ impl Station {
         }
     }
 
-    fn supervise(&self, source: Box<dyn TrackSource>, crossfade_secs: f64) {
+    fn supervise(&self, source: Box<dyn TrackSource>) {
         let source = Arc::new(Mutex::new(source));
         while !self.is_stopped() {
-            let run = AssertUnwindSafe(|| self.run(source.clone(), crossfade_secs));
+            let run = AssertUnwindSafe(|| self.run(source.clone()));
             if catch_unwind(run).is_err() && !self.is_stopped() {
                 tracing::error!(
                     station = self.name,
@@ -274,8 +291,8 @@ impl Station {
         self.set_state(StationState::Stopped);
     }
 
-    fn run(&self, source: Arc<Mutex<Box<dyn TrackSource>>>, crossfade_secs: f64) {
-        let mut mixer = Mixer::new(source, crossfade_secs);
+    fn run(&self, source: Arc<Mutex<Box<dyn TrackSource>>>) {
+        let mut mixer = Mixer::new(source, self.crossfade.clone());
         let mut chain = Chain::new(self.dsp());
         let mut encoders: Vec<Option<Box<dyn Encoder>>> =
             self.outputs.iter().map(|_| None).collect();
@@ -289,8 +306,10 @@ impl Station {
         let mut due = Instant::now();
 
         while !self.is_stopped() {
-            for requeue in std::mem::take(&mut *lock(&self.skips)) {
-                mixer.skip(requeue);
+            if self.skip.swap(false, Ordering::AcqRel) {
+                mixer.skip(self.refresh.swap(false, Ordering::AcqRel));
+            } else if self.refresh.swap(false, Ordering::AcqRel) {
+                mixer.refresh();
             }
             let paused = self.paused.load(Ordering::Acquire);
             if paused {

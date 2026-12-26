@@ -115,20 +115,30 @@ fn the_same_recording_is_found_in_other_formats() {
     let dir = tempfile::tempdir().unwrap();
     let original = write(dir.path(), "a.wav", &song(5, 60.0));
     let mut index = FingerprintIndex::default();
+    let mut prints = std::collections::HashMap::new();
     for seed in 10..30 {
         let other = write(dir.path(), "other.wav", &song(seed, 60.0));
-        index.add(seed as i64, run(&other).fingerprint);
+        let print = run(&other).fingerprint;
+        index.add(seed as i64, &print);
+        prints.insert(seed as i64, print);
     }
+    let find = |index: &FingerprintIndex,
+                prints: &std::collections::HashMap<i64, Vec<u32>>,
+                print: &[u32]| {
+        let mut found = index.candidates(print);
+        found.retain(|id| similarity(print, &prints[id]) >= FingerprintIndex::SAME);
+        found
+    };
     let print = run(&original).fingerprint;
-    assert!(index.find(&print).is_empty(), "different songs must not match");
-    index.add(1, print.clone());
+    assert!(find(&index, &prints, &print).is_empty(), "different songs must not match");
+    index.add(1, &print);
+    prints.insert(1, print);
 
     let shifted: Vec<f32> =
         [silence(1.5), song(5, 58.0)].concat().iter().map(|x| x * 0.5).collect();
     let shifted = write(dir.path(), "shifted.wav", &shifted);
-    let found = index.find(&run(&shifted).fingerprint);
-    assert_eq!(found.first().map(|f| f.0), Some(1), "quieter copy with leading silence");
-    assert_eq!(found.len(), 1);
+    let found = find(&index, &prints, &run(&shifted).fingerprint);
+    assert_eq!(found, [1], "quieter copy with leading silence");
 
     if ffmpeg_available() {
         let mp3 = dir.path().join("a.mp3");
@@ -140,7 +150,7 @@ fn the_same_recording_is_found_in_other_formats() {
             .status()
             .unwrap();
         assert!(ok.success());
-        assert_eq!(index.find(&run(&mp3).fingerprint).first().map(|f| f.0), Some(1), "MP3 copy");
+        assert_eq!(find(&index, &prints, &run(&mp3).fingerprint), [1], "MP3 copy");
     }
     assert_ne!(content_hash(&original).unwrap(), content_hash(&shifted).unwrap());
 }

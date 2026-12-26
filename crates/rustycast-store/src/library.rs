@@ -217,6 +217,10 @@ pub struct LibraryStats {
     pub trashed: i64,
 }
 
+fn fingerprint(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
 /// Turns what somebody typed into a query that FTS5 accepts.
 fn fts_query(text: &str) -> Option<String> {
     let words: Vec<String> = text
@@ -606,19 +610,25 @@ impl Store {
         })
     }
 
-    pub fn fingerprints(&self) -> Result<Vec<(i64, Vec<u32>)>> {
+    /// Hands over all fingerprints, one at a time.
+    pub fn each_fingerprint(&self, mut f: impl FnMut(i64, Vec<u32>)) -> Result<()> {
         self.read(|c| {
-            let mut s = c.prepare(
-                "SELECT track, fingerprint FROM track_data JOIN track t ON t.id = track
-                 WHERE t.trashed_at IS NULL",
-            )?;
-            let rows = s.query_map([], |r| {
-                let bytes: Vec<u8> = r.get(1)?;
-                let print =
-                    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                Ok((r.get(0)?, print.collect()))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let mut s = c.prepare("SELECT track, fingerprint FROM track_data")?;
+            let mut rows = s.query([])?;
+            while let Some(r) = rows.next()? {
+                f(r.get(0)?, fingerprint(r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn fingerprint(&self, track: i64) -> Result<Vec<u32>> {
+        self.read(|c| {
+            c.query_row("SELECT fingerprint FROM track_data WHERE track = ?1", [track], |r| {
+                Ok(fingerprint(r.get_ref(0)?.as_blob()?))
+            })
+            .optional()?
+            .ok_or(StoreError::NotFound)
         })
     }
 

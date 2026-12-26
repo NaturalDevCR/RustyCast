@@ -17,4 +17,4 @@ pub use rules::{
     Candidate, Clockwheel, ClockwheelStep, Order, Playlist, PlaylistKind, Rules, Separation,
     StepContent,
 };
-pub use time::{TimeOfDay, Window};
+pub use time::{TimeOfDay, Window, is_active};

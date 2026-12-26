@@ -107,7 +107,8 @@ fn manual_cues_survive_a_new_analysis() {
     let t = s.track(id).unwrap();
     assert_eq!(t.cue(), CuePoints { cue_in: Some(3.0), cue_out: Some(198.0), mix_at: Some(190.0) });
     assert_eq!((t.gain_db, s.waveform(id).unwrap()), (-2.0, vec![1, 2, 3]));
-    assert_eq!(s.fingerprints().unwrap(), [(id, vec![7, u32::MAX])]);
+    assert_eq!(s.fingerprint(id).unwrap(), [7, u32::MAX]);
+    s.each_fingerprint(|i, print| assert_eq!((i, print.len()), (id, 2))).unwrap();
 }
 
 #[test]

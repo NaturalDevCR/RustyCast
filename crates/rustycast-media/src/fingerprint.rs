@@ -67,51 +67,57 @@ pub fn similarity(a: &[u32], b: &[u32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// Finds similar recordings without comparing every pair.
+/// Finds recordings worth comparing, without comparing every pair.
+///
+/// Keeps about 1 KB per track, so that large libraries fit into small machines. The complete
+/// fingerprints stay in the database.
 #[derive(Default)]
 pub struct FingerprintIndex {
-    prints: Vec<(i64, Vec<u32>)>,
-    /// Fingerprint items, without their noisy lower bits, and the entries that contain them.
-    items: HashMap<u32, Vec<u32>>,
+    /// Sampled items and the track they belong to. Sorted up to `sorted`.
+    items: Vec<(u32, u32)>,
+    sorted: usize,
 }
 
 impl FingerprintIndex {
     /// Similarity from which two files count as the same recording.
     pub const SAME: f32 = 0.75;
-    const COMMON_ITEMS: u32 = 8;
+    const COMMON_ITEMS: usize = 3;
 
+    /// One item in eight, always the same ones, without the noisy lower bits.
     fn keys(print: &[u32]) -> Vec<u32> {
-        let mut keys: Vec<u32> = print.iter().map(|x| x >> 8).collect();
+        let mut keys: Vec<u32> = print
+            .iter()
+            .map(|x| x >> 8)
+            .filter(|k| k.wrapping_mul(0x9E37_79B1) >> 29 == 0)
+            .collect();
         keys.sort_unstable();
         keys.dedup();
         keys
     }
 
-    /// Returns the known entries that sound like `print`.
-    pub fn find(&self, print: &[u32]) -> Vec<(i64, f32)> {
-        let mut hits: HashMap<u32, u32> = HashMap::new();
+    /// Tracks that may sound like `print`. Confirm them with [`similarity`].
+    pub fn candidates(&self, print: &[u32]) -> Vec<i64> {
+        let mut hits: HashMap<u32, usize> = HashMap::new();
+        let (sorted, tail) = self.items.split_at(self.sorted);
         for key in Self::keys(print) {
+            let from = sorted.partition_point(|i| i.0 < key);
+            let known = sorted[from..].iter().take_while(|i| i.0 == key);
+            let mut tracks: Vec<u32> =
+                known.chain(tail.iter().filter(|i| i.0 == key)).map(|i| i.1).collect();
             // Items found everywhere, such as silence, say nothing.
-            if let Some(entries) = self.items.get(&key).filter(|e| e.len() < 500) {
-                entries.iter().for_each(|e| *hits.entry(*e).or_default() += 1);
+            if tracks.len() < 500 {
+                tracks.dedup();
+                tracks.into_iter().for_each(|t| *hits.entry(t).or_default() += 1);
             }
         }
-        let mut found: Vec<(i64, f32)> = hits
-            .into_iter()
-            .filter(|(_, n)| *n >= Self::COMMON_ITEMS)
-            .map(|(e, _)| &self.prints[e as usize])
-            .map(|(id, other)| (*id, similarity(print, other)))
-            .filter(|(_, s)| *s >= Self::SAME)
-            .collect();
-        found.sort_by(|a, b| b.1.total_cmp(&a.1));
-        found
+        hits.into_iter().filter(|h| h.1 >= Self::COMMON_ITEMS).map(|h| h.0 as i64).collect()
     }
 
-    pub fn add(&mut self, id: i64, print: Vec<u32>) {
-        let entry = self.prints.len() as u32;
-        for key in Self::keys(&print) {
-            self.items.entry(key).or_default().push(entry);
+    pub fn add(&mut self, track: i64, print: &[u32]) {
+        self.items.extend(Self::keys(print).into_iter().map(|k| (k, track as u32)));
+        if self.items.len() - self.sorted > 20_000 {
+            self.items.sort_unstable();
+            self.sorted = self.items.len();
         }
-        self.prints.push((id, print));
     }
 }

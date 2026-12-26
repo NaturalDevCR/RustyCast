@@ -1,6 +1,7 @@
 //! Joins tracks: preloads the next one, crossfades, skips and recovers from bad files.
 
 use std::f32::consts::FRAC_PI_2;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -100,7 +101,7 @@ pub(crate) struct Mixer {
     current: Option<Playing>,
     next: Option<Deck>,
     leaving: Vec<Leaving>,
-    crossfade: u64,
+    crossfade: Arc<AtomicU64>,
     /// True while the loader works on a request.
     loading: bool,
     /// Drop whatever the loader delivers for an outdated request.
@@ -116,19 +117,19 @@ pub(crate) struct Mixer {
 }
 
 impl Mixer {
-    pub fn new(source: Arc<Mutex<Box<dyn TrackSource>>>, crossfade_secs: f64) -> Self {
+    pub fn new(source: Arc<Mutex<Box<dyn TrackSource>>>, crossfade: Arc<AtomicU64>) -> Self {
         let (to_loader, requests) = channel();
         let (sender, from_loader) = channel();
-        let lookahead = crossfade_secs + LOOKAHEAD_SECS;
+        let shared = crossfade.clone();
         thread::Builder::new()
             .name("rc-loader".into())
-            .spawn(move || load_tracks(&source, lookahead, &requests, &sender))
+            .spawn(move || load_tracks(&source, &shared, &requests, &sender))
             .expect("the system can start threads");
         Self {
             current: None,
             next: None,
             leaving: Vec::new(),
-            crossfade: secs_to_frames(crossfade_secs),
+            crossfade,
             loading: false,
             discard: false,
             skip: false,
@@ -165,6 +166,11 @@ impl Mixer {
 
     pub fn resume(&mut self) {
         self.paused = false;
+    }
+
+    /// Forgets the prepared track, so that the choice is made again.
+    pub fn refresh(&mut self) {
+        self.drop_prepared();
     }
 
     fn drop_prepared(&mut self) {
@@ -222,17 +228,18 @@ impl Mixer {
         if remaining == Some(0) {
             return Some((0, quick, EndReason::Finished));
         }
-        if self.crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
+        let crossfade = self.crossfade.load(Ordering::Relaxed);
+        if crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
             return None;
         }
         if let Some(at) = playing.track.mix_at {
-            let fade = self.crossfade.min(remaining.unwrap_or(u64::MAX));
+            let fade = crossfade.min(remaining.unwrap_or(u64::MAX));
             return (playing.deck.position() >= at).then_some((fade, quick, EndReason::Finished));
         }
         // Without a mix point the overlap ends exactly with the file. Short tracks are not
         // consumed by their own crossfade.
         let half = secs_to_frames(playing.deck.played_secs()) + remaining?;
-        let fade = self.crossfade.min(half / 2);
+        let fade = crossfade.min(half / 2);
         (remaining? <= fade).then(|| {
             let fade = remaining.unwrap_or(fade);
             (fade, fade, EndReason::Finished)
@@ -312,7 +319,7 @@ impl Mixer {
 /// Runs next to the audio thread, because choosing and opening a track can be slow.
 fn load_tracks(
     source: &Mutex<Box<dyn TrackSource>>,
-    lookahead_secs: f64,
+    crossfade: &AtomicU64,
     requests: &Receiver<LoaderRequest>,
     decks: &Sender<Deck>,
 ) {
@@ -338,7 +345,8 @@ fn load_tracks(
                         false => return,
                     }
                 };
-                match open(track, lookahead_secs) {
+                let overlap = frames_to_secs(crossfade.load(Ordering::Relaxed));
+                match open(track, overlap + LOOKAHEAD_SECS) {
                     Ok(deck) => {
                         failures = 0;
                         if decks.send(deck).is_err() {
@@ -457,6 +465,7 @@ mod tests {
         fn new(tracks: Vec<TrackRequest>, crossfade: f64) -> Self {
             let log = Arc::new(Mutex::default());
             let source: Box<dyn TrackSource> = Box::new(List(tracks, log.clone()));
+            let crossfade = Arc::new(AtomicU64::new(secs_to_frames(crossfade)));
             let mixer = Mixer::new(Arc::new(Mutex::new(source)), crossfade);
             Self { mixer, audio: Vec::new(), events: Vec::new(), log }
         }

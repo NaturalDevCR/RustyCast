@@ -5,7 +5,53 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "rustycast_server"
+
+[[bin]]
+name = "rustycast"
+path = "src/main.rs"
+
 [dependencies]
+rustycast-dsp.workspace = true
+rustycast-engine.workspace = true
+rustycast-media.workspace = true
+rustycast-scheduler.workspace = true
+rustycast-store.workspace = true
+argon2 = "0.6"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+bytes.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+csv = "1"
+flate2 = "1"
+futures-util = "0.3"
+hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+ipnet = { version = "2", features = ["serde"] }
+jiff.workspace = true
+maxminddb = "0.34"
+mdns-sd = "0.23"
+notify = "9"
+rand = "0.10"
+rust-embed = { version = "8", features = ["compression", "mime-guess"] }
+rustix = { version = "1", features = ["process", "fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt", "io"] }
+toml = "1"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["fs", "trace", "compression-gzip", "limit", "set-header"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = "3"
+utoipa = { workspace = true, features = ["axum_extras"] }
+utoipa-axum = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
