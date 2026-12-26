@@ -6,8 +6,18 @@
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
 
-  let { tracks, onclose, ondone }: { tracks: number[]; onclose: () => void; ondone: () => void } =
-    $props()
+  let {
+    tracks,
+    folders = [],
+    onclose,
+    ondone,
+  }: {
+    tracks: number[]
+    /** Everything in them belongs to the list from now on. */
+    folders?: string[]
+    onclose: () => void
+    ondone: () => void
+  } = $props()
   let lists = $state.raw<[S['StationStatus'], S['Playlist'][]][] | null>(null)
 
   attempt(async () => {
@@ -15,7 +25,8 @@
       live.list.map(async (s) => {
         const params = { path: { station: s.id } }
         const own = await ok(api.GET('/api/v1/stations/{station}/playlists', { params }))
-        return [s, own] as [S['StationStatus'], S['Playlist'][]]
+        // The tracks of a shared list are changed at its origin.
+        return [s, own.filter((p) => !p.source)] as [S['StationStatus'], S['Playlist'][]]
       }),
     )
   })
@@ -24,12 +35,16 @@
     attempt(
       async () => {
         const params = { path: { station: p.station, playlist: p.id } }
-        const path = '/api/v1/stations/{station}/playlists/{playlist}/tracks'
-        await ok(api.POST(path, { params, body: { tracks } }))
+        const path = '/api/v1/stations/{station}/playlists/{playlist}' as const
+        if (tracks.length) await ok(api.POST(`${path}/tracks`, { params, body: { tracks } }))
+        if (folders.length) {
+          const body = { folders: [...new Set([...p.folders, ...folders])] }
+          await ok(api.PUT(`${path}/folders`, { params, body }))
+        }
         ondone()
         onclose()
       },
-      t('playlist.added_n', { n: tracks.length, name: p.name }),
+      t('playlist.added_n', { n: tracks.length + folders.length, name: p.name }),
     )
 </script>
 

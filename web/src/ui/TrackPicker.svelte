@@ -9,11 +9,14 @@
 
   let {
     title,
+    station,
     onclose,
     onpick,
     first = false,
   }: {
     title: string
+    /** Only offer what this station may use. */
+    station: number
     onclose: () => void
     onpick: (track: S['Track'], first: boolean) => void
     /** Offer to put a track in front. */
@@ -24,7 +27,7 @@
   let tracks = $state.raw<S['Track'][] | null>(null)
 
   $effect(() => {
-    const query = { search, limit: 60 }
+    const query = { search, station, limit: 60 }
     const timer = setTimeout(async () => {
       const page = await ok(api.GET('/api/v1/tracks', { params: { query } })).catch(() => null)
       if (query.search === search) tracks = page?.tracks.filter((x) => !x.missing) ?? []

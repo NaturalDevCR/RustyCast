@@ -5,8 +5,10 @@
     ArrowUp,
     Folder,
     FolderPlus,
+    Link2,
     ListPlus,
     Settings,
+    Share2,
     X,
   } from '@lucide/svelte'
   import { api, ok, type S } from '../lib/api'
@@ -20,6 +22,7 @@
   import { kindText } from '../ui/kind'
   import TrackPicker from '../ui/TrackPicker.svelte'
   import PlaylistDialog from './PlaylistDialog.svelte'
+  import ShareList from './ShareList.svelte'
 
   let { id, playlist }: { id: number; playlist: number } = $props()
   const params = $derived({ path: { station: id, playlist } })
@@ -27,15 +30,18 @@
   const PATH = '/api/v1/stations/{station}/playlists/{playlist}'
 
   let p = $state.raw<S['Playlist'] | null>(null)
+  /** The tracks of a shared list are changed at its origin. */
+  const own = $derived(manager && !p?.source)
   let tracks = $state.raw<S['Track'][]>([])
   let total = $state(0)
   let entries = $state.raw<S['PlaylistEntry'][]>([])
   let folders = $state.raw<S['Folder'][]>([])
   let editing = $state(false)
   let picking = $state(false)
+  let sharing = $state(false)
   let shown = $state(100)
   const weights = $derived(new Map(entries.map((e) => [e.track, e.weight])))
-  const movable = $derived(manager && p?.settings.order === 'sequential')
+  const movable = $derived(own && p?.settings.order === 'sequential')
 
   async function load() {
     await attempt(async () => {
@@ -45,7 +51,7 @@
         ok(api.GET('/api/v1/stations/{station}/playlists', station)),
         ok(api.GET('/api/v1/tracks', { params: { query } })),
         ok(api.GET(`${PATH}/tracks`, { params })),
-        ok(api.GET('/api/v1/folders')),
+        ok(api.GET('/api/v1/folders', { params: { query: { station: id } } })),
       ])
       p = list.find((x) => x.id === playlist) ?? null
       if (!p) return route.go(`/s/${id}/playlists`, true)
@@ -108,11 +114,43 @@
       <button class="btn" onclick={() => (editing = true)}>
         <Settings size={18} />{t('nav.settings')}
       </button>
-      <button class="btn btn-primary" onclick={() => (picking = true)}>
-        <ListPlus size={18} />{t('playlist.add_tracks')}
-      </button>
+      {#if own}
+        {#if live.stations.size > 1}
+          <button class="btn" onclick={() => (sharing = true)}>
+            <Share2 size={18} />{t('share')}
+          </button>
+        {/if}
+        <button class="btn btn-primary" onclick={() => (picking = true)}>
+          <ListPlus size={18} />{t('playlist.add_tracks')}
+        </button>
+      {/if}
     {/if}
   </header>
+
+  {#if p.source}
+    {const from = $derived(live.stations.get(p.source.station))}
+    <section class="panel flex flex-wrap items-center gap-3 p-4">
+      <Link2 size={20} class="shrink-0 text-soft" />
+      <div class="min-w-0 grow basis-60">
+        <h2>
+          {t('share.from', { name: p.source.name, station: from?.name ?? t('share.from_other') })}
+        </h2>
+        <p class="hint">{t('share.from_hint')}</p>
+      </div>
+      {#if from}
+        <a class="btn" href="/s/{p.source.station}/playlists/{p.source.playlist}">{t('open')}</a>
+      {/if}
+      {#if manager}
+        <button
+          class="btn"
+          onclick={() =>
+            change(() => ok(api.POST(`${PATH}/unlink`, { params })), t('share.unlinked'))}
+        >
+          {t('share.unlink')}
+        </button>
+      {/if}
+    </section>
+  {/if}
 
   <section class="panel grid gap-3 p-4">
     <h2>{t('playlist.folders')}</h2>
@@ -121,7 +159,7 @@
       {#each p.folders as folder (folder)}
         <span class="flex min-h-10 items-center gap-2 rounded-md border border-line bg-raised pl-3">
           <Folder size={16} aria-hidden="true" />{folder || t('library.root')}
-          {#if manager}
+          {#if own}
             <button
               class="icon-btn"
               aria-label="{t('remove')}: {folder || t('library.root')}"
@@ -132,7 +170,7 @@
           {:else}<span class="w-1"></span>{/if}
         </span>
       {/each}
-      {#if manager}
+      {#if own}
         <label class="btn relative">
           <FolderPlus size={18} />{t('playlist.add_folder')}
           <select
@@ -173,7 +211,7 @@
           </div>
         </div>
         <span class="num hint">{clock(track.duration)}</span>
-        {#if manager}
+        {#if own}
           {#if weight === undefined}
             <span class="tag" title={t('playlist.from_folder')}>
               <Folder size={14} /><span class="sr-only">{t('playlist.from_folder')}</span>
@@ -238,5 +276,13 @@
   />
 {/if}
 {#if picking}
-  <TrackPicker title={t('playlist.add_tracks')} onclose={() => (picking = false)} onpick={add} />
+  <TrackPicker
+    title={t('playlist.add_tracks')}
+    station={id}
+    onclose={() => (picking = false)}
+    onpick={add}
+  />
+{/if}
+{#if sharing && p}
+  <ShareList playlist={p} onclose={() => (sharing = false)} onsaved={load} />
 {/if}

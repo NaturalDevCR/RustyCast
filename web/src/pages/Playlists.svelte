@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CalendarClock, Megaphone, MousePointerClick, Plus, Shuffle } from '@lucide/svelte'
+  import { CalendarClock, Link2, Megaphone, MousePointerClick, Plus, Shuffle } from '@lucide/svelte'
   import { api, ok, type S } from '../lib/api'
   import { span } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
@@ -62,6 +62,9 @@
           </span>
           <span class="flex flex-wrap justify-end gap-1">
             {#if !p.enabled}<span class="tag">{t('disabled')}</span>{/if}
+            {#if p.source || p.shared_with.length}
+              <span class="tag gap-1"><Link2 size={12} />{t('share.tag')}</span>
+            {/if}
             {#if p.settings.jingle}<span class="tag">{t('jingle')}</span>{/if}
           </span>
         </span>

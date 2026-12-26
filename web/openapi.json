@@ -318,6 +318,18 @@
         ],
         "summary": "All folders, including empty ones.",
         "operationId": "files_folders",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "query",
+            "description": "Only folders that this station may use.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -358,13 +370,12 @@
         "tags": [
           "files"
         ],
-        "summary": "Delete an empty folder.",
         "operationId": "files_delete_folder",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/FolderPath"
+                "$ref": "#/components/schemas/DeleteFolder"
               }
             }
           },
@@ -387,6 +398,28 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RenameFolder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/folders/stations": {
+      "put": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Choose which stations may use a folder. Needs an account for all stations.",
+        "operationId": "files_limit_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderLimit"
               }
             }
           },
@@ -2217,7 +2250,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PlaylistBody"
+                "$ref": "#/components/schemas/NewPlaylist"
               }
             }
           },
@@ -2288,7 +2321,7 @@
         "tags": [
           "playlists"
         ],
-        "summary": "Delete a playlist. Its tracks stay in the library.",
+        "summary": "Delete a playlist. Its tracks stay in the library. Playlists of other stations that play them\nkeep a copy.",
         "operationId": "playlists_delete_playlist",
         "parameters": [
           {
@@ -2599,6 +2632,46 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/unlink": {
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Replace the link to the playlist of another station by a copy of its tracks. Tracks that this\nstation may not use are left out.",
+        "operationId": "playlists_unlink",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -3145,6 +3218,16 @@
             "name": "playlist",
             "in": "query",
             "description": "Only tracks of this playlist.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "station",
+            "in": "query",
+            "description": "Only tracks from folders that this station may use.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -4640,6 +4723,21 @@
           }
         }
       },
+      "DeleteFolder": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "boolean",
+            "description": "Move the tracks inside to the trash. Otherwise the folder must be empty."
+          }
+        }
+      },
       "Disk": {
         "type": "object",
         "required": [
@@ -5252,10 +5350,43 @@
           "path": {
             "type": "string"
           },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The only stations that may use this folder and those inside. Without a value, the folder has\nno limit of its own."
+          },
           "tracks": {
             "type": "integer",
             "format": "int64",
             "description": "Tracks directly inside."
+          }
+        }
+      },
+      "FolderLimit": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The only stations that may use the folder and those inside. `null` shares it with all."
           }
         }
       },
@@ -5779,6 +5910,31 @@
           }
         }
       },
+      "NewPlaylist": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/PlaylistSettings"
+          },
+          "source": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Play the tracks of this playlist, usually one of another station. Everything else is\nindependent."
+          }
+        }
+      },
       "NewPreset": {
         "type": "object",
         "required": [
@@ -6278,7 +6434,8 @@
           "settings",
           "folders",
           "tracks",
-          "seconds"
+          "seconds",
+          "shared_with"
         ],
         "properties": {
           "enabled": {
@@ -6304,6 +6461,24 @@
           },
           "settings": {
             "$ref": "#/components/schemas/PlaylistSettings"
+          },
+          "shared_with": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistLink"
+            },
+            "description": "Playlists that play the tracks of this one."
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaylistLink",
+                "description": "The playlist whose tracks this one plays. They can only be changed there."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "station": {
             "type": "integer",
@@ -6469,6 +6644,27 @@
             }
           }
         ]
+      },
+      "PlaylistLink": {
+        "type": "object",
+        "required": [
+          "playlist",
+          "station",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "playlist": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "PlaylistSettings": {
         "type": "object",

@@ -181,7 +181,6 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Delete an empty folder. */
         post: operations["files_delete_folder"];
         delete?: never;
         options?: never;
@@ -200,6 +199,23 @@ export interface paths {
         put?: never;
         /** Rename or move a folder with everything in it. */
         post: operations["files_rename_folder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/folders/stations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Choose which stations may use a folder. Needs an account for all stations. */
+        put: operations["files_limit_folder"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -827,7 +843,10 @@ export interface paths {
         get?: never;
         put: operations["playlists_update_playlist"];
         post?: never;
-        /** Delete a playlist. Its tracks stay in the library. */
+        /**
+         * Delete a playlist. Its tracks stay in the library. Playlists of other stations that play them
+         *     keep a copy.
+         */
         delete: operations["playlists_delete_playlist"];
         options?: never;
         head?: never;
@@ -914,6 +933,26 @@ export interface paths {
         get?: never;
         put: operations["playlists_set_weight"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/playlists/{playlist}/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the link to the playlist of another station by a copy of its tracks. Tracks that this
+         *     station may not use are left out.
+         */
+        post: operations["playlists_unlink"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1705,6 +1744,11 @@ export interface components {
              */
             mix_at: number | null;
         };
+        DeleteFolder: {
+            path: string;
+            /** @description Move the tracks inside to the trash. Otherwise the folder must be empty. */
+            tracks?: boolean;
+        };
         Disk: {
             /** Format: int64 */
             free?: number | null;
@@ -2042,10 +2086,20 @@ export interface components {
         Folder: {
             path: string;
             /**
+             * @description The only stations that may use this folder and those inside. Without a value, the folder has
+             *     no limit of its own.
+             */
+            stations?: number[] | null;
+            /**
              * Format: int64
              * @description Tracks directly inside.
              */
             tracks: number;
+        };
+        FolderLimit: {
+            path: string;
+            /** @description The only stations that may use the folder and those inside. `null` shares it with all. */
+            stations?: number[] | null;
         };
         FolderPath: {
             path: string;
@@ -2251,6 +2305,17 @@ export interface components {
             name: string;
             role: components["schemas"]["Role"];
             stations?: number[] | null;
+        };
+        NewPlaylist: {
+            enabled?: boolean;
+            name: string;
+            settings?: components["schemas"]["PlaylistSettings"];
+            /**
+             * Format: int64
+             * @description Play the tracks of this playlist, usually one of another station. Everything else is
+             *     independent.
+             */
+            source?: number | null;
         };
         NewPreset: {
             name: string;
@@ -2464,6 +2529,9 @@ export interface components {
             /** Format: double */
             seconds: number;
             settings: components["schemas"]["PlaylistSettings"];
+            /** @description Playlists that play the tracks of this one. */
+            shared_with: components["schemas"]["PlaylistLink"][];
+            source?: components["schemas"]["PlaylistLink"] | null;
             /** Format: int64 */
             station: number;
             /**
@@ -2512,6 +2580,13 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "manual";
+        };
+        PlaylistLink: {
+            name: string;
+            /** Format: int64 */
+            playlist: number;
+            /** Format: int64 */
+            station: number;
         };
         PlaylistSettings: {
             /**
@@ -3488,7 +3563,10 @@ export interface operations {
     };
     files_folders: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only folders that this station may use. */
+                station?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3535,7 +3613,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["FolderPath"];
+                "application/json": components["schemas"]["DeleteFolder"];
             };
         };
         responses: {
@@ -3557,6 +3635,27 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RenameFolder"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    files_limit_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FolderLimit"];
             };
         };
         responses: {
@@ -4704,7 +4803,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PlaylistBody"];
+                "application/json": components["schemas"]["NewPlaylist"];
             };
         };
         responses: {
@@ -4906,6 +5005,28 @@ export interface operations {
                 "application/json": components["schemas"]["Weight"];
             };
         };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+        };
+    };
+    playlists_unlink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             200: {
                 headers: {
@@ -5256,6 +5377,8 @@ export interface operations {
                 direct?: boolean;
                 /** @description Only tracks of this playlist. */
                 playlist?: number;
+                /** @description Only tracks from folders that this station may use. */
+                station?: number;
                 filter?: components["schemas"]["TrackFilter"];
                 sort?: components["schemas"]["TrackSort"];
                 descending?: boolean;

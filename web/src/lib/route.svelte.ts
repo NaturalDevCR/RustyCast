@@ -1,10 +1,16 @@
 class Route {
   path = $state(location.pathname)
+  search = $state.raw(new URLSearchParams(location.search))
 
   go(href: string, replace = false) {
     history[replace ? 'replaceState' : 'pushState'](null, '', href)
-    this.path = location.pathname
+    this.read()
     scrollTo(0, 0)
+  }
+
+  read() {
+    this.path = location.pathname
+    this.search = new URLSearchParams(location.search)
   }
 
   /** The parts of the address if it fits, for example `match('/s/:id')`. */
@@ -23,7 +29,7 @@ class Route {
 
 export const route = new Route()
 
-addEventListener('popstate', () => (route.path = location.pathname))
+addEventListener('popstate', () => route.read())
 
 /** Turns ordinary links into navigation without loading the page again. */
 document.addEventListener('click', (e) => {

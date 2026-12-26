@@ -1,0 +1,31 @@
+# Music library
+
+The library shows the folders on the disk. What you change in the panel changes there, and what you copy into the music folder by other means appears in the panel.
+
+## Working with files
+
+It works like the file manager of a computer:
+
+- Double-click a folder to open it, or a track to edit it. One click selects, Shift selects a range, and Ctrl or ⌘ adds single entries. On a phone, tap to open and use the boxes to select.
+- Drag tracks and folders to another folder: in the list, in the tree on the left, or in the path at the top. **Undo** takes back the last move.
+- Drop files or whole folders from your computer to upload them where you drop them.
+- The right mouse button, or the three dots, opens a menu with everything else: rename, add to a playlist, edit details, move to the trash.
+- Keys: arrows, Enter, Backspace for the folder above, F2 to rename, Delete, Ctrl+A and Ctrl+Z.
+
+Playlists, cue points and history follow a file when it moves. Deleted tracks wait in the trash for 30 days. A folder that also contains other files, such as pictures, cannot be deleted from the panel.
+
+## Folders for single stations
+
+All stations share all folders at first. To keep music apart, open the menu of a folder and choose **Stations that use it**. The limit also covers the folders inside, and it moves along with the folder.
+
+- Other stations neither play that music nor offer it for requests, even if one of their playlists contains the main folder.
+- Users who are limited to other stations do not see the folder. Those who are limited to some stations and create a folder at the top get it for these stations.
+- Only administrators, and managers of all stations, can change the limits.
+
+A new station can get a folder of its own right away.
+
+## Sharing a playlist
+
+**Share** in a playlist makes it appear in another station. Both play the same tracks, and changes in the original reach the other one immediately. Hours, weight, order and all other settings are separate. Sharing includes tracks from folders that the other station cannot use by itself.
+
+**Make an independent copy** ends the connection. If the original is deleted, the others also keep a copy. A copy only contains tracks that its station may use.

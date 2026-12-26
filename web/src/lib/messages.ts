@@ -16,7 +16,14 @@ export const messages: Record<string, string> = {
   'a folder with this name already exists': 'Ya existe una carpeta con este nombre',
   'a file with this name already exists': 'Ya existe un archivo con este nombre',
   'this folder cannot be deleted': 'Esta carpeta no se puede eliminar',
-  'the folder is not empty': 'La carpeta no está vacía',
+  'the folder contains other files': 'La carpeta contiene otros archivos',
+  'the main folder is always shared': 'La carpeta principal siempre es compartida',
+  'there is no such station': 'Esa estación no existe',
+  'this station cannot use this folder': 'Esta estación no puede usar esta carpeta',
+  'this station cannot use some of these tracks':
+    'Esta estación no puede usar algunas de estas canciones',
+  'this playlist plays the tracks of another one':
+    'Esta lista reproduce las canciones de otra lista',
   'the file name must keep its extension': 'El nombre del archivo debe conservar su extensión',
   'the file of `{}` no longer exists': 'El archivo de «{}» ya no existe',
   'the file is not available': 'El archivo no está disponible',
