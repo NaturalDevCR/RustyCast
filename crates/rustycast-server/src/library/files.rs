@@ -151,16 +151,44 @@ pub fn rename_folder(app: &App, from: &str, to: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Removes a folder without files.
-pub fn delete_folder(app: &App, folder: &str) -> ApiResult<()> {
+/// Removes a folder and the empty ones inside. With `tracks`, those inside go to the trash first.
+pub fn delete_folder(app: &App, folder: &str, tracks: bool) -> ApiResult<()> {
     let folder = clean_path(folder)?;
     if folder.is_empty() {
         return Err(ApiError::invalid("this folder cannot be deleted"));
     }
-    std::fs::remove_dir(app.config.media_dir.join(folder)).map_err(|e| match e.kind() {
-        io::ErrorKind::DirectoryNotEmpty => ApiError::conflict("the folder is not empty"),
-        _ => e.into(),
-    })
+    let path = app.config.media_dir.join(&folder);
+    if tracks {
+        trash_tracks(app, &app.store.tracks_inside(&folder)?)?;
+    }
+    let _files = lock(&app.files);
+    if path.is_dir() {
+        remove_empty(&path)?;
+    } else if !tracks {
+        return Err(ApiError::not_found());
+    }
+    Ok(app.store.forget_folder(&folder)?)
+}
+
+/// Files that computers leave behind when somebody opens a folder.
+const JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+fn remove_empty(folder: &Path) -> ApiResult<()> {
+    fn empty(folder: &Path) -> io::Result<bool> {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            let junk = entry.file_name().to_str().is_some_and(|n| JUNK.contains(&n));
+            // Links are not followed.
+            if !junk && !(entry.file_type()?.is_dir() && empty(&entry.path())?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    if !empty(folder)? {
+        return Err(ApiError::conflict("the folder contains other files"));
+    }
+    Ok(std::fs::remove_dir_all(folder)?)
 }
 
 pub fn move_tracks(app: &App, ids: &[i64], folder: &str) -> ApiResult<()> {

@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 use super::client::Client;
 use crate::app::{App, lock, random_token};
 use crate::error::{ApiError, ApiResult};
+use crate::library::clean_path;
 
 pub const COOKIE: &str = "rustycast_session";
 /// Browsers only send this header to other sites after asking for permission, which is never
@@ -73,6 +74,55 @@ impl Auth {
             return Err(ApiError::not_found());
         }
         self.need(role)
+    }
+
+    /// The stations that somebody is limited to.
+    pub fn limit(&self) -> Option<&[i64]> {
+        if self.role == Role::Admin { None } else { self.stations.as_deref() }
+    }
+
+    /// Tracks in folders of other stations look as if they did not exist.
+    pub fn hears(&self, app: &App, tracks: &[i64]) -> ApiResult<()> {
+        self.tracks(app, tracks, true)
+    }
+
+    /// Like `hears`, but without tracks that only come from a playlist of another station.
+    pub fn owns(&self, app: &App, tracks: &[i64]) -> ApiResult<()> {
+        self.tracks(app, tracks, false)
+    }
+
+    fn tracks(&self, app: &App, tracks: &[i64], playing: bool) -> ApiResult<()> {
+        match self.limit() {
+            Some(s) if !app.store.unusable_tracks(tracks, s, playing)?.is_empty() => {
+                Err(ApiError::not_found())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Checks access to a folder and everything inside.
+    pub fn folder(&self, app: &App, folder: &str) -> ApiResult<()> {
+        match self.limit() {
+            Some(s) if !app.store.folder_rules()?.allow_all(&clean_path(folder)?, s) => {
+                Err(ApiError::not_found())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Prepares a folder that something is put into. A new one at the top belongs to the stations of
+    /// whoever creates it.
+    pub fn target(&self, app: &App, folder: &str) -> ApiResult<()> {
+        let folder = clean_path(folder)?;
+        let Some(stations) = self.limit() else { return Ok(()) };
+        if !app.store.folder_rules()?.allow(&folder, stations) {
+            return Err(ApiError::not_found());
+        }
+        let top = folder.split('/').next().unwrap_or_default();
+        if !top.is_empty() && !app.config.media_dir.join(top).exists() {
+            app.store.set_folder_stations(top, Some(stations))?;
+        }
+        Ok(())
     }
 
     pub fn audit(&self, app: &App, action: &str, detail: impl AsRef<str>) {

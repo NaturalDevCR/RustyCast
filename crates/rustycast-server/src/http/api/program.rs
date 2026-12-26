@@ -27,6 +27,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(playlists, create_playlist))
         .routes(routes!(update_playlist, delete_playlist))
         .routes(routes!(set_folders))
+        .routes(routes!(unlink))
         .routes(routes!(entries, add_tracks))
         .routes(routes!(remove_tracks))
         .routes(routes!(order_tracks))
@@ -50,6 +51,18 @@ struct PlaylistBody {
     enabled: bool,
     #[serde(default)]
     settings: PlaylistSettings,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewPlaylist {
+    name: String,
+    #[serde(default = "yes")]
+    enabled: bool,
+    #[serde(default)]
+    settings: PlaylistSettings,
+    /// Play the tracks of this playlist, usually one of another station. Everything else is
+    /// independent.
+    source: Option<i64>,
 }
 
 fn yes() -> bool {
@@ -97,7 +110,7 @@ async fn create_playlist(
     State(app): State<Arc<App>>,
     auth: Auth,
     Path(id): Path<i64>,
-    Json(body): Json<PlaylistBody>,
+    Json(body): Json<NewPlaylist>,
 ) -> ApiResult<(StatusCode, Json<Playlist>)> {
     auth.station(Role::Manager, id)?;
     let name = valid_name(&body.name)?.to_owned();
@@ -105,14 +118,19 @@ async fn create_playlist(
     let playlist = app
         .blocking(move |a| -> ApiResult<_> {
             let live = live(a, id)?;
-            let mut playlist = a.store.create_playlist(id, &name, &body.settings)?;
+            if let Some(source) = body.source {
+                auth.station(Role::Manager, a.store.playlist(source)?.station)?;
+            }
+            let playlist = a.store.create_playlist(id, &name, &body.settings)?.id;
+            if let Some(source) = body.source {
+                a.store.link_playlist(playlist, source)?;
+            }
             if !body.enabled {
-                a.store.update_playlist(playlist.id, &name, false, &body.settings)?;
-                playlist.enabled = false;
+                a.store.update_playlist(playlist, &name, false, &body.settings)?;
             }
             auth.audit(a, "playlist.create", &name);
             live.invalidate();
-            Ok(playlist)
+            Ok(a.store.playlist(playlist)?)
         })
         .await?;
     Ok((StatusCode::CREATED, Json(playlist)))
@@ -132,8 +150,43 @@ async fn change_playlist(
         f(a)?;
         let playlist = a.store.playlist(id)?;
         auth.audit(a, action, &playlist.name);
-        live(a, station)?.invalidate();
+        if playlist.shared_with.is_empty() {
+            live(a, station)?.invalidate();
+        } else {
+            a.library_changed();
+        }
         Ok::<_, ApiError>(Json(playlist))
+    })
+    .await
+}
+
+/// Like `change_playlist`, for the tracks. They cannot change where they are only borrowed.
+async fn change_tracks(
+    app: Arc<App>,
+    auth: Auth,
+    ids: (i64, i64),
+    f: impl FnOnce(&App) -> ApiResult<()> + Send + 'static,
+) -> ApiResult<Json<Playlist>> {
+    change_playlist(app, auth, ids, "playlist.update", move |a| {
+        if a.store.playlist(ids.1)?.source.is_some() {
+            return Err(ApiError::conflict("this playlist plays the tracks of another one"));
+        }
+        f(a)
+    })
+    .await
+}
+
+/// Replace the link to the playlist of another station by a copy of its tracks. Tracks that this
+/// station may not use are left out.
+#[utoipa::path(post, path = "/stations/{station}/playlists/{playlist}/unlink", tag = "playlists",
+    params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Playlist)))]
+async fn unlink(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(ids): Path<(i64, i64)>,
+) -> ApiResult<Json<Playlist>> {
+    change_playlist(app, auth, ids, "playlist.update", move |a| {
+        Ok(a.store.unlink_playlist(ids.1)?)
     })
     .await
 }
@@ -154,7 +207,8 @@ async fn update_playlist(
     .await
 }
 
-/// Delete a playlist. Its tracks stay in the library.
+/// Delete a playlist. Its tracks stay in the library. Playlists of other stations that play them
+/// keep a copy.
 #[utoipa::path(delete, path = "/stations/{station}/playlists/{playlist}", tag = "playlists",
     params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = NO_CONTENT)))]
 async fn delete_playlist(
@@ -182,6 +236,9 @@ async fn delete_playlist(
         a.store.delete_playlist(id)?;
         auth.audit(a, "playlist.delete", &playlist.name);
         live.invalidate();
+        if !playlist.shared_with.is_empty() {
+            a.library_changed();
+        }
         Ok(())
     })
     .await?;
@@ -203,7 +260,11 @@ async fn set_folders(
     Json(body): Json<Folders>,
 ) -> ApiResult<Json<Playlist>> {
     let folders = body.folders.iter().map(|f| clean_path(f)).collect::<ApiResult<Vec<_>>>()?;
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
+    change_tracks(app, auth, ids, move |a| {
+        let rules = a.store.folder_rules()?;
+        if folders.iter().any(|f| !rules.allow(f, &[ids.0])) {
+            return Err(ApiError::invalid("this station cannot use this folder"));
+        }
         Ok(a.store.set_playlist_folders(ids.1, &folders)?)
     })
     .await
@@ -235,7 +296,10 @@ async fn add_tracks(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<Json<Playlist>> {
     let tracks = body.check()?;
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
+    change_tracks(app, auth, ids, move |a| {
+        if !a.store.unusable_tracks(&tracks, &[ids.0], false)?.is_empty() {
+            return Err(ApiError::invalid("this station cannot use some of these tracks"));
+        }
         Ok(a.store.add_playlist_tracks(ids.1, &tracks)?)
     })
     .await
@@ -250,10 +314,8 @@ async fn remove_tracks(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<Json<Playlist>> {
     let tracks = body.check()?;
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
-        Ok(a.store.remove_playlist_tracks(ids.1, &tracks)?)
-    })
-    .await
+    change_tracks(app, auth, ids, move |a| Ok(a.store.remove_playlist_tracks(ids.1, &tracks)?))
+        .await
 }
 
 /// Set the order for sequential playback.
@@ -266,10 +328,7 @@ async fn order_tracks(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<Json<Playlist>> {
     let tracks = body.check()?;
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
-        Ok(a.store.order_playlist_tracks(ids.1, &tracks)?)
-    })
-    .await
+    change_tracks(app, auth, ids, move |a| Ok(a.store.order_playlist_tracks(ids.1, &tracks)?)).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -291,7 +350,7 @@ async fn set_weight(
     if !(1..=100).contains(&body.weight) {
         return Err(ApiError::invalid("the weight goes from 1 to 100"));
     }
-    change_playlist(app, auth, (station, id), "playlist.update", move |a| {
+    change_tracks(app, auth, (station, id), move |a| {
         Ok(a.store.set_playlist_track_weight(id, track, body.weight)?)
     })
     .await
@@ -453,7 +512,11 @@ async fn enqueue(
     let item = app
         .blocking(move |a| -> ApiResult<_> {
             let live = live(a, id)?;
+            auth.hears(a, &[body.track])?;
             let track = a.store.track(body.track)?;
+            if !a.store.unusable_tracks(&[track.id], &[id], true)?.is_empty() {
+                return Err(ApiError::invalid("this station cannot use some of these tracks"));
+            }
             if track.missing || track.trashed_at.is_some() {
                 return Err(ApiError::conflict("the file is not available"));
             }

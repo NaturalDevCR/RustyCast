@@ -150,6 +150,8 @@ async fn delete(
         live.stop();
         auth.audit(a, "station.delete", live.name());
         a.emit(Event::StationRemoved { station: id });
+        // Others may have played its playlists.
+        a.library_changed();
         Ok(())
     })
     .await?;

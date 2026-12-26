@@ -12,7 +12,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
 use crate::library::{self, NewUpload, UploadState};
 
@@ -24,6 +24,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(folders, create_folder))
         .routes(routes!(rename_folder))
         .routes(routes!(delete_folder))
+        .routes(routes!(limit_folder))
         .routes(routes!(begin_upload))
         .routes(routes!(upload_state, cancel_upload))
         .merge(
@@ -34,18 +35,38 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
 }
 
 /// All folders, including empty ones.
-#[utoipa::path(get, path = "/folders", tag = "files", responses((status = OK, body = Vec<Folder>)))]
-async fn folders(State(app): State<Arc<App>>, _: Auth) -> ApiResult<Json<Vec<Folder>>> {
-    app.blocking(|a| {
+#[utoipa::path(get, path = "/folders", tag = "files", params(ForStation), responses((status = OK, body = Vec<Folder>)))]
+async fn folders(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Query(q): Query<ForStation>,
+) -> ApiResult<Json<Vec<Folder>>> {
+    app.blocking(move |a| {
         let mut all: BTreeMap<String, i64> =
             library::list_folders(a)?.into_iter().map(|f| (f, 0)).collect();
-        all.extend(a.store.folders()?.into_iter().map(|f| (f.path, f.tracks)));
-        let mut all: Vec<Folder> =
-            all.into_iter().map(|(path, tracks)| Folder { path, tracks }).collect();
-        all.sort_by_cached_key(|f| f.path.to_lowercase());
+        all.extend(a.store.track_folders()?);
+        all.entry(String::new()).or_default();
+        let mut rules = a.store.folder_rules()?;
+        all.retain(|path, _| {
+            auth.limit().is_none_or(|s| rules.allow(path, s))
+                && q.station.is_none_or(|s| rules.allow(path, &[s]))
+        });
+        let mut all: Vec<Folder> = all
+            .into_iter()
+            .map(|(path, tracks)| Folder { stations: rules.0.remove(&path), path, tracks })
+            .collect();
+        // Folders come right before those inside.
+        all.sort_by_cached_key(|f| f.path.to_lowercase().replace('/', "\0"));
         ApiResult::Ok(Json(all))
     })
     .await
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ForStation {
+    /// Only folders that this station may use.
+    station: Option<i64>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -60,7 +81,11 @@ async fn create_folder(
     Json(body): Json<FolderPath>,
 ) -> ApiResult<StatusCode> {
     auth.need(Role::Manager)?;
-    app.blocking(move |a| library::create_folder(a, &body.path)).await?;
+    app.blocking(move |a| {
+        auth.target(a, &body.path)?;
+        library::create_folder(a, &body.path)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -79,6 +104,8 @@ async fn rename_folder(
 ) -> ApiResult<StatusCode> {
     auth.need(Role::Manager)?;
     app.blocking(move |a| {
+        auth.folder(a, &body.from)?;
+        auth.target(a, &body.to)?;
         library::rename_folder(a, &body.from, &body.to)?;
         auth.audit(a, "folder.rename", format!("{} → {}", body.from, body.to));
         a.library_changed();
@@ -88,15 +115,69 @@ async fn rename_folder(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Delete an empty folder.
+#[derive(Deserialize, ToSchema)]
+struct DeleteFolder {
+    path: String,
+    /// Move the tracks inside to the trash. Otherwise the folder must be empty.
+    #[serde(default)]
+    tracks: bool,
+}
+
 #[utoipa::path(post, path = "/folders/delete", tag = "files", responses((status = NO_CONTENT)))]
 async fn delete_folder(
     State(app): State<Arc<App>>,
     auth: Auth,
-    Json(body): Json<FolderPath>,
+    Json(body): Json<DeleteFolder>,
 ) -> ApiResult<StatusCode> {
     auth.need(Role::Manager)?;
-    app.blocking(move |a| library::delete_folder(a, &body.path)).await?;
+    app.blocking(move |a| {
+        auth.folder(a, &body.path)?;
+        let result = library::delete_folder(a, &body.path, body.tracks);
+        a.library_changed();
+        if result.is_ok() {
+            auth.audit(a, "folder.delete", &body.path);
+        }
+        result
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+struct FolderLimit {
+    path: String,
+    /// The only stations that may use the folder and those inside. `null` shares it with all.
+    stations: Option<Vec<i64>>,
+}
+
+/// Choose which stations may use a folder. Needs an account for all stations.
+#[utoipa::path(put, path = "/folders/stations", tag = "files", responses((status = NO_CONTENT)))]
+async fn limit_folder(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<FolderLimit>,
+) -> ApiResult<StatusCode> {
+    auth.need(Role::Manager)?;
+    if auth.limit().is_some() {
+        return Err(ApiError::forbidden());
+    }
+    app.blocking(move |a| {
+        let path = library::clean_path(&body.path)?;
+        if path.is_empty() {
+            return Err(ApiError::invalid("the main folder is always shared"));
+        }
+        if !a.config.media_dir.join(&path).is_dir() {
+            return Err(ApiError::not_found());
+        }
+        if body.stations.iter().flatten().any(|s| a.live(*s).is_none()) {
+            return Err(ApiError::invalid("there is no such station"));
+        }
+        a.store.set_folder_stations(&path, body.stations.as_deref())?;
+        auth.audit(a, "folder.stations", &path);
+        a.library_changed();
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -108,7 +189,12 @@ async fn begin_upload(
     Json(body): Json<NewUpload>,
 ) -> ApiResult<(StatusCode, Json<UploadState>)> {
     auth.need(Role::Manager)?;
-    let state = app.blocking(move |a| library::begin_upload(a, body)).await?;
+    let state = app
+        .blocking(move |a| {
+            auth.target(a, &body.folder)?;
+            library::begin_upload(a, body)
+        })
+        .await?;
     Ok((StatusCode::CREATED, Json(state)))
 }
 
