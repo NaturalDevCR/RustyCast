@@ -184,6 +184,8 @@ test('all pages open, in both languages', async () => {
   await page.keyboard.press('Tab')
   await button('Guardar').click()
   await expect(page.getByText('«abc» no es una dirección IP ni una red')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
   await button('Descartar').click()
   await page.getByRole('combobox', { name: 'Idioma' }).selectOption('English')
   await button('Log out').click()
