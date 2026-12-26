@@ -129,20 +129,31 @@ pub async fn serve(
 ) -> io::Result<()> {
     let service = router(app.clone()).into_make_service_with_connect_info::<Peer>();
     let (stopped, wait) = tokio::sync::oneshot::channel::<()>();
+    let (begin, begun) = tokio::sync::oneshot::channel::<()>();
     let stopping = app.clone();
     let server = axum::serve(Connections(listener), service).with_graceful_shutdown(async move {
         stop.await;
         stopping.stopping.store(true, Ordering::Release);
         stopping.scan.notify();
         stopping.analyze.notify();
+        let _ = begin.send(());
         let lives = stopping.lives();
         // Streams end with their station.
         let _ = tokio::task::spawn_blocking(move || lives.iter().for_each(|l| l.stop())).await;
         let _ = stopped.send(());
     });
-    tokio::select! {
-        result = async { server.await } => result,
-        // Idle connections must not hold up a restart.
-        _ = async { let _ = wait.await; sleep(Duration::from_secs(3)).await } => Ok(()),
-    }
+    let connections = async {
+        tokio::select! {
+            result = async { server.await } => result,
+            // Idle connections must not hold up a restart.
+            _ = async { let _ = wait.await; sleep(Duration::from_secs(3)).await } => Ok(()),
+        }
+    };
+    // At the same time, so that both together take no longer than the slower one.
+    let module = async {
+        if begun.await.is_ok() {
+            app.downloads.finish(Duration::from_secs(5)).await;
+        }
+    };
+    tokio::join!(connections, module).0
 }

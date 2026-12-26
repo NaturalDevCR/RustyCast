@@ -7,6 +7,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
+use rustycast_store::Role;
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -61,6 +62,7 @@ fn visible(auth: &Auth, event: &Event) -> bool {
         | Event::Requests { station }
         | Event::Meters { station, .. }
         | Event::Spectrum { station, .. } => auth.sees(*station),
+        Event::Module { .. } => auth.role == Role::Admin,
         Event::Hello { .. } | Event::Library { .. } | Event::Alerts { .. } => true,
     }
 }
@@ -155,6 +157,24 @@ async fn run(
         };
         if !send(&mut socket, &event).await {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn only_administrators_hear_about_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(Config::load(dir.path(), |_| None).unwrap()).unwrap();
+        let event = Event::Module { module: Box::new(app.downloads.status()) };
+        for role in [Role::Viewer, Role::Operator, Role::Manager, Role::Admin] {
+            let ip = std::net::Ipv4Addr::LOCALHOST.into();
+            let auth = Auth { name: String::new(), role, stations: None, user: None, ip };
+            assert_eq!(visible(&auth, &event), role == Role::Admin, "{role:?}");
         }
     }
 }

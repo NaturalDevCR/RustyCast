@@ -41,10 +41,21 @@ enum Command {
     Restore { file: PathBuf },
     /// Print the description of the API.
     Openapi,
+    /// Used by the server itself, so that large archives do not take its memory.
+    #[command(hide = true)]
+    Unpack { archive: PathBuf, folder: PathBuf },
 }
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(Command::Unpack { archive, folder }) = &cli.command {
+        // The server reads the reason from the last line. See `Tools::new`.
+        if let Err(e) = rustycast_downloads::archive::unpack(archive, folder) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run(cli) {
         eprintln!("Error: {e}");
         std::process::exit(1);
@@ -56,9 +67,12 @@ fn run(cli: Cli) -> Result<()> {
         println!("{}", http::openapi());
         return Ok(());
     }
-    let config = Config::load(&cli.data_dir, |name| std::env::var(name).ok())?;
+    let mut config = Config::load(&cli.data_dir, |name| std::env::var(name).ok())?;
     match cli.command.unwrap_or(Command::Run) {
-        Command::Run => serve(config),
+        Command::Run => {
+            config.unpacker = std::env::current_exe().ok();
+            serve(config)
+        }
         Command::Healthcheck => healthcheck(&config),
         Command::ResetPassword { name } => {
             let store = existing(&config)?;
@@ -99,7 +113,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("Restored. The previous database was saved as {}.", before.display());
             Ok(())
         }
-        Command::Openapi => unreachable!("handled above"),
+        Command::Openapi | Command::Unpack { .. } => unreachable!("handled above"),
     }
 }
 

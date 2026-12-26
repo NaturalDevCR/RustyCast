@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 
 use crate::access::{GeoIp, Rules, parse_networks};
 use crate::config::Config;
+use crate::downloads::{Module, ModuleStatus};
 use crate::error::{ApiError, ApiResult};
 use crate::live::{Live, StationStatus};
 
@@ -165,6 +166,10 @@ pub enum Event {
         station: i64,
         spectrum: Spectrum,
     },
+    /// Something about the download module has changed. Only sent to administrators.
+    Module {
+        module: Box<ModuleStatus>,
+    },
 }
 
 /// Something that webhooks may report.
@@ -198,6 +203,7 @@ pub struct App {
     pub requesting: Mutex<()>,
     /// Held while files and their database entries are changed together.
     pub files: Mutex<()>,
+    pub downloads: Module,
     pub stopping: AtomicBool,
     pub started_at: i64,
 }
@@ -238,6 +244,7 @@ impl App {
         let settings = store.setting("server")?.unwrap_or_default();
         let active = Active::new(settings)?;
         let geo = GeoIp::new(config.data_dir.join("country.mmdb"));
+        let downloads = Module::new(&config, &store)?;
         Ok(Arc::new(Self {
             store,
             server_id,
@@ -253,6 +260,7 @@ impl App {
             analyze: Signal::default(),
             requesting: Mutex::default(),
             files: Mutex::default(),
+            downloads,
             stopping: AtomicBool::new(false),
             started_at: now(),
             config,

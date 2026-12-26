@@ -2185,6 +2185,7 @@ dependencies = [
  "rand 0.10.5",
  "rust-embed",
  "rustix",
+ "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",
  "rustycast-media",

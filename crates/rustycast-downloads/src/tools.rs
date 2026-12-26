@@ -362,9 +362,21 @@ impl Tools {
             }
         };
         let (yt_dlp, quickjs) = (find(Tool::YtDlp)?.0, find(Tool::Quickjs)?.0);
-        let home = self.root.join("home");
+        let home = self.home();
         std::fs::create_dir_all(&home)?;
         Ok(Toolbox { yt_dlp, quickjs, ffmpeg, ffprobe, home })
+    }
+
+    /// Whether a version is there and complete. See [`install`](Self::install) for what that means.
+    pub fn has(&self, tool: Tool, version: &str) -> bool {
+        self.folder(tool, version).is_ok_and(|folder| {
+            tool.asset().is_some_and(|(_, program)| lacks(tool, program, &folder).is_none())
+        })
+    }
+
+    /// Where the programs run and write, like in [`Toolbox::home`], even if no tool is there.
+    pub fn home(&self) -> PathBuf {
+        self.root.join("home")
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {

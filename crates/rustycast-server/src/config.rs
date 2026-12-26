@@ -13,6 +13,11 @@ pub struct Config {
     /// Files analyzed at the same time.
     pub analysis_threads: usize,
     pub mdns: bool,
+    /// Where the releases of the tools for downloads are read. Tests have their own.
+    pub releases: String,
+    /// This program, if it can be run as `rustycast unpack`. Without it, the server itself unpacks
+    /// archives, which can take 256 MB of memory.
+    pub unpacker: Option<PathBuf>,
 }
 
 #[derive(Default, Deserialize)]
@@ -59,6 +64,9 @@ impl Config {
                 .unwrap_or(cores.div_ceil(4))
                 .clamp(1, 32),
             mdns: variable(&env, "RUSTYCAST_MDNS")?.or(file.mdns).unwrap_or(true),
+            releases: variable(&env, "RUSTYCAST_RELEASES_URL")?
+                .unwrap_or_else(|| "https://api.github.com".to_owned()),
+            unpacker: None,
         })
     }
 
@@ -78,6 +86,11 @@ impl Config {
     pub fn trash_dir(&self) -> PathBuf {
         self.data_dir.join("trash")
     }
+
+    /// Programs and secrets of optional modules. Not part of backups.
+    pub fn modules_dir(&self) -> PathBuf {
+        self.data_dir.join("modules")
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +101,7 @@ mod tests {
     fn environment_wins_over_file_and_file_over_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let c = Config::load(dir.path(), |_| None).unwrap();
+        assert_eq!((c.releases.as_str(), &c.unpacker), ("https://api.github.com", &None));
         assert_eq!((c.listen.port(), c.media_dir), (8000, dir.path().join("media")));
         std::fs::write(
             dir.path().join("config.toml"),
@@ -97,6 +111,8 @@ mod tests {
         let env = |n: &str| (n == "RUSTYCAST_LISTEN").then(|| "127.0.0.1:7000".to_owned());
         let c = Config::load(dir.path(), env).unwrap();
         assert_eq!((c.listen.port(), c.media_dir), (7000, PathBuf::from("/music")));
+        let env = |n: &str| (n == "RUSTYCAST_RELEASES_URL").then(|| "http://localhost:1".into());
+        assert_eq!(Config::load(dir.path(), env).unwrap().releases, "http://localhost:1");
         assert!(
             Config::load(dir.path(), |n| (n == "RUSTYCAST_MDNS").then(|| "perhaps".into()))
                 .is_err()
