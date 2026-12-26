@@ -1,0 +1,811 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rusqlite::types::Value;
+use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rustycast_scheduler::{Candidate, artist_key, title_key};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+
+use crate::db::{Result, found, unique};
+use crate::stations::MEMBERS;
+use crate::{Store, StoreError, now};
+
+/// Condition for tracks that can go on air.
+pub(crate) const PLAYABLE: &str =
+    "t.missing_since IS NULL AND t.trashed_at IS NULL AND t.analysis != 'failed'";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisState {
+    Pending,
+    Done,
+    /// The file cannot be played. `error` says why.
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Track {
+    pub id: i64,
+    /// Relative to the media folder, with `/` between folders.
+    pub path: String,
+    pub size: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub year: Option<i32>,
+    pub has_artwork: bool,
+    pub added_at: i64,
+    /// The file has disappeared from the disk.
+    pub missing: bool,
+    pub trashed_at: Option<i64>,
+    pub analysis: AnalysisState,
+    pub error: Option<String>,
+    pub duration: Option<f64>,
+    pub lufs: Option<f32>,
+    pub true_peak: Option<f32>,
+    /// Cue points found by the analysis, in seconds.
+    pub auto: CuePoints,
+    /// Cue points set by hand. They take precedence.
+    pub manual: CuePoints,
+    /// Correction on top of the automatic gain.
+    pub gain_db: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct CuePoints {
+    pub cue_in: Option<f64>,
+    pub cue_out: Option<f64>,
+    /// Where the next track comes in.
+    pub mix_at: Option<f64>,
+}
+
+impl Track {
+    /// The cue points to play with.
+    pub fn cue(&self) -> CuePoints {
+        CuePoints {
+            cue_in: self.manual.cue_in.or(self.auto.cue_in),
+            cue_out: self.manual.cue_out.or(self.auto.cue_out),
+            mix_at: self.manual.mix_at.or(self.auto.mix_at),
+        }
+    }
+}
+
+fn track(r: &Row) -> rusqlite::Result<Track> {
+    let analysis: String = r.get("analysis")?;
+    Ok(Track {
+        id: r.get("id")?,
+        path: r.get("path")?,
+        size: r.get("size")?,
+        title: r.get("title")?,
+        artist: r.get("artist")?,
+        album: r.get("album")?,
+        genre: r.get("genre")?,
+        year: r.get("year")?,
+        has_artwork: r.get("has_artwork")?,
+        added_at: r.get("added_at")?,
+        missing: r.get::<_, Option<i64>>("missing_since")?.is_some(),
+        trashed_at: r.get("trashed_at")?,
+        analysis: match analysis.as_str() {
+            "done" => AnalysisState::Done,
+            "failed" => AnalysisState::Failed,
+            _ => AnalysisState::Pending,
+        },
+        error: r.get("error")?,
+        duration: r.get("duration")?,
+        lufs: r.get("lufs")?,
+        true_peak: r.get("true_peak")?,
+        auto: CuePoints {
+            cue_in: r.get("auto_cue_in")?,
+            cue_out: r.get("auto_cue_out")?,
+            mix_at: r.get("auto_mix_at")?,
+        },
+        manual: CuePoints {
+            cue_in: r.get("cue_in")?,
+            cue_out: r.get("cue_out")?,
+            mix_at: r.get("mix_at")?,
+        },
+        gain_db: r.get("gain_db")?,
+    })
+}
+
+/// What the scanner knows about a file.
+#[derive(Clone, Debug, Default)]
+pub struct FileInfo {
+    pub path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    pub year: Option<i32>,
+    pub has_artwork: bool,
+}
+
+/// What the database knows about a file.
+#[derive(Clone, Debug)]
+pub struct KnownFile {
+    pub id: i64,
+    pub size: i64,
+    pub mtime: i64,
+    pub missing: bool,
+    pub content_hash: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AnalysisResult {
+    pub duration: f64,
+    pub lufs: Option<f32>,
+    pub true_peak: f32,
+    pub cue: CuePoints,
+    pub waveform: Vec<u8>,
+    pub fingerprint: Vec<u32>,
+    pub content_hash: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSort {
+    #[default]
+    Title,
+    Artist,
+    Album,
+    Path,
+    Added,
+    Duration,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackFilter {
+    #[default]
+    All,
+    /// Not in any playlist.
+    Unassigned,
+    /// Missing files and files that cannot be played.
+    Problems,
+    Trash,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, IntoParams)]
+#[serde(default)]
+#[into_params(parameter_in = Query)]
+pub struct TrackQuery {
+    /// Words, or beginnings of words, from title, artist, album, genre or file name.
+    pub search: String,
+    /// Only this folder and its subfolders.
+    pub folder: Option<String>,
+    /// Leave out subfolders.
+    pub direct: bool,
+    /// Only tracks of this playlist.
+    pub playlist: Option<i64>,
+    pub filter: TrackFilter,
+    pub sort: TrackSort,
+    pub descending: bool,
+    /// At most 500.
+    pub limit: Option<u32>,
+    pub offset: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+pub struct PlaylistEntry {
+    pub track: i64,
+    /// Chance to be chosen in a weighted playlist.
+    pub weight: u32,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Folder {
+    pub path: String,
+    /// Tracks directly inside.
+    pub tracks: i64,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct DuplicateGroup {
+    /// The files are identical, not just the recording.
+    pub exact: bool,
+    pub similarity: f32,
+    /// The suggested one to keep comes first.
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
+pub struct LibraryStats {
+    pub tracks: i64,
+    pub seconds: f64,
+    pub bytes: i64,
+    pub pending: i64,
+    pub failed: i64,
+    pub missing: i64,
+    pub trashed: i64,
+}
+
+fn fingerprint(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+/// Turns what somebody typed into a query that FTS5 accepts.
+fn fts_query(text: &str) -> Option<String> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+pub(crate) fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+impl Store {
+    /// Every file that is not in the trash.
+    pub fn known_files(&self) -> Result<HashMap<String, KnownFile>> {
+        self.read(|c| {
+            let mut s = c.prepare(
+                "SELECT path, id, size, mtime, missing_since IS NOT NULL, content_hash
+                 FROM track WHERE trashed_at IS NULL",
+            )?;
+            let rows = s.query_map([], |r| {
+                let file = KnownFile {
+                    id: r.get(1)?,
+                    size: r.get(2)?,
+                    mtime: r.get(3)?,
+                    missing: r.get(4)?,
+                    content_hash: r.get(5)?,
+                };
+                Ok((r.get(0)?, file))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Adds a file, or updates it after a change on disk. A changed file is analyzed again.
+    pub fn save_file(&self, f: &FileInfo) -> Result<i64> {
+        self.write(|t| {
+            Ok(t.prepare_cached(
+                "INSERT INTO track (path, folder, size, mtime, title, artist, album, genre, year,
+                                    has_artwork, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT (path) DO UPDATE SET
+                    size = ?3, mtime = ?4, title = ?5, artist = ?6, album = ?7, genre = ?8, year = ?9,
+                    has_artwork = ?10, missing_since = NULL, analysis = 'pending', error = NULL,
+                    content_hash = NULL
+                 RETURNING id",
+            )?
+            .query_row(
+                params![
+                    f.path,
+                    folder_of(&f.path),
+                    f.size,
+                    f.mtime,
+                    f.title,
+                    f.artist,
+                    f.album,
+                    f.genre,
+                    f.year,
+                    f.has_artwork,
+                    now()
+                ],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    /// Updates tags without asking for a new analysis, because the audio is the same.
+    pub fn save_tags(&self, id: i64, f: &FileInfo, content_hash: &[u8]) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE track SET size = ?2, mtime = ?3, title = ?4, artist = ?5, album = ?6, genre = ?7,
+                 year = ?8, has_artwork = ?9, content_hash = ?10 WHERE id = ?1",
+                params![
+                    id,
+                    f.size,
+                    f.mtime,
+                    f.title,
+                    f.artist,
+                    f.album,
+                    f.genre,
+                    f.year,
+                    f.has_artwork,
+                    content_hash
+                ],
+            )?)
+        })
+    }
+
+    /// The same file under another name. Keeps the track and everything that refers to it.
+    pub fn move_track(&self, id: i64, path: &str) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE track SET path = ?2, folder = ?3, missing_since = NULL WHERE id = ?1",
+                params![id, path, folder_of(path)],
+            )
+            .map_err(unique("this file name"))
+            .and_then(found)
+        })
+    }
+
+    /// Follows a folder that was renamed on disk.
+    pub fn move_folder(&self, from: &str, to: &str) -> Result<()> {
+        self.write(|t| {
+            for (table, column) in
+                [("track", "path"), ("track", "folder"), ("playlist_folder", "folder")]
+            {
+                t.execute(
+                    &format!(
+                        "UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
+                         WHERE {column} = ?1 OR substr({column}, 1, length(?1) + 1) = ?1 || '/'"
+                    ),
+                    [from, to],
+                )
+                .map_err(unique("this folder"))?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn mark_missing(&self, ids: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut s = t.prepare(
+                "UPDATE track SET missing_since = ?2 WHERE id = ?1 AND missing_since IS NULL",
+            )?;
+            for id in ids {
+                s.execute([*id, now()])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn mark_present(&self, ids: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut s = t.prepare("UPDATE track SET missing_since = NULL WHERE id = ?1")?;
+            for id in ids {
+                s.execute([*id])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The next track without analysis, the newest first, so that uploads are ready soon.
+    pub fn next_unanalyzed(&self, except: &[i64]) -> Result<Option<(i64, String)>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT id, path FROM track
+                 WHERE analysis = 'pending' AND missing_since IS NULL AND trashed_at IS NULL
+                 ORDER BY id DESC LIMIT ?1",
+            )?;
+            let mut rows = s.query([except.len() as i64 + 1])?;
+            while let Some(r) = rows.next()? {
+                let id = r.get(0)?;
+                if !except.contains(&id) {
+                    return Ok(Some((id, r.get(1)?)));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    pub fn save_analysis(&self, id: i64, a: &AnalysisResult) -> Result<()> {
+        let print: Vec<u8> = a.fingerprint.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE track SET analysis = 'done', error = NULL, duration = ?2, lufs = ?3, true_peak = ?4,
+                 auto_cue_in = ?5, auto_cue_out = ?6, auto_mix_at = ?7, content_hash = ?8 WHERE id = ?1",
+                params![
+                    id,
+                    a.duration,
+                    a.lufs,
+                    a.true_peak,
+                    a.cue.cue_in,
+                    a.cue.cue_out,
+                    a.cue.mix_at,
+                    a.content_hash
+                ],
+            )?)?;
+            t.execute("INSERT OR REPLACE INTO track_data VALUES (?1, ?2, ?3)", params![id, a.waveform, print])?;
+            t.execute("DELETE FROM duplicate WHERE (a = ?1 OR b = ?1) AND NOT dismissed", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Takes a track out of circulation until its file changes or it is analyzed again.
+    pub fn mark_failed(&self, id: i64, error: &str) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE track SET analysis = 'failed', error = ?2 WHERE id = ?1",
+                params![id, error],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn reanalyze(&self, ids: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut s =
+                t.prepare("UPDATE track SET analysis = 'pending', error = NULL WHERE id = ?1")?;
+            for id in ids {
+                s.execute([*id])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn track(&self, id: i64) -> Result<Track> {
+        self.read(|c| {
+            c.prepare_cached("SELECT * FROM track WHERE id = ?1")?
+                .query_row([id], track)
+                .optional()?
+                .ok_or(StoreError::NotFound)
+        })
+    }
+
+    pub fn track_by_path(&self, path: &str) -> Result<Option<Track>> {
+        self.read(|c| {
+            Ok(c.prepare_cached("SELECT * FROM track WHERE path = ?1")?
+                .query_row([path], track)
+                .optional()?)
+        })
+    }
+
+    pub fn waveform(&self, id: i64) -> Result<Vec<u8>> {
+        self.read(|c| {
+            c.query_row("SELECT waveform FROM track_data WHERE track = ?1", [id], |r| r.get(0))
+                .optional()?
+                .ok_or(StoreError::NotFound)
+        })
+    }
+
+    pub fn set_cue(&self, id: i64, cue: &CuePoints, gain_db: f32) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE track SET cue_in = ?2, cue_out = ?3, mix_at = ?4, gain_db = ?5 WHERE id = ?1",
+                params![id, cue.cue_in, cue.cue_out, cue.mix_at, gain_db],
+            )?)
+        })
+    }
+
+    /// Returns a page and the total number of matches.
+    pub fn tracks(&self, q: &TrackQuery) -> Result<(Vec<Track>, i64)> {
+        let mut args: Vec<Value> = vec![q.playlist.map_or(Value::Null, Value::Integer)];
+        let mut from = "track t".to_owned();
+        let mut conditions = vec![
+            match q.filter {
+                TrackFilter::Trash => "t.trashed_at IS NOT NULL",
+                _ => "t.trashed_at IS NULL",
+            }
+            .to_owned(),
+        ];
+        match q.filter {
+            TrackFilter::Unassigned => conditions.push(
+                "t.id NOT IN (SELECT track FROM playlist_track) AND NOT EXISTS (
+                    SELECT 1 FROM playlist_folder f WHERE f.folder = '' OR t.folder = f.folder
+                    OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/')"
+                    .into(),
+            ),
+            TrackFilter::Problems => {
+                conditions.push("(t.missing_since IS NOT NULL OR t.analysis = 'failed')".into())
+            }
+            TrackFilter::All | TrackFilter::Trash => {}
+        }
+        if q.playlist.is_some() {
+            from = format!("({MEMBERS}) m JOIN track t ON t.id = m.id");
+        }
+        if let Some(query) = fts_query(&q.search) {
+            args.push(Value::Text(query));
+            conditions.push(format!(
+                "t.id IN (SELECT rowid FROM track_search WHERE track_search MATCH ?{})",
+                args.len()
+            ));
+        }
+        if let Some(folder) = &q.folder {
+            args.push(Value::Text(folder.clone()));
+            let n = args.len();
+            conditions.push(match (q.direct, folder.is_empty()) {
+                (true, _) => format!("t.folder = ?{n}"),
+                (false, true) => format!("?{n} = ''"),
+                (false, false) => {
+                    format!(
+                        "(t.folder = ?{n} OR substr(t.folder, 1, length(?{n}) + 1) = ?{n} || '/')"
+                    )
+                }
+            });
+        }
+        let direction = if q.descending { "DESC" } else { "ASC" };
+        let order = match q.sort {
+            // A playlist has an order of its own.
+            TrackSort::Title if q.playlist.is_some() => format!("m.position, t.path {direction}"),
+            TrackSort::Title => format!("t.title COLLATE NOCASE {direction}"),
+            TrackSort::Artist => format!("t.artist COLLATE NOCASE {direction}, t.album, t.path"),
+            TrackSort::Album => format!("t.album COLLATE NOCASE {direction}, t.path"),
+            TrackSort::Path => format!("t.path COLLATE NOCASE {direction}"),
+            TrackSort::Added => format!("t.added_at {direction}, t.id {direction}"),
+            TrackSort::Duration => format!("t.duration {direction}"),
+        };
+        let conditions = conditions.join(" AND ");
+        self.read(|c| {
+            // `?1 IS ?1` keeps the parameter in use when there is no playlist.
+            let total = c
+                .prepare_cached(&format!(
+                    "SELECT count(*) FROM {from} WHERE ?1 IS ?1 AND {conditions}"
+                ))?
+                .query_row(params_from_iter(&args), |r| r.get(0))?;
+            let page = c
+                .prepare_cached(&format!(
+                    "SELECT t.* FROM {from} WHERE ?1 IS ?1 AND {conditions}
+                     ORDER BY {order}, t.id LIMIT {} OFFSET {}",
+                    q.limit.unwrap_or(100).clamp(1, 500),
+                    q.offset
+                ))?
+                .query_map(params_from_iter(&args), track)?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((page, total))
+        })
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT folder, count(*) FROM track WHERE trashed_at IS NULL GROUP BY folder ORDER BY folder",
+            )?;
+            let rows = s.query_map([], |r| Ok(Folder { path: r.get(0)?, tracks: r.get(1)? }))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn library_stats(&self) -> Result<LibraryStats> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT count(*) FILTER (WHERE trashed_at IS NULL),
+                    coalesce(sum(duration) FILTER (WHERE trashed_at IS NULL), 0.0),
+                    coalesce(sum(size) FILTER (WHERE trashed_at IS NULL), 0),
+                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'pending'),
+                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'failed'),
+                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NOT NULL),
+                    count(*) FILTER (WHERE trashed_at IS NOT NULL)
+                 FROM track",
+                [],
+                |r| {
+                    Ok(LibraryStats {
+                        tracks: r.get(0)?,
+                        seconds: r.get(1)?,
+                        bytes: r.get(2)?,
+                        pending: r.get(3)?,
+                        failed: r.get(4)?,
+                        missing: r.get(5)?,
+                        trashed: r.get(6)?,
+                    })
+                },
+            )?)
+        })
+    }
+
+    /// Marks a track as deleted. `path` is its new place in the trash.
+    pub fn trash_track(&self, id: i64, path: &str) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE track SET trashed_at = ?2, path = ?3 WHERE id = ?1",
+                params![id, now(), path],
+            )?)
+        })
+    }
+
+    pub fn restore_track(&self, id: i64, path: &str) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE track SET trashed_at = NULL, missing_since = NULL, path = ?2, folder = ?3 WHERE id = ?1",
+                params![id, path, folder_of(path)],
+            )
+            .map_err(unique("this file name"))
+            .and_then(found)
+        })
+    }
+
+    pub fn forget_track(&self, id: i64) -> Result<()> {
+        self.write(|t| found(t.execute("DELETE FROM track WHERE id = ?1", [id])?))
+    }
+
+    pub fn trashed_before(&self, time: i64) -> Result<Vec<(i64, String)>> {
+        self.read(|c| {
+            let mut s = c.prepare("SELECT id, path FROM track WHERE trashed_at < ?1")?;
+            Ok(s.query_map([time], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Hands over all fingerprints, one at a time.
+    pub fn each_fingerprint(&self, mut f: impl FnMut(i64, Vec<u32>)) -> Result<()> {
+        self.read(|c| {
+            let mut s = c.prepare("SELECT track, fingerprint FROM track_data")?;
+            let mut rows = s.query([])?;
+            while let Some(r) = rows.next()? {
+                f(r.get(0)?, fingerprint(r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn fingerprint(&self, track: i64) -> Result<Vec<u32>> {
+        self.read(|c| {
+            c.query_row("SELECT fingerprint FROM track_data WHERE track = ?1", [track], |r| {
+                Ok(fingerprint(r.get_ref(0)?.as_blob()?))
+            })
+            .optional()?
+            .ok_or(StoreError::NotFound)
+        })
+    }
+
+    /// Links `id` to files with the same content and to the given similar recordings.
+    pub fn save_duplicates(&self, id: i64, similar: &[(i64, f32)]) -> Result<bool> {
+        self.write(|t| {
+            let mut n = 0;
+            for (other, similarity) in similar.iter().filter(|s| s.0 != id) {
+                n += t.execute(
+                    "INSERT OR IGNORE INTO duplicate (a, b, similarity, exact)
+                     SELECT min(?1, ?2), max(?1, ?2), ?3, 0
+                     WHERE EXISTS (SELECT 1 FROM track WHERE id = ?2 AND trashed_at IS NULL)",
+                    params![id, other, similarity],
+                )?;
+            }
+            n += t.execute(
+                "INSERT INTO duplicate (a, b, similarity, exact)
+                 SELECT min(t.id, o.id), max(t.id, o.id), 1, 1 FROM track t
+                 JOIN track o ON o.content_hash = t.content_hash AND o.id != t.id AND o.trashed_at IS NULL
+                 WHERE t.id = ?1
+                 ON CONFLICT (a, b) DO UPDATE SET exact = 1, similarity = 1",
+                [id],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
+    pub fn duplicates(&self) -> Result<Vec<DuplicateGroup>> {
+        let pairs: Vec<(i64, i64, f32, bool)> = self.read(|c| {
+            let mut s = c.prepare(
+                "SELECT d.a, d.b, d.similarity, d.exact FROM duplicate d
+                 JOIN track a ON a.id = d.a JOIN track b ON b.id = d.b
+                 WHERE NOT d.dismissed AND a.trashed_at IS NULL AND b.trashed_at IS NULL
+                 AND a.missing_since IS NULL AND b.missing_since IS NULL ORDER BY d.a",
+            )?;
+            let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        // Join pairs that share a track.
+        let mut groups: Vec<(Vec<i64>, f32, bool)> = Vec::new();
+        for (a, b, similarity, exact) in pairs {
+            let (joined, rest) =
+                groups.into_iter().partition::<Vec<_>, _>(|g| g.0.contains(&a) || g.0.contains(&b));
+            groups = rest;
+            let mut group = (vec![a, b], similarity, exact);
+            for g in joined {
+                group.0.extend(g.0);
+                group.1 = group.1.min(g.1);
+                group.2 &= g.2;
+            }
+            group.0.sort_unstable();
+            group.0.dedup();
+            groups.push(group);
+        }
+        groups
+            .into_iter()
+            .map(|(ids, similarity, exact)| {
+                let mut tracks =
+                    ids.iter().map(|id| self.track(*id)).collect::<Result<Vec<_>>>()?;
+                let quality = |t: &Track| {
+                    let lossless = ["flac", "wav", "aiff", "aif"]
+                        .iter()
+                        .any(|e| t.path.to_ascii_lowercase().ends_with(&format!(".{e}")));
+                    let rate = t.size as f64 / t.duration.unwrap_or(1.0).max(1.0);
+                    (lossless, rate as i64, -t.added_at)
+                };
+                tracks.sort_by_key(|t| std::cmp::Reverse(quality(t)));
+                Ok(DuplicateGroup { exact, similarity, tracks })
+            })
+            .collect()
+    }
+
+    /// These tracks are different after all.
+    pub fn dismiss_duplicates(&self, ids: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut s = t.prepare("UPDATE duplicate SET dismissed = 1 WHERE a = ?1 AND b = ?2")?;
+            for a in ids {
+                for b in ids {
+                    s.execute([a, b])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Tracks that were added to a playlist one by one, in order.
+    pub fn playlist_entries(&self, playlist: i64) -> Result<Vec<PlaylistEntry>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT track, weight FROM playlist_track WHERE playlist = ?1 ORDER BY position",
+            )?;
+            let rows = s.query_map([playlist], |r| {
+                Ok(PlaylistEntry { track: r.get(0)?, weight: r.get(1)? })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Playable tracks of a playlist, in order.
+    pub fn candidates(&self, playlist: i64) -> Result<Vec<Candidate>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(&format!(
+                "SELECT t.id, t.artist, t.title, m.weight,
+                    coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0)
+                 FROM ({MEMBERS}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
+                 ORDER BY m.position, t.path"
+            ))?;
+            let rows = s.query_map([playlist], |r| {
+                Ok(Candidate {
+                    id: r.get(0)?,
+                    artist: Arc::from(artist_key(r.get_ref(1)?.as_str()?)),
+                    title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
+                    weight: r.get(3)?,
+                    seconds: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Tracks that guests may request from a station.
+    pub fn requestable(
+        &self,
+        station: i64,
+        search: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<Track>, i64)> {
+        let query = fts_query(search);
+        let sql = format!(
+            "FROM track t WHERE {PLAYABLE} AND t.duration IS NOT NULL
+             AND (?2 IS NULL OR t.id IN (SELECT rowid FROM track_search WHERE track_search MATCH ?2))
+             AND EXISTS (
+                SELECT 1 FROM playlist p
+                LEFT JOIN playlist_track l ON l.playlist = p.id AND l.track = t.id
+                WHERE p.station = ?1 AND p.enabled
+                AND json_extract(p.settings, '$.requestable') AND NOT json_extract(p.settings, '$.jingle')
+                AND (l.track IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM playlist_folder f WHERE f.playlist = p.id
+                    AND (f.folder = '' OR t.folder = f.folder
+                         OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))))"
+        );
+        self.read(|c| {
+            let total = c
+                .prepare_cached(&format!("SELECT count(*) {sql}"))?
+                .query_row(params![station, query], |r| r.get(0))?;
+            let page = c
+                .prepare_cached(&format!(
+                    "SELECT t.* {sql} ORDER BY t.artist COLLATE NOCASE, t.title COLLATE NOCASE LIMIT ?3 OFFSET ?4"
+                ))?
+                .query_map(params![station, query, limit.min(100), offset], track)?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok((page, total))
+        })
+    }
+
+    pub fn is_requestable(&self, station: i64, track: i64) -> Result<bool> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM playlist p JOIN track t ON t.id = ?2
+                 WHERE p.station = ?1 AND p.enabled AND t.duration IS NOT NULL AND t.missing_since IS NULL
+                 AND t.trashed_at IS NULL AND t.analysis != 'failed'
+                 AND json_extract(p.settings, '$.requestable') AND NOT json_extract(p.settings, '$.jingle')
+                 AND (EXISTS (SELECT 1 FROM playlist_track l WHERE l.playlist = p.id AND l.track = t.id)
+                    OR EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = p.id
+                        AND (f.folder = '' OR t.folder = f.folder
+                             OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))))",
+                [station, track],
+                |r| r.get(0),
+            )?)
+        })
+    }
+}

@@ -1,12 +1,12 @@
 # RustyCast v0.1: especificación de diseño
 
 - **Fecha:** 2026-12-26
-- **Estado:** pendiente de revisión
+- **Estado:** aprobado el 2026-12-26; ampliado el mismo día con transmisión en línea
 - **Licencia del proyecto:** MIT
 
 ## 1. Objetivo
 
-RustyCast es un servidor de radio multi-estación para uso privado: hoteles, bares, restaurantes, spas y similares. Un solo binario en Rust se encarga de la biblioteca musical, la programación, el procesamiento de audio, la transmisión y el panel web.
+RustyCast es un servidor de radio multi-estación para uso privado: hoteles, bares, restaurantes, spas y similares. El uso principal es interno, pero también debe poder transmitir por internet detrás de un proxy inverso; de ahí las reglas por país e IP. Un solo binario en Rust se encarga de la biblioteca musical, la programación, el procesamiento de audio, la transmisión y el panel web.
 
 AzuraCast es la referencia de funciones, no de código. AzuraCast tiene licencia AGPL-3.0, así que no se copia ni se traduce código suyo.
 
@@ -209,7 +209,17 @@ También se puede exigir un token en la URL de una estación.
 - API keys con permisos y estaciones limitadas; solo se guarda su hash.
 - Registro de auditoría de cambios administrativos.
 - Las rutas de archivos se validan para impedir accesos fuera de la biblioteca.
-- HTTPS se obtiene con un proxy inverso documentado.
+- HTTPS se obtiene con un proxy inverso; ver la sección siguiente.
+
+### Transmisión en línea y proxy inverso
+
+- `public_url` define la dirección externa que usan listas M3U/PLS, códigos QR y webhooks. Sin ella se deduce de la petición.
+- `trusted_proxies` lista las IP o CIDR de los proxies. Solo desde ellas se aceptan `X-Forwarded-For`, `X-Forwarded-Proto` y `X-Forwarded-Host`. La cadena se recorre de derecha a izquierda y se detiene en la primera IP no confiable, de modo que un cliente no puede falsificar su origen.
+- Si llega una cabecera de proxy desde una IP no declarada, el panel lo avisa: es la causa habitual de que todos los oyentes parezcan tener la misma IP.
+- Las transmisiones continuas envían `X-Accel-Buffering: no` y no se almacenan en caché. Los segmentos HLS sí pueden almacenarse, salvo cuando la estación tiene reglas de acceso, para que una caché no las evada.
+- Límites configurables de oyentes por estación y por IP, para proteger el ancho de banda.
+- Las cookies se marcan `Secure` cuando la conexión externa es HTTPS.
+- Se incluyen ejemplos probados para Caddy y nginx, y notas para Traefik y Cloudflare.
 
 ## 8. API e integraciones
 
@@ -289,3 +299,19 @@ Cada fase tiene su propio plan y termina con algo utilizable.
 | 4. Acceso y API | Usuarios, IP, GeoIP, API, eventos, webhooks y mDNS | Todas las vías respetan las reglas y OpenAPI está completo |
 | 5. Panel | Interfaz completa y páginas públicas | El criterio de éxito 1 se cumple desde el navegador |
 | 6. Distribución | Binarios, Docker, Proxmox, documentación y mediciones | Instalación limpia probada y 24 horas sin cortes |
+
+## 15. Diferencias entre este diseño y la versión 0.1
+
+Cambios decididos durante la implementación. El resto del documento describe lo que hace el programa.
+
+- **Umbrales de auto-cue fijos** (−40 LU y −8 LU), no ajustables por estación. En su lugar, cada pista admite puntos de cue manuales.
+- **Rol adicional:** lector, que ve todo y no cambia nada.
+- **Interfaz con componentes propios** en lugar de shadcn-svelte, y sin wavesurfer.js. Las formas de onda se dibujan con los datos que calcula el servidor.
+- **Sin hls.js.** El reproductor usa HLS donde el navegador lo entiende por sí mismo y MP3 directo en los demás.
+- **La programación es una línea de tiempo** de un día o una semana, con una fila por playlist, en lugar de un calendario semanal. Así ninguna tapa a otra cuando coinciden. La primera fila muestra lo que realmente suena.
+- **Recuperar acceso:** el comando es `rustycast reset-access`.
+- **`rustycast-store` depende** de los tipos de `dsp`, `engine` y `scheduler`, para guardar sus ajustes sin duplicar estructuras.
+- **Proxmox 8** usa Debian 12 en el contenedor, porque su plantilla de Debian 13 requiere una versión más nueva.
+- **Traefik y Cloudflare** están descritos, pero no probados.
+
+Sin comprobar todavía: Raspberry Pi 4, servidor Proxmox real y 24 horas continuas.

@@ -1,0 +1,367 @@
+//! Simulates stations over days and checks the rules on the result.
+
+use std::collections::{HashMap, HashSet};
+
+use jiff::civil::{DateTime, date};
+use jiff::{SignedDuration, Timestamp, ToSpan, tz::TimeZone};
+use rustycast_scheduler::*;
+
+fn window(days: &[u8], from: &str, to: &str) -> Window {
+    serde_json::from_value(serde_json::json!({"days": days, "from": from, "to": to})).unwrap()
+}
+
+fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playlist {
+    let tracks = (0..tracks as i64)
+        .map(|i| Candidate {
+            id: id * 1000 + i,
+            artist: format!("a{}-{}", id, i % artists as i64).into(),
+            title: format!("t{id}-{i}").into(),
+            weight: 1,
+            seconds: 150.0 + (i * 37 % 120) as f32,
+        })
+        .collect();
+    Playlist {
+        id,
+        kind,
+        order: Order::Shuffled,
+        windows: vec![],
+        priority: 0,
+        interrupt: false,
+        jingle: false,
+        tracks,
+    }
+}
+
+fn rules(playlists: Vec<Playlist>) -> Rules {
+    Rules {
+        timezone: TimeZone::get("America/Costa_Rica").unwrap(),
+        closed: vec![],
+        separation: Separation { track_minutes: 180, artist_minutes: 45, title_minutes: 60 },
+        playlists,
+        clockwheels: vec![],
+        request_windows: vec![],
+        songs_between_requests: 0,
+    }
+}
+
+struct Sim {
+    rules: Rules,
+    planner: Planner,
+    inputs: Inputs,
+    now: Timestamp,
+    log: Vec<(DateTime, Decision)>,
+}
+
+impl Sim {
+    fn new(rules: Rules, start: DateTime) -> Self {
+        let now = rules.timezone.to_timestamp(start).unwrap();
+        let planner = Planner::new(State::new(7, now), []);
+        Self { rules, planner, inputs: Inputs::default(), now, log: vec![] }
+    }
+
+    fn step(&mut self) {
+        match self.planner.next(&self.rules, &mut self.inputs, self.now) {
+            Some(d) => {
+                self.log.push((self.rules.timezone.to_datetime(self.now), d));
+                self.now += SignedDuration::from_secs(d.seconds as i64);
+            }
+            None => self.now += SignedDuration::from_secs(10),
+        }
+    }
+
+    fn run(&mut self, hours: i64) -> &[(DateTime, Decision)] {
+        let (from, end) = (self.log.len(), self.now + hours.hours());
+        while self.now < end {
+            self.step();
+        }
+        &self.log[from..]
+    }
+}
+
+fn monday() -> DateTime {
+    date(2026, 12, 21).at(0, 0, 0, 0)
+}
+
+#[test]
+fn a_week_follows_all_rules() {
+    let mut night = playlist(3, PlaylistKind::Scheduled, 60, 30);
+    night.windows = vec![window(&[5, 6], "20:00", "02:00")];
+    let mut jingles = playlist(4, PlaylistKind::EverySongs { songs: 5 }, 4, 1);
+    jingles.jingle = true;
+    let mut hourly = playlist(5, PlaylistKind::Hourly { minute: 0 }, 1, 1);
+    hourly.jingle = true;
+    let mut r = rules(vec![
+        playlist(1, PlaylistKind::Rotation { weight: 3 }, 120, 40),
+        playlist(2, PlaylistKind::Rotation { weight: 1 }, 80, 30),
+        night,
+        jingles,
+        hourly,
+    ]);
+    r.closed = vec![window(&[], "03:00", "07:00")];
+    let mut sim = Sim::new(r, monday());
+    let log = sim.run(7 * 24).to_vec();
+    assert!(log.len() > 1500);
+
+    let mut songs = 0;
+    let mut last: HashMap<String, DateTime> = HashMap::new();
+    let mut hours = HashSet::new();
+    let mut by_playlist: HashMap<i64, u32> = HashMap::new();
+    for (time, d) in &log {
+        assert!(!(3..7).contains(&time.hour()), "plays at {time} although closed");
+        assert_eq!(d.relaxed, Relaxed::Nothing, "{time}");
+        let p = d.source.playlist().unwrap();
+        *by_playlist.entry(p).or_default() += 1;
+        let weekday = time.weekday().to_monday_one_offset();
+        let night = (weekday == 5 || weekday == 6) && time.hour() >= 20
+            || (weekday == 6 || weekday == 7) && time.hour() < 2;
+        match p {
+            4 => {
+                assert_eq!(songs, 5, "jingle at {time}");
+                songs = 0;
+            }
+            5 => {
+                assert!(time.minute() < 6, "hourly item at {time}");
+                assert!(hours.insert((time.date(), time.hour())), "twice at {time}");
+            }
+            _ => {
+                assert_eq!(p == 3, night, "playlist {p} at {time}");
+                songs += 1;
+                let artist = format!("a{p}-{}", d.track % 1000 % if p == 1 { 40 } else { 30 });
+                for (key, minutes) in [(format!("{}", d.track), 180), (artist, 45)] {
+                    if let Some(before) = last.insert(key.clone(), *time) {
+                        let gap = time.duration_since(before).as_mins();
+                        assert!(gap >= minutes, "{key} again after {gap} minutes at {time}");
+                    }
+                }
+            }
+        }
+    }
+    // 20 open hours a day, except that Monday's midnight item precedes the start.
+    assert!((7 * 20 - 8..=7 * 20).contains(&hours.len()), "{} hourly items", hours.len());
+    let ratio = by_playlist[&1] as f64 / by_playlist[&2] as f64;
+    assert!((2.5..3.6).contains(&ratio), "weights 3:1 gave {ratio}");
+}
+
+#[test]
+fn every_track_plays_once_per_round() {
+    let mut sim = Sim::new(
+        rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 100, 100)]),
+        monday(),
+    );
+    for _ in 0..3 {
+        let from = sim.log.len();
+        (0..100).for_each(|_| sim.step());
+        let round: HashSet<i64> = sim.log[from..].iter().map(|l| l.1.track).collect();
+        assert_eq!(round.len(), 100, "only {} different tracks", round.len());
+    }
+}
+
+#[test]
+fn sequential_order_survives_edits_and_restarts() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 5, 1);
+    p.order = Order::Sequential;
+    let mut sim = Sim::new(rules(vec![p.clone()]), monday());
+    (0..7).for_each(|_| sim.step());
+    let tracks: Vec<i64> = sim.log.iter().map(|l| l.1.track).collect();
+    assert_eq!(tracks, [1000, 1001, 1002, 1003, 1004, 1000, 1001]);
+
+    // Restart from the stored state, with a track inserted at the front.
+    let stored = serde_json::to_string(&sim.planner.state).unwrap();
+    sim.planner = Planner::new(serde_json::from_str(&stored).unwrap(), []);
+    let mut tracks = p.tracks.to_vec();
+    tracks.insert(0, Candidate { id: 7, ..tracks[0].clone() });
+    sim.rules.playlists[0].tracks = tracks.into();
+    sim.step();
+    assert_eq!(sim.log.last().unwrap().1.track, 1002);
+}
+
+#[test]
+fn rules_are_relaxed_in_order_instead_of_falling_silent() {
+    // One artist: that rule has to go, but not the others.
+    let one_artist = playlist(1, PlaylistKind::Rotation { weight: 1 }, 100, 1);
+    let mut sim = Sim::new(rules(vec![one_artist]), monday());
+    let log = sim.run(4);
+    assert!(log[1..].iter().all(|(_, d)| d.relaxed == Relaxed::Artist));
+
+    let mut sim =
+        Sim::new(rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1)]), monday());
+    let log = sim.run(1);
+    assert!(log.len() > 10 && log[1].1.relaxed == Relaxed::Everything);
+
+    let mut sim = Sim::new(rules(vec![]), monday());
+    assert!(sim.run(1).is_empty());
+}
+
+#[test]
+fn little_music_is_not_repeated_at_once() {
+    for order in [Order::Shuffled, Order::Weighted] {
+        // Two playlists with the same tracks, and one with a single track of them.
+        let mut first = playlist(1, PlaylistKind::Rotation { weight: 5 }, 20, 5);
+        first.order = order;
+        let mut second = first.clone();
+        (second.id, second.kind) = (2, PlaylistKind::Rotation { weight: 2 });
+        second.tracks = second.tracks[..8].into();
+        let mut third = second.clone();
+        third.id = 3;
+        third.tracks = third.tracks[..1].into();
+        let mut sim = Sim::new(rules(vec![first, second, third]), monday());
+        let tracks: Vec<i64> = sim.run(48).iter().map(|e| e.1.track).collect();
+        assert!(tracks.windows(2).all(|w| w[0] != w[1]));
+        let soon = tracks.windows(4).filter(|w| w[..3].contains(&w[3])).count();
+        assert!(soon * 10 < tracks.len(), "{soon} of {} repeat too soon", tracks.len());
+    }
+}
+
+fn pick(id: i64, track: i64) -> Pick {
+    let facts = TrackFacts {
+        id: track,
+        artist: format!("r{track}").into(),
+        title: "".into(),
+        seconds: 200.0,
+    };
+    Pick { id, track: facts }
+}
+
+#[test]
+fn queue_requests_and_manual_playlists_have_their_order() {
+    let mut r = rules(vec![
+        playlist(1, PlaylistKind::Rotation { weight: 1 }, 50, 50),
+        playlist(2, PlaylistKind::Manual, 50, 50),
+        playlist(3, PlaylistKind::Scheduled, 50, 50),
+    ]);
+    r.songs_between_requests = 2;
+    let mut sim = Sim::new(r, monday());
+    sim.inputs.queue.push_back(pick(1, 501));
+    sim.inputs.requests.extend([pick(11, 601), pick(12, 602)]);
+    let until = sim.now + 20.minutes();
+    sim.planner.state.manual = Some((2, Some(until)));
+    (0..12).for_each(|_| sim.step());
+    let sources: Vec<Source> = sim.log.iter().map(|l| l.1.source).collect();
+    assert_eq!(sources[0], Source::Queue { item: 1 });
+    assert_eq!(sources[1], Source::Request { request: 11 });
+    assert_eq!(sources[2..4], [Source::Manual { playlist: 2 }; 2]);
+    assert_eq!(sources[4], Source::Request { request: 12 });
+    assert_eq!(*sources.last().unwrap(), Source::Scheduled { playlist: 3 });
+    assert_eq!(sim.planner.state.manual, None, "expired");
+}
+
+#[test]
+fn clockwheels_follow_their_steps_and_skip_empty_ones() {
+    let mut promo = playlist(2, PlaylistKind::Manual, 3, 1);
+    promo.jingle = true;
+    let mut r = rules(vec![
+        playlist(1, PlaylistKind::Manual, 90, 90),
+        promo,
+        playlist(3, PlaylistKind::Manual, 0, 1),
+        playlist(4, PlaylistKind::Rotation { weight: 1 }, 30, 30),
+    ]);
+    let step = |content, count| ClockwheelStep { content, count };
+    r.clockwheels = vec![Clockwheel {
+        id: 9,
+        windows: vec![window(&[], "00:00", "12:00")],
+        priority: 0,
+        interrupt: false,
+        steps: vec![
+            step(StepContent::Playlist { playlist: 1 }, 3),
+            step(StepContent::Playlist { playlist: 2 }, 1),
+            step(StepContent::Playlist { playlist: 3 }, 2),
+            step(StepContent::Requests, 1),
+        ],
+    }];
+    let mut sim = Sim::new(r, monday());
+    sim.inputs.requests.push_back(pick(5, 700));
+    (0..13).for_each(|_| sim.step());
+    let short: String = sim
+        .log
+        .iter()
+        .map(|(_, d)| d.source.playlist().map_or('r', |p| char::from_digit(p as u32, 10).unwrap()))
+        .collect();
+    assert_eq!(short, "1112r11121112");
+    let later = monday().checked_add(13.hours()).unwrap();
+    sim.now = sim.rules.timezone.to_timestamp(later).unwrap();
+    sim.step();
+    assert_eq!(sim.log.last().unwrap().1.source, Source::Rotation { playlist: 4 });
+}
+
+#[test]
+fn clock_changes_neither_repeat_nor_lose_hours() {
+    for (day, expected) in [(date(2026, 3, 29), 23), (date(2026, 10, 25), 24)] {
+        let mut hourly = playlist(2, PlaylistKind::Hourly { minute: 30 }, 1, 1);
+        hourly.jingle = true;
+        let mut r =
+            rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 200, 100), hourly]);
+        r.timezone = TimeZone::get("Europe/Madrid").unwrap();
+        let mut sim = Sim::new(r, day.at(0, 0, 0, 0));
+        let hours: Vec<i8> = sim
+            .run(26)
+            .iter()
+            .filter(|(t, d)| d.track == 2000 && t.date() == day)
+            .map(|(t, _)| t.hour())
+            .collect();
+        assert_eq!(hours.len(), expected, "{day}: {hours:?}");
+        assert_eq!(hours.iter().collect::<HashSet<_>>().len(), expected);
+    }
+}
+
+#[test]
+fn interruptions_happen_once_and_on_time() {
+    let mut news = playlist(2, PlaylistKind::Hourly { minute: 0 }, 1, 1);
+    news.interrupt = true;
+    let mut show = playlist(3, PlaylistKind::Scheduled, 20, 20);
+    (show.interrupt, show.windows) = (true, vec![window(&[], "10:30", "11:00")]);
+    let r = rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 50, 50), news, show]);
+    let mut sim = Sim::new(r, date(2026, 12, 21).at(9, 50, 0, 0));
+    let mut moments = vec![];
+    for _ in 0..90 * 60 {
+        if sim.planner.interrupts(&sim.rules, sim.now) {
+            moments.push(sim.rules.timezone.to_datetime(sim.now).strftime("%H:%M:%S").to_string());
+        }
+        sim.now += SignedDuration::from_secs(1);
+    }
+    assert_eq!(moments, ["10:00:00", "10:30:00", "11:00:00"]);
+}
+
+#[test]
+fn the_forecast_is_what_happens() {
+    let mut jingles = playlist(2, PlaylistKind::EveryMinutes { minutes: 15 }, 3, 1);
+    jingles.jingle = true;
+    let r = rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 100, 50), jingles]);
+    let mut sim = Sim::new(r, monday());
+    sim.run(2);
+    let forecast: Vec<Decision> = sim
+        .planner
+        .forecast(&sim.rules, &sim.inputs, sim.now, 20)
+        .into_iter()
+        .map(|f| f.decision)
+        .collect();
+    let from = sim.log.len();
+    (0..20).for_each(|_| sim.step());
+    let real: Vec<Decision> = sim.log[from..].iter().map(|l| l.1).collect();
+    assert_eq!(forecast, real);
+    assert!(real.iter().any(|d| d.jingle));
+}
+
+#[test]
+fn requests_are_checked_against_repetition() {
+    let mut sim =
+        Sim::new(rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 50, 50)]), monday());
+    sim.step();
+    let c =
+        sim.rules.playlists[0].tracks.iter().find(|c| c.id == sim.log[0].1.track).unwrap().clone();
+    let facts = |id, artist: &str, title: &str| TrackFacts {
+        id,
+        artist: artist.into(),
+        title: title.into(),
+        seconds: 1.0,
+    };
+    let check = |f: TrackFacts| sim.planner.conflict(&sim.rules, &f, sim.now);
+    assert_eq!(check(facts(c.id, &c.artist, &c.title)), Some(Relaxed::Everything));
+    assert_eq!(check(facts(99, "x", &c.title)), Some(Relaxed::ArtistAndTitle));
+    assert_eq!(check(facts(99, &c.artist, "x")), Some(Relaxed::Artist));
+    assert_eq!(check(facts(99, "x", "y")), None);
+    sim.planner.veto(99, sim.now);
+    assert_eq!(
+        sim.planner.conflict(&sim.rules, &facts(99, "x", "y"), sim.now),
+        Some(Relaxed::Everything)
+    );
+}

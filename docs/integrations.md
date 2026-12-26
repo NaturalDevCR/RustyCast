@@ -1,0 +1,74 @@
+# Integrations and API
+
+## Addresses
+
+With `lobby` as the name of the station and `mp3` as the name of the output:
+
+| Address | Use |
+| --- | --- |
+| `/listen/lobby/mp3` | The stream, for almost every player |
+| `/listen/lobby.m3u`, `/listen/lobby.pls` | Playlist files for old players |
+| `/hls/lobby/live.m3u8` | HLS, for phones that change networks. Some seconds later than the others |
+| `/p/lobby` | Page with player and requests |
+
+The panel shows them under "Addresses", together with the QR code.
+
+## Snapcast
+
+[Snapcast](https://github.com/badaix/snapcast) plays the same music at the same time in many rooms. It fetches raw audio from RustyCast:
+
+1. In the station, under Listeners, enable raw audio for Snapcast. Choose a port and enter the address of the Snapcast server. The connection has no password, so only the addresses on this list are accepted.
+2. Copy the line that the panel shows into the section `[stream]` of `/etc/snapserver.conf`:
+
+   ```ini
+   source = tcp://192.168.1.20:4953?name=Lobby&mode=client&sampleformat=48000:16:2
+   ```
+
+3. Restart the Snapcast server.
+
+The address has to be a number. Snapcast does not accept names here.
+
+## API
+
+Everything in the panel uses the same API, so other programs can do it too. The description in OpenAPI format is at `/api/v1/openapi.json`. Within `v1` there will only be compatible changes.
+
+Create a key under Administration > API keys, with the smallest role that suffices and only for the stations it needs:
+
+```bash
+curl -H "Authorization: Bearer rc_…" http://192.168.1.20:8000/api/v1/stations
+```
+
+| | |
+| --- | --- |
+| `GET /api/v1/stations` | All stations with current track, state, volume and addresses |
+| `POST /api/v1/stations/{id}/skip` | Next track |
+| `POST /api/v1/stations/{id}/pause`, `…/resume` | Silence, and back |
+| `PUT /api/v1/stations/{id}/volume` | `{"volume": 0.8}` |
+| `PUT /api/v1/stations/{id}/manual` | `{"playlist": 3, "minutes": 60}` plays this playlist instead of the program |
+| `DELETE /api/v1/stations/{id}/manual` | Returns to the program |
+| `POST /api/v1/stations/{id}/dsp/preset` | `{"preset": "…"}` with an `id` from `GET /api/v1/presets` |
+| `GET /api/v1/public/{name}` | Current track without a key, for your own website or a screen |
+
+### Live events
+
+The WebSocket `/api/v1/events`, with the same key, first sends the complete state (`hello`), and then every change: `station`, `station_removed`, `queue`, `requests`, `library`, `alerts`. With `?meters={id}` it also sends the levels of a station ten times per second.
+
+### Home Assistant
+
+An integration is planned as a project of its own. RustyCast is prepared for it: it announces itself on the network as `_rustycast._tcp.local.`, its identifiers never change, and events make polling unnecessary. Until then, a media player can play the address of a stream, and `rest_command` can use the requests above.
+
+## Webhooks
+
+Under Administration > Webhooks, RustyCast calls an address of yours when something happens: `track_changed`, `station_state`, `request_received` or `alert`.
+
+```json
+{
+  "event": "track_changed",
+  "at": 1798286584,
+  "server": "ee6189e4…",
+  "station": { "id": 1, "slug": "lobby", "name": "Lobby" },
+  "data": {}
+}
+```
+
+`data` depends on the event. The header `X-RustyCast-Signature` contains `sha256=` and the HMAC-SHA256 of the body with the secret of the webhook. Check it to be sure that the message comes from your server. `X-RustyCast-Delivery` stays the same when a message is sent again; after a failure there are three more attempts.

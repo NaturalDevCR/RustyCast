@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/NaturalDevCR/RustyCast"
+
+[workspace.dependencies]
+rustycast-dsp = { path = "crates/rustycast-dsp" }
+rustycast-media = { path = "crates/rustycast-media" }
+rustycast-engine = { path = "crates/rustycast-engine" }
+rustycast-store = { path = "crates/rustycast-store" }
+rustycast-scheduler = { path = "crates/rustycast-scheduler" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+ebur128 = "0.1"
+bytes = "1"
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
+utoipa = { version = "6", features = ["macros"] }
+jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+# Audio code is unusably slow without optimization, even in tests.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

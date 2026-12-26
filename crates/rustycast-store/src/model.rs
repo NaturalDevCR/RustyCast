@@ -1,0 +1,223 @@
+//! Settings that are stored as JSON. New fields need a default, so that older data stays valid.
+
+use rustycast_dsp::DspSettings;
+use rustycast_engine::{Format, OutputConfig};
+use rustycast_scheduler::{ClockwheelStep, Order, PlaylistKind, Separation, Window};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// Settings of a station that a manager may change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct StationSettings {
+    /// IANA name, for example `America/Costa_Rica`. Empty uses the time zone of the server.
+    pub timezone: String,
+    #[schema(min_items = 1, max_items = 8)]
+    pub outputs: Vec<OutputConfig>,
+    pub hls: bool,
+    #[schema(minimum = 0, maximum = 12)]
+    pub crossfade_secs: f64,
+    /// Loudness that every track is brought to.
+    #[schema(minimum = -30, maximum = -8)]
+    pub target_lufs: f32,
+    /// Silent hours.
+    pub closed: Vec<Window>,
+    pub separation: Separation,
+    pub dsp_schedule: Vec<DspSlot>,
+    pub requests: RequestSettings,
+    /// Offer a page with a player.
+    pub public_page: bool,
+}
+
+impl Default for StationSettings {
+    fn default() -> Self {
+        Self {
+            timezone: String::new(),
+            outputs: vec![
+                OutputConfig { id: "mp3".into(), format: Format::Mp3 { bitrate: 192 } },
+                OutputConfig { id: "opus".into(), format: Format::Opus { bitrate: 128 } },
+            ],
+            hls: true,
+            crossfade_secs: 4.0,
+            target_lufs: -16.0,
+            closed: Vec::new(),
+            separation: Separation::default(),
+            dsp_schedule: Vec::new(),
+            requests: RequestSettings::default(),
+            public_page: true,
+        }
+    }
+}
+
+/// Uses a sound preset at certain times.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DspSlot {
+    pub window: Window,
+    /// Name of a built-in preset, or the number of a custom one.
+    pub preset: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct RequestSettings {
+    pub enabled: bool,
+    /// Somebody has to approve each request.
+    pub moderated: bool,
+    /// When requests are accepted and played. Empty means always.
+    pub windows: Vec<Window>,
+    /// Songs from the program between two requests.
+    pub songs_between: u32,
+    /// Requests that may wait at the same time.
+    pub max_pending: u32,
+    pub per_device_hour: u32,
+    /// Higher than the limit per device, since the guests of a hotel share one address.
+    pub per_ip_hour: u32,
+}
+
+impl Default for RequestSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            moderated: false,
+            windows: Vec::new(),
+            songs_between: 1,
+            max_pending: 20,
+            per_device_hour: 3,
+            per_ip_hour: 30,
+        }
+    }
+}
+
+/// Settings of a station that only an administrator may change.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+// A rule with a misspelled name must not be accepted and then do nothing.
+#[serde(default, deny_unknown_fields)]
+pub struct StationAccess {
+    pub policy: AccessPolicy,
+    /// When set, addresses of streams need `?token=`.
+    pub token: String,
+    /// 0 means unlimited.
+    pub max_listeners: u32,
+    /// 0 means unlimited.
+    pub max_listeners_per_ip: u32,
+    pub pcm: PcmSettings,
+}
+
+/// Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is
+/// mandatory.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PcmSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Addresses or networks in CIDR notation.
+    pub allow: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CountryMode {
+    #[default]
+    Off,
+    /// Only the listed countries.
+    Allow,
+    /// All but the listed countries.
+    Block,
+}
+
+/// Who may connect. Evaluated in the order of the fields.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AccessPolicy {
+    /// Always rejected.
+    pub block: Vec<String>,
+    /// Always accepted.
+    pub allow: Vec<String>,
+    /// Reject everybody who is not in `allow`.
+    pub exclusive: bool,
+    pub country_mode: CountryMode,
+    /// Two-letter codes (ISO 3166-1).
+    pub countries: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PlaylistSettings {
+    pub kind: PlaylistKind,
+    pub order: Order,
+    /// Empty means always.
+    pub windows: Vec<Window>,
+    pub priority: i32,
+    pub interrupt: bool,
+    /// Announcements: no anti-repetition, no crossfade, not counted as songs.
+    pub jingle: bool,
+    /// Guests may request tracks from this playlist.
+    pub requestable: bool,
+    /// Color in the calendar, `#rrggbb`.
+    pub color: String,
+}
+
+impl Default for PlaylistSettings {
+    fn default() -> Self {
+        Self {
+            kind: PlaylistKind::Rotation { weight: 5 },
+            order: Order::Shuffled,
+            windows: Vec::new(),
+            priority: 0,
+            interrupt: false,
+            jingle: false,
+            requestable: true,
+            color: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct ClockwheelSettings {
+    pub steps: Vec<ClockwheelStep>,
+    pub windows: Vec<Window>,
+    pub priority: i32,
+    pub interrupt: bool,
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Station {
+    pub id: i64,
+    /// Part of every address of this station.
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub paused: bool,
+    pub volume: f32,
+    pub settings: StationSettings,
+    #[serde(skip)]
+    pub dsp: DspSettings,
+    #[serde(skip)]
+    pub access: StationAccess,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Playlist {
+    pub id: i64,
+    pub station: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub settings: PlaylistSettings,
+    /// Folders whose tracks belong to the playlist automatically, including subfolders.
+    pub folders: Vec<String>,
+    /// Playable tracks.
+    pub tracks: i64,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Clockwheel {
+    pub id: i64,
+    pub station: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub settings: ClockwheelSettings,
+}

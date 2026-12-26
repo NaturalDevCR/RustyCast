@@ -1,0 +1,267 @@
+use std::f32::consts::PI;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rustycast_media::*;
+
+const SECS: f32 = 3.0;
+/// Made with oggenc, because many ffmpeg builds have no usable Vorbis encoder.
+const VORBIS: &[u8] = include_bytes!("fixtures/tone.ogg");
+
+fn write_wav(path: &Path, rate: u32, channels: u16, frames: impl Iterator<Item = Vec<f32>>) {
+    let data: Vec<u8> =
+        frames.flatten().flat_map(|x| ((x * 32767.0).round() as i16).to_le_bytes()).collect();
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(channels.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend((rate * channels as u32 * 2).to_le_bytes());
+    wav.extend((channels * 2).to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    std::fs::write(path, wav).unwrap();
+}
+
+/// 1 kHz on the left and 2 kHz on the right, so that swapped channels are noticed.
+fn tone(dir: &Path, rate: u32) -> PathBuf {
+    let path = dir.join(format!("tone{rate}.wav"));
+    let at = |f: f32, i: usize| 0.5 * (2.0 * PI * f * i as f32 / rate as f32).sin();
+    write_wav(
+        &path,
+        rate,
+        2,
+        (0..(SECS * rate as f32) as usize).map(|i| vec![at(1e3, i), at(2e3, i)]),
+    );
+    path
+}
+
+fn decode(path: &Path) -> Result<Vec<f32>, DecodeError> {
+    let mut decoder = Decoder::open(path)?;
+    let mut out = Vec::new();
+    while decoder.read(&mut out)? {}
+    Ok(out)
+}
+
+/// Amplitude of one frequency in one channel, ignoring the edges.
+fn amplitude(audio: &[f32], channel: usize, freq: f32) -> f32 {
+    let x: Vec<f32> = audio.iter().skip(channel).step_by(2).copied().collect();
+    let x = &x[24_000..72_000];
+    let (mut re, mut im) = (0.0f64, 0.0f64);
+    for (i, v) in x.iter().enumerate() {
+        let w = 2.0 * std::f64::consts::PI * freq as f64 * i as f64 / 48_000.0;
+        re += *v as f64 * w.cos();
+        im += *v as f64 * w.sin();
+    }
+    (2.0 * (re * re + im * im).sqrt() / x.len() as f64) as f32
+}
+
+fn check_tone(audio: &[f32], tolerance_ms: f32, what: &str) {
+    let ms = audio.len() as f32 / 2.0 / 48.0;
+    assert!((ms - SECS * 1000.0).abs() <= tolerance_ms, "{what}: lasts {ms} ms");
+    for (channel, freq) in [(0, 1e3), (1, 2e3)] {
+        let a = amplitude(audio, channel, freq);
+        assert!((a - 0.5).abs() < 0.02, "{what}: channel {channel} has amplitude {a}");
+        let other = amplitude(audio, 1 - channel, freq);
+        assert!(other < 0.02, "{what}: {freq} Hz leaks into the other channel ({other})");
+    }
+}
+
+#[test]
+fn any_sample_rate_keeps_length_pitch_and_level() {
+    let dir = tempfile::tempdir().unwrap();
+    for rate in [8_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 192_000] {
+        check_tone(&decode(&tone(dir.path(), rate)).unwrap(), 0.1, &format!("{rate} Hz"));
+    }
+}
+
+#[test]
+fn resampling_is_aligned_and_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = decode(&tone(dir.path(), 44_100)).unwrap();
+    let worst = (24_000..100_000)
+        .map(|i| (audio[i * 2] - 0.5 * (2.0 * PI * ((i % 48) as f32) / 48.0).sin()).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 1e-3, "differs from the ideal tone by {worst}");
+}
+
+#[test]
+fn mono_and_surround_become_stereo() {
+    let dir = tempfile::tempdir().unwrap();
+    let mono = dir.path().join("mono.wav");
+    write_wav(&mono, 48_000, 1, (0..4_800).map(|i| vec![(i as f32 / 10.0).sin() * 0.5]));
+    let audio = decode(&mono).unwrap();
+    assert_eq!(audio.len(), 9_600);
+    assert!(audio.chunks_exact(2).all(|f| f[0] == f[1]));
+
+    let surround = dir.path().join("surround.wav");
+    write_wav(&surround, 48_000, 6, (0..4_800).map(|_| vec![0.0, 0.0, 0.5, 0.9, 0.0, 0.0]));
+    let audio = decode(&surround).unwrap();
+    let minus_3_db = std::f32::consts::FRAC_1_SQRT_2;
+    let expected = 0.5 * minus_3_db / (1.0 + 2.0 * minus_3_db);
+    assert!(audio.iter().all(|x| (x - expected).abs() < 1e-3), "centre on both sides, no LFE");
+}
+
+#[test]
+fn common_formats_decode_correctly() {
+    if !ffmpeg_available() {
+        eprintln!("skipped: ffmpeg is needed to create the samples");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = tone(dir.path(), 44_100);
+    let formats: &[(&str, &[&str])] = &[
+        ("cbr.mp3", &["-c:a", "libmp3lame", "-b:a", "192k"]),
+        ("vbr.mp3", &["-c:a", "libmp3lame", "-q:a", "2"]),
+        ("a.flac", &[]),
+        ("hires.flac", &["-ar", "96000", "-sample_fmt", "s32"]),
+        ("a.aiff", &[]),
+        ("aac.m4a", &["-c:a", "aac", "-b:a", "192k"]),
+        ("alac.m4a", &["-c:a", "alac"]),
+        ("raw.aac", &["-c:a", "aac", "-b:a", "192k"]),
+        ("a.opus", &["-c:a", "libopus", "-b:a", "160k"]),
+        ("a.wma", &["-c:a", "wmav2", "-b:a", "192k"]),
+        ("a.wv", &[]),
+        // The wrong extension must not matter.
+        ("flac-in-disguise.mp3", &["-c:a", "flac", "-f", "flac"]),
+    ];
+    let mut tested = 0;
+    for (name, options) in formats {
+        let path = dir.path().join(name);
+        let made = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-i"])
+            .arg(&source)
+            .args(*options)
+            .arg(&path)
+            .status()
+            .unwrap();
+        if !made.success() {
+            eprintln!("skipped {name}: this ffmpeg cannot create it");
+            continue;
+        }
+        let audio = decode(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Encoders without gapless information add some padding.
+        check_tone(&audio, 80.0, name);
+        tested += 1;
+    }
+    assert!(tested >= 6, "only {tested} formats could be tested");
+}
+
+#[test]
+fn vorbis_decodes_correctly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.ogg");
+    std::fs::write(&path, VORBIS).unwrap();
+    check_tone(&decode(&path).unwrap(), 1.0, "vorbis");
+}
+
+#[test]
+fn bad_files_give_errors_instead_of_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, data: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, data).unwrap();
+        path
+    };
+    let garbage: Vec<u8> =
+        (0..50_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    for (name, data) in [
+        ("empty.mp3", &[][..]),
+        ("garbage.mp3", &garbage),
+        ("garbage.flac", &garbage),
+        ("text.wav", b"hello"),
+    ] {
+        assert!(decode(&write(name, data)).is_err(), "{name} must be rejected");
+    }
+    assert!(matches!(decode(&dir.path().join("missing.mp3")), Err(DecodeError::Io(_))));
+    assert!(decode(dir.path()).is_err(), "a folder is not a track");
+}
+
+#[test]
+fn truncated_files_play_what_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = tone(dir.path(), 48_000);
+    let data = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &data[..data.len() / 2]).unwrap();
+    let secs = decode(&path).unwrap().len() as f32 / 96_000.0;
+    assert!((secs - SECS / 2.0).abs() < 0.1, "got {secs} s");
+}
+
+const PNG: &[u8] =
+    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
+
+#[test]
+fn tags_and_artwork_round_trip_and_keep_foreign_tags() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = tone(dir.path(), 44_100);
+    for name in ["t.mp3", "t.flac", "t.m4a", "t.ogg", "t.opus"] {
+        let path = dir.path().join(name);
+        if name == "t.ogg" {
+            std::fs::write(&path, VORBIS).unwrap();
+        } else {
+            let made = Command::new("ffmpeg")
+                .args(["-nostdin", "-v", "error", "-y", "-i"])
+                .arg(&source)
+                .args(["-metadata", "title=Old", "-metadata", "composer=Somebody", "-b:a", "192k"])
+                .arg(&path)
+                .status()
+                .unwrap();
+            if !made.success() {
+                continue;
+            }
+        }
+        let edit = TagEdit {
+            title: Some("Canción\nnueva".into()),
+            artist: Some("Ártista".into()),
+            year: Some("1999".into()),
+            ..Default::default()
+        };
+        Tags::write(&path, &edit).unwrap();
+        Tags::write_artwork(&path, Some(PNG.to_vec())).unwrap();
+        let tags = Tags::read(&path).unwrap();
+        assert_eq!(tags.title.as_deref(), Some("Canción nueva"), "{name}");
+        assert_eq!(tags.artist.as_deref(), Some("Ártista"), "{name}");
+        assert_eq!(tags.year, Some(1999), "{name}");
+        assert!(tags.has_artwork, "{name}");
+        assert_eq!(Tags::artwork(&path).unwrap().unwrap().mime, "image/png");
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "compact"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&probe.stdout).contains("Somebody"),
+            "{name} lost its composer"
+        );
+        check_tone(&decode(&path).unwrap(), 80.0, name);
+
+        Tags::write(&path, &TagEdit { title: Some(String::new()), ..Default::default() }).unwrap();
+        Tags::write_artwork(&path, None).unwrap();
+        let tags = Tags::read(&path).unwrap();
+        assert_eq!((tags.title, tags.has_artwork), (None, false), "{name}");
+    }
+    let html = Tags::write_artwork(&source, Some(b"<html>".to_vec()));
+    assert!(matches!(html, Err(TagError::NotAnImage)));
+    let leftovers = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".rustycast"));
+    assert_eq!(leftovers.count(), 0);
+}
+
+#[test]
+fn names_are_guessed_from_files() {
+    let guess = |s: &str| Tags::guess_from_name(Path::new(s));
+    assert_eq!(guess("/m/Queen - Innuendo.mp3"), (Some("Queen".into()), "Innuendo".into()));
+    assert_eq!(guess("03 - Queen - Innuendo.mp3"), (Some("Queen".into()), "Innuendo".into()));
+    assert_eq!(guess("07. Some_Song.flac"), (None, "Some Song".into()));
+    assert_eq!(guess("99 Luftballons.mp3"), (None, "99 Luftballons".into()));
+    assert_eq!(guess("1979.mp3"), (None, "1979".into()));
+}

@@ -1,0 +1,20 @@
+//! Decides what a station plays next.
+//!
+//! Everything here is a function of its inputs: the rules, what has been played, the clock and a
+//! seed. There is no I/O, so a whole week can be simulated in a test, and the upcoming queue shown
+//! in the panel is simply the same decision made ahead of time on a copy.
+
+mod keys;
+mod planner;
+mod rules;
+mod time;
+
+pub use keys::{artist_key, title_key};
+pub use planner::{
+    Decision, Forecast, Inputs, Pick, Planner, Played, Relaxed, Source, State, TrackFacts,
+};
+pub use rules::{
+    Candidate, Clockwheel, ClockwheelStep, Order, Playlist, PlaylistKind, Rules, Separation,
+    StepContent,
+};
+pub use time::{TimeOfDay, Window, is_active};

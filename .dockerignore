@@ -1,0 +1,12 @@
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!THIRD-PARTY.md
+!THIRD-PARTY-LICENSES.txt
+!crates
+!web
+web/node_modules
+web/dist
+web/e2e
+web/test-results

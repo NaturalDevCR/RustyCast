@@ -1,0 +1,1167 @@
+//! A station on air: connects the engine with the program, the database and the listeners.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant};
+
+use jiff::{Timestamp, tz::TimeZone};
+use rustycast_dsp::{DspSettings, Preset};
+use rustycast_engine::{
+    self as engine, EndReason, Format, MixerEvent, StationConfig, StationEvent, StationState,
+    TrackRequest, TrackSource,
+};
+use rustycast_scheduler::{
+    Decision, Inputs, Planner, Played, Relaxed, Rules, Source, State, TrackFacts,
+};
+use rustycast_store::{
+    NewHistory, Station, StationAccess, Store, StoreError, Track, WebhookEvent, now,
+};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+use utoipa::ToSchema;
+
+use crate::access::{self, Verdict};
+use crate::app::{AlertKind, App, Event, lock};
+use crate::error::{ApiError, ApiResult};
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct StationStatus {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    #[schema(value_type = String, example = "playing")]
+    pub state: StationState,
+    /// Paused by hand.
+    pub paused: bool,
+    /// Silent because of its closing hours.
+    pub closed: bool,
+    pub volume: f32,
+    /// Name of the sound preset in use, if it has not been modified.
+    pub preset: Option<String>,
+    pub listeners: u32,
+    pub now: Option<NowPlaying>,
+    /// Playlist that somebody switched to.
+    pub manual: Option<ManualPlaylist>,
+    pub streams: Vec<StreamInfo>,
+    /// Address of the HLS playlist.
+    pub hls: Option<String>,
+    /// Address of the public player.
+    pub page: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct NowPlaying {
+    /// Id of the history entry.
+    pub history: i64,
+    pub track: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Address of the cover, if there is one.
+    pub artwork: Option<String>,
+    /// Seconds from the beginning of the file.
+    pub position: f64,
+    pub duration: Option<f64>,
+    pub started_at: i64,
+    pub source: Source,
+    pub playlist: String,
+    pub jingle: bool,
+    pub relaxed: Relaxed,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct ManualPlaylist {
+    pub playlist: i64,
+    pub name: String,
+    /// `null` means until it is canceled.
+    pub until: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct StreamInfo {
+    pub output: String,
+    /// `mp3`, `opus` or `flac`.
+    pub format: &'static str,
+    /// In kbit/s.
+    pub bitrate: Option<u32>,
+    pub mime: &'static str,
+    /// Relative to the server unless a public address is configured.
+    pub url: String,
+}
+
+/// An entry of the upcoming queue.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct UpcomingTrack {
+    /// Expected start, in seconds since 1970.
+    pub at: i64,
+    pub track: i64,
+    pub title: String,
+    pub artist: String,
+    pub artwork: Option<String>,
+    pub seconds: f64,
+    pub source: Source,
+    pub playlist: String,
+    pub jingle: bool,
+    pub relaxed: Relaxed,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct ListenerInfo {
+    pub id: u64,
+    pub ip: String,
+    pub country: Option<String>,
+    /// Output name, `hls` or `pcm`.
+    pub output: String,
+    pub agent: String,
+    pub since: i64,
+}
+
+/// Access settings in the form in which they are used.
+pub struct LiveAccess {
+    pub config: StationAccess,
+    pub rules: access::Rules,
+    pub pcm: Vec<ipnet::IpNet>,
+}
+
+impl LiveAccess {
+    pub fn new(config: StationAccess) -> Result<Self, String> {
+        let pcm = access::parse_networks(&config.pcm.allow)?;
+        if config.pcm.enabled && pcm.is_empty() {
+            return Err("raw audio has no login, so it needs a list of allowed addresses".into());
+        }
+        if config.pcm.enabled && config.pcm.port < 1024 {
+            return Err("the port for raw audio must be 1024 or higher".into());
+        }
+        if !config.token.chars().all(|c| c.is_ascii_alphanumeric()) || config.token.len() > 64 {
+            return Err("the token may only contain letters and digits".into());
+        }
+        Ok(Self { rules: access::Rules::new(&config.policy)?, pcm, config })
+    }
+
+    /// Without rules, caches in front of the server may keep copies.
+    pub fn is_open(&self) -> bool {
+        self.rules.is_open() && self.config.token.is_empty()
+    }
+}
+
+struct ListenerEntry {
+    ip: IpAddr,
+    info: ListenerInfo,
+    cancel: CancellationToken,
+    /// HLS players come back regularly instead of staying connected.
+    seen: Option<Instant>,
+}
+
+/// Longer than two segments: after that, an HLS player is gone.
+const HLS_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+pub struct Listeners {
+    next: AtomicU64,
+    map: Mutex<HashMap<u64, ListenerEntry>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Full;
+
+impl Listeners {
+    pub fn count(&self) -> u32 {
+        lock(&self.map).len() as u32
+    }
+
+    pub fn list(&self) -> Vec<ListenerInfo> {
+        let mut all: Vec<_> = lock(&self.map).values().map(|e| e.info.clone()).collect();
+        all.sort_by_key(|l| std::cmp::Reverse(l.since));
+        all
+    }
+
+    pub fn kick(&self, id: u64) -> bool {
+        lock(&self.map).remove(&id).map(|e| e.cancel.cancel()).is_some()
+    }
+
+    fn add(
+        &self,
+        limits: &StationAccess,
+        ip: IpAddr,
+        country: Option<String>,
+        output: &str,
+        agent: &str,
+    ) -> Result<(u64, CancellationToken), Full> {
+        let mut map = lock(&self.map);
+        let hls = output == "hls";
+        if hls
+            && let Some((id, e)) = map
+                .iter_mut()
+                .find(|(_, e)| e.seen.is_some() && e.ip == ip && e.info.agent == agent)
+        {
+            e.seen = Some(Instant::now());
+            return Ok((*id, e.cancel.clone()));
+        }
+        let same = map.values().filter(|e| e.ip == ip).count() as u32;
+        let full = |limit: u32, n: u32| limit > 0 && n >= limit;
+        if output != "pcm"
+            && (full(limits.max_listeners, map.len() as u32)
+                || full(limits.max_listeners_per_ip, same))
+        {
+            return Err(Full);
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let cancel = CancellationToken::new();
+        let info = ListenerInfo {
+            id,
+            ip: ip.to_string(),
+            country,
+            output: output.into(),
+            agent: agent.chars().take(200).collect(),
+            since: now(),
+        };
+        let seen = hls.then(Instant::now);
+        map.insert(id, ListenerEntry { ip, info, cancel: cancel.clone(), seen });
+        Ok((id, cancel))
+    }
+
+    fn expire(&self) {
+        lock(&self.map).retain(|_, e| e.seen.is_none_or(|t| t.elapsed() < HLS_TIMEOUT));
+    }
+
+    /// Disconnects everybody for whom `allowed` is false.
+    fn recheck(&self, allowed: impl Fn(IpAddr, &str) -> bool) {
+        lock(&self.map).retain(|_, e| {
+            let keep = allowed(e.ip, &e.info.output);
+            if !keep {
+                e.cancel.cancel();
+            }
+            keep
+        });
+    }
+
+    fn clear(&self) {
+        self.recheck(|_, _| false);
+    }
+}
+
+/// Takes the listener off the list when the connection ends.
+pub struct ListenerGuard {
+    live: Arc<Live>,
+    id: u64,
+    pub cancel: CancellationToken,
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        lock(&self.live.listeners.map).remove(&self.id);
+    }
+}
+
+#[derive(Clone)]
+struct Play {
+    track: Track,
+    decision: Decision,
+    playlist: String,
+}
+
+struct Program {
+    rules: Arc<Rules>,
+    names: Arc<HashMap<i64, String>>,
+    planner: Planner,
+    /// The latest choice. It remains here while it is on air, until the next one is made.
+    prepared: Option<Prepared>,
+}
+
+struct Prepared {
+    instance: i64,
+    /// The planner as it was before this choice.
+    before: Planner,
+    /// The queue has changed, so the engine is about to give this track back.
+    stale: bool,
+}
+
+struct Current {
+    now: NowPlaying,
+    instance: i64,
+}
+
+pub struct Live {
+    pub id: i64,
+    app: Weak<App>,
+    station: RwLock<Arc<Station>>,
+    access: RwLock<Arc<LiveAccess>>,
+    engine: RwLock<Option<Arc<engine::Station>>>,
+    program: Mutex<Option<Program>>,
+    /// The rules have to be read again.
+    dirty: AtomicBool,
+    plays: Mutex<VecDeque<(i64, Play)>>,
+    instance: AtomicU64,
+    current: Mutex<Option<Current>>,
+    manual: Mutex<Option<ManualPlaylist>>,
+    closed: AtomicBool,
+    pub listeners: Listeners,
+    /// Last number of listeners that was announced.
+    announced: AtomicU32,
+    /// Sound in use, which can come from the schedule.
+    sound: Mutex<(DspSettings, Option<String>)>,
+    slot: Mutex<Option<usize>>,
+}
+
+pub fn preset_id(preset: Preset) -> String {
+    serde_json::to_value(preset)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Finds a preset by the name of a built-in one or the number of a custom one.
+pub fn find_preset(store: &Store, id: &str) -> Result<Option<(String, DspSettings)>, StoreError> {
+    if let Some(p) = Preset::ALL.into_iter().find(|p| preset_id(*p) == id) {
+        return Ok(Some((id.to_owned(), DspSettings::preset(p))));
+    }
+    let custom = store.presets()?.into_iter().find(|p| p.0.to_string() == id);
+    Ok(custom.map(|(_, name, dsp)| (name, dsp)))
+}
+
+fn preset_name(store: &Store, dsp: &DspSettings) -> Option<String> {
+    let builtin = Preset::ALL.into_iter().find(|p| DspSettings::preset(*p) == *dsp).map(preset_id);
+    builtin.or_else(|| store.presets().ok()?.into_iter().find(|p| p.2 == *dsp).map(|p| p.1))
+}
+
+pub fn timezone(name: &str) -> Result<TimeZone, String> {
+    if name.is_empty() {
+        return Ok(TimeZone::system());
+    }
+    TimeZone::get(name).map_err(|_| format!("`{name}` is not a time zone"))
+}
+
+fn load_rules(
+    store: &Store,
+    station: &Station,
+) -> Result<(Rules, HashMap<i64, String>), StoreError> {
+    let mut names = HashMap::new();
+    let mut playlists = Vec::new();
+    for p in store.playlists(station.id)?.into_iter().filter(|p| p.enabled) {
+        names.insert(p.id, p.name);
+        playlists.push(rustycast_scheduler::Playlist {
+            id: p.id,
+            kind: p.settings.kind,
+            order: p.settings.order,
+            windows: p.settings.windows,
+            priority: p.settings.priority,
+            interrupt: p.settings.interrupt,
+            jingle: p.settings.jingle,
+            tracks: store.candidates(p.id)?.into(),
+        });
+    }
+    let clockwheels = store.clockwheels(station.id)?.into_iter().filter(|w| w.enabled);
+    let settings = &station.settings;
+    let rules = Rules {
+        timezone: timezone(&settings.timezone).unwrap_or(TimeZone::UTC),
+        closed: settings.closed.clone(),
+        separation: settings.separation,
+        playlists,
+        clockwheels: clockwheels
+            .map(|w| rustycast_scheduler::Clockwheel {
+                id: w.id,
+                windows: w.settings.windows,
+                priority: w.settings.priority,
+                interrupt: w.settings.interrupt,
+                steps: w.settings.steps,
+            })
+            .collect(),
+        request_windows: settings.requests.windows.clone(),
+        songs_between_requests: settings.requests.songs_between,
+    };
+    Ok((rules, names))
+}
+
+fn load_planner(store: &Store, id: i64) -> Result<Planner, StoreError> {
+    let time = Timestamp::now();
+    let state = store.planner_state(id)?.unwrap_or_else(|| State::new(rand::random(), time));
+    let week = rustycast_scheduler::Separation::MAX_MINUTES as i64 * 60;
+    let recent = store.recent_plays(id, now() - week)?.into_iter().map(|p| Played {
+        at: Timestamp::from_second(p.at).unwrap_or(time),
+        track: p.track,
+        artist: p.artist.into(),
+        title: p.title.into(),
+    });
+    let mut planner = Planner::new(state, recent);
+    planner.restarted(time);
+    Ok(planner)
+}
+
+impl Program {
+    /// Applies a change that has to survive if the prepared track is given back.
+    fn change(&mut self, f: impl Fn(&mut Planner)) {
+        f(&mut self.planner);
+        if let Some(prepared) = &mut self.prepared {
+            f(&mut prepared.before);
+        }
+    }
+
+    /// The choice that has not started yet.
+    fn waiting(&self, on_air: Option<i64>) -> Option<&Prepared> {
+        self.prepared.as_ref().filter(|p| Some(p.instance) != on_air)
+    }
+}
+
+impl Live {
+    /// Loads a station and starts it if it is enabled. Blocks on the database.
+    pub fn open(app: &Arc<App>, id: i64) -> ApiResult<Arc<Self>> {
+        let station = app.store.station(id)?;
+        let access = LiveAccess::new(station.access.clone()).map_err(ApiError::internal)?;
+        let sound = (station.dsp, preset_name(&app.store, &station.dsp));
+        let live = Arc::new(Self {
+            id,
+            app: Arc::downgrade(app),
+            station: RwLock::new(Arc::new(station)),
+            access: RwLock::new(Arc::new(access)),
+            engine: RwLock::default(),
+            program: Mutex::default(),
+            dirty: AtomicBool::new(true),
+            plays: Mutex::default(),
+            instance: AtomicU64::new(1),
+            current: Mutex::default(),
+            manual: Mutex::default(),
+            closed: AtomicBool::new(false),
+            listeners: Listeners::default(),
+            announced: AtomicU32::new(0),
+            sound: Mutex::new(sound),
+            slot: Mutex::default(),
+        });
+        app.add_live(live.clone());
+        live.tick();
+        live.start()?;
+        live.announce();
+        Ok(live)
+    }
+
+    fn app(&self) -> Option<Arc<App>> {
+        self.app.upgrade()
+    }
+
+    pub fn station(&self) -> Arc<Station> {
+        self.station.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn slug(&self) -> String {
+        self.station().slug.clone()
+    }
+
+    pub fn name(&self) -> String {
+        self.station().name.clone()
+    }
+
+    pub fn access(&self) -> Arc<LiveAccess> {
+        self.access.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn engine(&self) -> Option<Arc<engine::Station>> {
+        self.engine.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn start(self: &Arc<Self>) -> ApiResult<()> {
+        let station = self.station();
+        if !station.enabled {
+            return Ok(());
+        }
+        let config = StationConfig {
+            name: station.name.clone(),
+            outputs: station.settings.outputs.clone(),
+            hls: station.settings.hls,
+            pcm: station.access.pcm.enabled,
+            crossfade_secs: station.settings.crossfade_secs,
+            dsp: lock(&self.sound).0,
+            volume: station.volume,
+        };
+        let engine = engine::Station::start(config, Box::new(ProgramSource(self.clone())))
+            .map_err(|e| ApiError::invalid(e.to_string()))?;
+        if station.paused || self.closed.load(Ordering::Acquire) {
+            engine.pause();
+        }
+        let events = engine.events();
+        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(engine);
+        let live = self.clone();
+        tokio::spawn(live.follow(events));
+        Ok(())
+    }
+
+    /// Ends the audio and disconnects all listeners.
+    pub fn stop(&self) {
+        let engine = self.engine.write().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(engine) = engine {
+            engine.stop();
+        }
+        self.listeners.clear();
+        *lock(&self.current) = None;
+        *lock(&self.program) = None;
+        if let Some(app) = self.app() {
+            app.clear_alert(&format!("silent-{}", self.id));
+        }
+    }
+
+    /// Adopts new settings from the database. Restarts the audio only if that is unavoidable.
+    pub fn reload(self: &Arc<Self>) -> ApiResult<()> {
+        let Some(app) = self.app() else { return Ok(()) };
+        let new = app.store.station(self.id)?;
+        let access = LiveAccess::new(new.access.clone()).map_err(ApiError::invalid)?;
+        let old = self.station();
+        let restart = old.enabled != new.enabled
+            || old.settings.outputs != new.settings.outputs
+            || old.settings.hls != new.settings.hls
+            || old.access.pcm != new.access.pcm;
+        if old.settings.dsp_schedule != new.settings.dsp_schedule {
+            *lock(&self.slot) = None;
+        }
+        let crossfade = new.settings.crossfade_secs;
+        *self.station.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
+        *self.access.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(access);
+        self.recheck();
+        if restart {
+            self.stop();
+            self.dirty.store(true, Ordering::Release);
+            self.tick();
+            self.start()?;
+        } else {
+            if let Some(engine) = self.engine() {
+                engine.set_crossfade(crossfade);
+            }
+            self.invalidate();
+        }
+        app.check_geoip();
+        self.announce();
+        Ok(())
+    }
+
+    /// Disconnects listeners who are no longer allowed.
+    pub fn recheck(&self) {
+        let Some(app) = self.app() else { return };
+        let access = self.access();
+        self.listeners.recheck(|ip, output| match output {
+            "pcm" => access::contains(&access.pcm, ip),
+            _ => access.rules.check(ip, &app.geo) == Verdict::Allowed,
+        });
+    }
+
+    /// The program has changed: decide again what comes next.
+    pub fn invalidate(&self) {
+        self.dirty.store(true, Ordering::Release);
+        self.refresh();
+    }
+
+    /// The queue or the requests have changed.
+    pub fn refresh(&self) {
+        if let Some(prepared) = lock(&self.program).as_mut().and_then(|p| p.prepared.as_mut()) {
+            prepared.stale = true;
+        }
+        if let Some(engine) = self.engine() {
+            engine.refresh();
+        }
+        if let Some(app) = self.app() {
+            app.emit(Event::Queue { station: self.id });
+        }
+    }
+
+    pub fn join(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        output: &str,
+        agent: &str,
+    ) -> Result<ListenerGuard, Full> {
+        let country = self.app().and_then(|a| a.geo.country(ip));
+        let access = self.access();
+        let (id, cancel) = self.listeners.add(&access.config, ip, country, output, agent)?;
+        Ok(ListenerGuard { live: self.clone(), id, cancel })
+    }
+
+    /// Notes that an HLS player is still there.
+    pub fn touch(&self, ip: IpAddr, agent: &str) -> Result<(), Full> {
+        let country = self.app().and_then(|a| a.geo.country(ip));
+        self.listeners.add(&self.access().config, ip, country, "hls", agent).map(|_| ())
+    }
+
+    pub fn status(&self) -> StationStatus {
+        let station = self.station();
+        let access = self.access();
+        let engine = self.engine();
+        let base = self.app().map(|a| a.active().settings.public_url.clone()).unwrap_or_default();
+        let token = match access.config.token.as_str() {
+            "" => String::new(),
+            token => format!("?token={token}"),
+        };
+        let state = engine.as_ref().map_or(StationState::Stopped, |e| e.now().borrow().state);
+        let position = engine.as_ref().map(|e| e.now().borrow().position);
+        let now = lock(&self.current).as_ref().map(|c| {
+            let mut now = c.now.clone();
+            now.position = position.unwrap_or(now.position);
+            now
+        });
+        let slug = &station.slug;
+        let streams = station.settings.outputs.iter().map(|o| StreamInfo {
+            output: o.id.clone(),
+            format: match o.format {
+                Format::Mp3 { .. } => "mp3",
+                Format::Opus { .. } => "opus",
+                Format::Flac => "flac",
+            },
+            bitrate: match o.format {
+                Format::Mp3 { bitrate } | Format::Opus { bitrate } => Some(bitrate),
+                Format::Flac => None,
+            },
+            mime: o.format.mime(),
+            url: format!("{base}/listen/{slug}/{}{token}", o.id),
+        });
+        let has_mp3 =
+            station.settings.outputs.iter().any(|o| matches!(o.format, Format::Mp3 { .. }));
+        StationStatus {
+            id: self.id,
+            slug: slug.clone(),
+            name: station.name.clone(),
+            description: station.description.clone(),
+            enabled: station.enabled,
+            state,
+            paused: station.paused,
+            closed: self.closed.load(Ordering::Acquire),
+            volume: station.volume,
+            preset: lock(&self.sound).1.clone(),
+            listeners: self.listeners.count(),
+            now: if state == StationState::Playing { now } else { None },
+            manual: lock(&self.manual).clone(),
+            streams: streams.collect(),
+            hls: (station.settings.hls && has_mp3)
+                .then(|| format!("{base}/hls/{slug}/live.m3u8{token}")),
+            page: station.settings.public_page.then(|| format!("{base}/p/{slug}{token}")),
+        }
+    }
+
+    /// Tells all connected clients about the current state.
+    pub fn announce(&self) {
+        if let Some(app) = self.app() {
+            app.emit(Event::Station { station: Box::new(self.status()) });
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        app.store.set_station_paused(self.id, paused)?;
+        self.edit(|s| s.paused = paused);
+        self.apply_pause();
+        self.announce();
+        Ok(())
+    }
+
+    fn edit(&self, f: impl FnOnce(&mut Station)) {
+        let mut guard = self.station.write().unwrap_or_else(|e| e.into_inner());
+        let mut station = (**guard).clone();
+        f(&mut station);
+        *guard = Arc::new(station);
+    }
+
+    fn apply_pause(&self) {
+        if let Some(engine) = self.engine() {
+            if self.station().paused || self.closed.load(Ordering::Acquire) {
+                engine.pause();
+            } else {
+                engine.resume();
+            }
+        }
+    }
+
+    pub fn set_volume(&self, volume: f32) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        app.store.set_station_volume(self.id, volume)?;
+        self.edit(|s| s.volume = volume);
+        if let Some(engine) = self.engine() {
+            engine.set_volume(volume);
+        }
+        self.announce();
+        Ok(())
+    }
+
+    pub fn dsp(&self) -> DspSettings {
+        lock(&self.sound).0
+    }
+
+    /// Changes the sound immediately. With `save` it also becomes the permanent setting.
+    pub fn set_dsp(&self, dsp: DspSettings, save: bool) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        dsp.validate().map_err(|e| ApiError::invalid(e.to_string()))?;
+        if save {
+            app.store.set_station_dsp(self.id, &dsp)?;
+            self.edit(|s| s.dsp = dsp);
+        }
+        let name = preset_name(&app.store, &dsp);
+        let renamed = {
+            let mut sound = lock(&self.sound);
+            let renamed = sound.1 != name;
+            *sound = (dsp, name);
+            renamed
+        };
+        if let Some(engine) = self.engine() {
+            engine.set_dsp(dsp);
+        }
+        if renamed {
+            self.announce();
+        }
+        Ok(())
+    }
+
+    /// Plays one playlist until `until`, or indefinitely. `None` returns to the program.
+    pub fn set_manual(&self, choice: Option<(i64, String, Option<i64>)>) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        let state = choice
+            .as_ref()
+            .map(|(id, _, until)| (*id, until.and_then(|t| Timestamp::from_second(t).ok())));
+        self.with_program(&app, |p| {
+            p.change(|planner| planner.state.manual = state);
+            Ok(app.store.set_planner_state(self.id, &p.planner.state)?)
+        })?;
+        *lock(&self.manual) =
+            choice.map(|(playlist, name, until)| ManualPlaylist { playlist, name, until });
+        self.refresh();
+        self.announce();
+        Ok(())
+    }
+
+    /// Keeps a track from playing in the near future.
+    pub fn exclude(&self, track: i64) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        self.with_program(&app, |p| {
+            p.change(|planner| planner.veto(track, Timestamp::now()));
+            Ok(())
+        })?;
+        self.refresh();
+        Ok(())
+    }
+
+    /// Why anti-repetition forbids a request, if it does.
+    pub fn conflict(&self, facts: &TrackFacts) -> ApiResult<Option<Relaxed>> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        let on_air = lock(&self.current).as_ref().map(|c| c.instance);
+        self.with_program(&app, |p| {
+            // What is only prepared has not been heard, and gives way to a request.
+            let planner = p.waiting(on_air).map_or(&p.planner, |w| &w.before);
+            Ok(planner.conflict(&p.rules, facts, Timestamp::now()))
+        })
+    }
+
+    /// Runs `f` with an up-to-date program.
+    fn with_program<T>(
+        &self,
+        app: &App,
+        f: impl FnOnce(&mut Program) -> ApiResult<T>,
+    ) -> ApiResult<T> {
+        let mut guard = lock(&self.program);
+        let stale = self.dirty.swap(false, Ordering::AcqRel);
+        if stale || guard.is_none() {
+            let loaded = load_rules(&app.store, &self.station()).and_then(|(rules, names)| {
+                let (rules, names) = (Arc::new(rules), Arc::new(names));
+                match &mut *guard {
+                    Some(program) => (program.rules, program.names) = (rules, names),
+                    None => {
+                        let planner = load_planner(&app.store, self.id)?;
+                        let manual = planner.state.manual;
+                        *lock(&self.manual) = manual.and_then(|(playlist, until)| {
+                            let name = names.get(&playlist)?.clone();
+                            Some(ManualPlaylist {
+                                playlist,
+                                name,
+                                until: until.map(|t| t.as_second()),
+                            })
+                        });
+                        *guard = Some(Program { rules, names, planner, prepared: None });
+                    }
+                }
+                Ok(())
+            });
+            if let Err(e) = loaded {
+                self.dirty.store(true, Ordering::Release);
+                // The rules from before are better than silence.
+                if guard.is_none() {
+                    return Err(e.into());
+                }
+                tracing::error!(station = self.id, "using the previous program: {e}");
+            }
+        }
+        f(guard.as_mut().expect("just loaded"))
+    }
+
+    /// What is going to play. Blocks on the database.
+    pub fn upcoming(&self, count: usize) -> ApiResult<Vec<UpcomingTrack>> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        let mut at = Timestamp::now();
+        let mut on_air = None;
+        if let Some(current) = &*lock(&self.current)
+            && let Some(engine) = self.engine()
+        {
+            on_air = Some(current.instance);
+            let left = current.now.duration.unwrap_or(0.0) - engine.now().borrow().position;
+            at += jiff::SignedDuration::from_millis((left.clamp(0.0, 36_000.0) * 1000.0) as i64);
+        }
+        let (planned, names) = self.with_program(&app, |p| {
+            let mut planned = Vec::new();
+            let waiting = p.waiting(on_air);
+            let planner = waiting.filter(|w| w.stale).map_or(&p.planner, |w| &w.before);
+            if let Some(Prepared { instance, stale: false, .. }) = waiting
+                && let Some((_, play)) = lock(&self.plays).iter().find(|(i, _)| i == instance)
+            {
+                planned.push((at, play.decision));
+                at += jiff::SignedDuration::from_millis(
+                    (play.decision.seconds as f64 * 1000.0) as i64,
+                );
+            }
+            let mut inputs = inputs(&app.store, self.id);
+            // What is prepared is still in the database until it starts.
+            if let Some((_, d)) = planned.first() {
+                match d.source {
+                    Source::Queue { item } => inputs.queue.retain(|q| q.id != item),
+                    Source::Request { request } => inputs.requests.retain(|r| r.id != request),
+                    _ => {}
+                }
+            }
+            let forecast =
+                planner.forecast(&p.rules, &inputs, at, count.saturating_sub(planned.len()));
+            planned.extend(forecast.into_iter().map(|f| (f.at, f.decision)));
+            Ok((planned, p.names.clone()))
+        })?;
+        let mut result = Vec::with_capacity(planned.len());
+        for (at, d) in planned {
+            let Ok(track) = app.store.track(d.track) else { continue };
+            result.push(UpcomingTrack {
+                at: at.as_second(),
+                track: d.track,
+                title: track.title,
+                artist: track.artist,
+                artwork: track.has_artwork.then(|| artwork_url(d.track)),
+                seconds: (d.seconds as f64 * 10.0).round() / 10.0,
+                source: d.source,
+                playlist: d
+                    .source
+                    .playlist()
+                    .and_then(|p| names.get(&p).cloned())
+                    .unwrap_or_default(),
+                jingle: d.jingle,
+                relaxed: d.relaxed,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Called every second.
+    pub fn tick(&self) {
+        let Some(app) = self.app() else { return };
+        let station = self.station();
+        let time = Timestamp::now();
+        let tz = timezone(&station.settings.timezone).unwrap_or(TimeZone::UTC);
+
+        let closed = !station.settings.closed.is_empty()
+            && rustycast_scheduler::is_active(&station.settings.closed, time, &tz);
+        if self.closed.swap(closed, Ordering::AcqRel) != closed {
+            self.apply_pause();
+            self.announce();
+        }
+
+        let slots = &station.settings.dsp_schedule;
+        let slot = slots.iter().position(|s| {
+            rustycast_scheduler::is_active(std::slice::from_ref(&s.window), time, &tz)
+        });
+        let changed = std::mem::replace(&mut *lock(&self.slot), slot) != slot;
+        if changed {
+            let dsp = match slot.map(|i| find_preset(&app.store, &slots[i].preset)) {
+                Some(Ok(Some((_, dsp)))) => dsp,
+                _ => station.dsp,
+            };
+            let _ = self.set_dsp(dsp, false);
+        }
+
+        let expired =
+            lock(&self.manual).as_ref().is_some_and(|m| m.until.is_some_and(|t| t <= now()));
+        if expired {
+            let _ = self.set_manual(None);
+        }
+
+        if let Some(engine) = self.engine()
+            && !station.paused
+            && !closed
+        {
+            let interrupt = self.with_program(&app, |p| Ok(p.planner.interrupts(&p.rules, time)));
+            if interrupt.unwrap_or(false) {
+                engine.skip(true);
+            }
+        }
+
+        self.listeners.expire();
+        let listeners = self.listeners.count();
+        if self.announced.swap(listeners, Ordering::AcqRel) != listeners {
+            self.announce();
+        }
+    }
+
+    /// Records what the engine reports.
+    async fn follow(self: Arc<Self>, mut events: tokio::sync::broadcast::Receiver<StationEvent>) {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            let event = match events.recv().await {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => return,
+            };
+            let ended = matches!(event, StationEvent::State(StationState::Stopped));
+            let live = self.clone();
+            let _ = tokio::task::spawn_blocking(move || live.record(event)).await;
+            if ended {
+                return;
+            }
+        }
+    }
+
+    fn record(&self, event: StationEvent) {
+        let Some(app) = self.app() else { return };
+        let silent = format!("silent-{}", self.id);
+        match event {
+            StationEvent::Mixer(MixerEvent::Started { track }) => self.started(&app, track.id),
+            StationEvent::Mixer(MixerEvent::Ended { track, played_secs, reason }) => {
+                let mut current = lock(&self.current);
+                if let Some(c) = current.take_if(|c| c.instance == track.id) {
+                    let ending = match reason {
+                        EndReason::Finished => "finished",
+                        EndReason::Skipped => "skipped",
+                        EndReason::Broken => "broken",
+                    };
+                    if let Err(e) = app.store.end_history(c.now.history, played_secs, ending) {
+                        tracing::error!("history: {e}");
+                    }
+                }
+            }
+            StationEvent::Mixer(MixerEvent::Silence) => {}
+            StationEvent::State(state) => {
+                if state == StationState::Idle {
+                    app.alert(&silent, AlertKind::StationSilent, Some(self.id), self.name());
+                } else {
+                    app.clear_alert(&silent);
+                }
+                self.announce();
+                app.hook(
+                    WebhookEvent::StationState,
+                    Some(self.id),
+                    serde_json::json!({ "state": state }),
+                );
+            }
+            StationEvent::Restarted => {
+                let key = format!("restarted-{}", self.id);
+                app.alert(&key, AlertKind::StationRestarted, Some(self.id), self.name());
+            }
+        }
+    }
+
+    fn started(&self, app: &Arc<App>, instance: i64) {
+        let Some(play) =
+            lock(&self.plays).iter().find(|(i, _)| *i == instance).map(|p| p.1.clone())
+        else {
+            return;
+        };
+        let d = play.decision;
+        let entry = app.store.start_history(&NewHistory {
+            station: self.id,
+            track: d.track,
+            source: d.source,
+            playlist: &play.playlist,
+            jingle: d.jingle,
+            relaxed: d.relaxed,
+            listeners: self.listeners.count(),
+        });
+        let state = lock(&self.program).as_ref().map(|p| match &p.prepared {
+            // Something newer is prepared already; it has not started yet.
+            Some(newer) if newer.instance != instance => newer.before.state.clone(),
+            _ => p.planner.state.clone(),
+        });
+        if let Some(state) = state
+            && let Err(e) = app.store.set_planner_state(self.id, &state)
+        {
+            tracing::error!("program state: {e}");
+        }
+        let history = match &entry {
+            Ok(entry) => entry.id,
+            Err(e) => {
+                tracing::error!("history: {e}");
+                0
+            }
+        };
+        let now = NowPlaying {
+            history,
+            track: d.track,
+            title: play.track.title,
+            artist: play.track.artist,
+            album: play.track.album,
+            artwork: play.track.has_artwork.then(|| artwork_url(d.track)),
+            position: play.track.manual.cue_in.or(play.track.auto.cue_in).unwrap_or(0.0),
+            duration: play.track.duration,
+            started_at: now(),
+            source: d.source,
+            playlist: play.playlist,
+            jingle: d.jingle,
+            relaxed: d.relaxed,
+        };
+        if !d.jingle {
+            app.hook(
+                WebhookEvent::TrackChanged,
+                Some(self.id),
+                serde_json::to_value(&now).unwrap_or_default(),
+            );
+        }
+        *lock(&self.current) = Some(Current { now, instance });
+        self.announce();
+        app.emit(Event::Queue { station: self.id });
+        if matches!(d.source, Source::Request { .. }) {
+            app.emit(Event::Requests { station: self.id });
+        }
+    }
+
+    /// Text for players that show titles.
+    pub fn stream_title(&self) -> String {
+        match &*lock(&self.current) {
+            Some(c) if c.now.jingle => self.name(),
+            Some(c) if c.now.artist.is_empty() => c.now.title.clone(),
+            Some(c) => format!("{} - {}", c.now.artist, c.now.title),
+            None => self.name(),
+        }
+    }
+
+    fn choose(&self) -> ApiResult<Option<(i64, Play)>> {
+        let Some(app) = self.app() else { return Ok(None) };
+        self.with_program(&app, |p| {
+            // Being asked again means that the previous choice went on air.
+            p.prepared = None;
+            let mut inputs = inputs(&app.store, self.id);
+            // A queue entry disappears when it starts, which is recorded with a small delay.
+            let used: Vec<Source> =
+                lock(&self.plays).iter().map(|(_, p)| p.decision.source).collect();
+            inputs.queue.retain(|q| !used.contains(&Source::Queue { item: q.id }));
+            inputs.requests.retain(|r| !used.contains(&Source::Request { request: r.id }));
+            let before = p.planner.clone();
+            let Some(decision) = p.planner.next(&p.rules, &mut inputs, Timestamp::now()) else {
+                return Ok(None);
+            };
+            let track = app.store.track(decision.track)?;
+            let playlist = decision.source.playlist().and_then(|id| p.names.get(&id)).cloned();
+            let play = Play { track, decision, playlist: playlist.unwrap_or_default() };
+            let instance = self.instance.fetch_add(1, Ordering::Relaxed) as i64;
+            p.prepared = Some(Prepared { instance, before, stale: false });
+            let mut plays = lock(&self.plays);
+            plays.push_back((instance, play.clone()));
+            if plays.len() > 8 {
+                plays.pop_front();
+            }
+            Ok(Some((instance, play)))
+        })
+    }
+}
+
+fn artwork_url(track: i64) -> String {
+    format!("/api/v1/tracks/{track}/artwork")
+}
+
+fn inputs(store: &Store, station: i64) -> Inputs {
+    let log = |e: StoreError| tracing::error!("queue: {e}");
+    Inputs {
+        queue: store.queue(station).map_err(log).unwrap_or_default().into(),
+        requests: store.approved_requests(station).map_err(log).unwrap_or_default().into(),
+    }
+}
+
+/// The program of a station, as the engine sees it.
+struct ProgramSource(Arc<Live>);
+
+impl TrackSource for ProgramSource {
+    fn next_track(&mut self) -> Option<TrackRequest> {
+        let live = &self.0;
+        let app = live.app()?;
+        let (id, play) = live.choose().unwrap_or_else(|e| {
+            tracing::error!(station = live.id, "choosing a track: {}", e.message);
+            None
+        })?;
+        let track = play.track;
+        let cue = track.cue();
+        let target = live.station().settings.target_lufs;
+        // A track without analysis is left to the AGC.
+        let gain = track.lufs.map_or(0.0, |lufs| (target - lufs).clamp(-24.0, 12.0));
+        app.emit(Event::Queue { station: live.id });
+        Some(TrackRequest {
+            id,
+            path: app.config.media_dir.join(&track.path),
+            title: track.title,
+            artist: (!track.artist.is_empty()).then_some(track.artist),
+            gain_db: gain + track.gain_db,
+            cue_in: cue.cue_in.unwrap_or(0.0),
+            cue_out: cue.cue_out,
+            mix_at: cue.mix_at,
+            crossfade: !play.decision.jingle,
+        })
+    }
+
+    fn track_failed(&mut self, request: &TrackRequest, reason: &str) {
+        let live = &self.0;
+        let Some(app) = live.app() else { return };
+        if let Some(p) = &mut *lock(&live.program) {
+            p.prepared = None;
+        }
+        let play = lock(&live.plays).iter().find(|(i, _)| *i == request.id).map(|p| p.1.clone());
+        let Some(play) = play else { return };
+        let (id, path) = (play.track.id, &play.track.path);
+        let result = if request.path.exists() {
+            app.alert(&format!("track-{id}"), AlertKind::TrackFailed, Some(live.id), path.clone());
+            app.store.mark_failed(id, reason)
+        } else if crate::library::media_available(&app.config.media_dir) {
+            app.store.mark_missing(&[id])
+        } else {
+            app.alert(
+                "media",
+                AlertKind::MediaUnavailable,
+                None,
+                app.config.media_dir.display().to_string(),
+            );
+            Ok(())
+        };
+        if let Err(e) = result {
+            tracing::error!("marking a track: {e}");
+        }
+        // It would otherwise block the head of the queue forever.
+        let _ = match play.decision.source {
+            Source::Queue { item } => app.store.dequeue(live.id, item),
+            Source::Request { request } => {
+                app.store.set_request_status(request, rustycast_store::RequestStatus::Rejected)
+            }
+            _ => Ok(()),
+        };
+        live.dirty.store(true, Ordering::Release);
+    }
+
+    fn track_dropped(&mut self, request: &TrackRequest) {
+        let live = &self.0;
+        if let Some(p) = &mut *lock(&live.program)
+            && let Some(dropped) = p.prepared.take_if(|w| w.instance == request.id)
+        {
+            p.planner = dropped.before;
+        }
+        lock(&live.plays).retain(|(i, _)| *i != request.id);
+    }
+}
+
+/// Runs everything that happens at certain times.
+pub fn clock(app: &Weak<App>) {
+    let mut seconds = 0u32;
+    let mut next = Instant::now();
+    loop {
+        next += Duration::from_secs(1);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        let Some(app) = app.upgrade().filter(|a| !a.is_stopping()) else { return };
+        seconds += 1;
+        for live in app.lives() {
+            live.tick();
+            if seconds.is_multiple_of(30) {
+                let _ = app.store.add_audience(live.id, live.listeners.count(), 30);
+            }
+        }
+    }
+}

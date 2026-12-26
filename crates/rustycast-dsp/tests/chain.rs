@@ -1,0 +1,304 @@
+use std::f32::consts::PI;
+
+use ebur128::{EbuR128, Mode};
+use rustycast_dsp::*;
+
+/// Everything off except the limiter, which has no switch.
+fn flat() -> DspSettings {
+    let mut s = DspSettings::default();
+    s.high_pass.enabled = false;
+    s.agc.enabled = false;
+    s.eq.enabled = false;
+    s
+}
+
+fn sine(freq: f32, amp: f32, secs: f32) -> Vec<f32> {
+    (0..(secs * SAMPLE_RATE) as usize)
+        .flat_map(|i| {
+            let x = amp * (2.0 * PI * freq * i as f32 / SAMPLE_RATE).sin();
+            [x, x]
+        })
+        .collect()
+}
+
+/// Small deterministic generator, so failures can be reproduced.
+fn noise(amp: f32, secs: f32, mut seed: u32) -> Vec<f32> {
+    (0..(secs * SAMPLE_RATE) as usize * 2)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            amp * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0)
+        })
+        .collect()
+}
+
+fn rms_db(audio: &[f32]) -> f32 {
+    let mean = audio.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / audio.len() as f64;
+    10.0 * mean.log10() as f32
+}
+
+/// Gain at one frequency once the chain has settled.
+fn gain_at(settings: DspSettings, freq: f32) -> f32 {
+    let input = sine(freq, 0.05, 2.0);
+    let mut out = input.clone();
+    Chain::new(settings).process(&mut out);
+    rms_db(&out[SAMPLE_RATE as usize * 2..]) - rms_db(&input[SAMPLE_RATE as usize * 2..])
+}
+
+fn true_peak_db(audio: &[f32]) -> f64 {
+    let mut meter = EbuR128::new(2, SAMPLE_RATE_HZ, Mode::TRUE_PEAK).unwrap();
+    meter.add_frames_f32(audio).unwrap();
+    20.0 * meter.true_peak(0).unwrap().max(meter.true_peak(1).unwrap()).log10()
+}
+
+fn assert_close(actual: f32, expected: f32, tolerance: f32, what: &str) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{what}: {actual} is not {expected} ± {tolerance}"
+    );
+}
+
+#[test]
+fn eq_bands_hit_their_gain() {
+    for kind in [EqKind::Bell, EqKind::LowShelf, EqKind::HighShelf] {
+        let mut s = flat();
+        s.eq.enabled = true;
+        s.eq.bands[4] = EqBand { enabled: true, kind, freq: 1_000.0, gain_db: 6.0, q: 1.0 };
+        let (at, untouched) = match kind {
+            EqKind::LowShelf => (40.0, 15_000.0),
+            EqKind::HighShelf => (18_000.0, 60.0),
+            _ => (1_000.0, 40.0),
+        };
+        assert_close(gain_at(s, at), 6.0, 0.2, "boosted");
+        assert_close(gain_at(s, untouched), 0.0, 0.2, "untouched");
+    }
+}
+
+#[test]
+fn notch_removes_its_frequency() {
+    let mut s = flat();
+    s.eq.enabled = true;
+    s.eq.bands[0] = EqBand { enabled: true, kind: EqKind::Notch, freq: 60.0, gain_db: 0.0, q: 5.0 };
+    assert!(gain_at(s, 60.0) < -30.0);
+    assert_close(gain_at(s, 1_000.0), 0.0, 0.1, "far away");
+}
+
+#[test]
+fn high_pass_cuts_rumble_only() {
+    let mut s = flat();
+    s.high_pass = HighPassSettings { enabled: true, freq: 40.0 };
+    assert_close(gain_at(s, 40.0), -3.0, 0.3, "corner");
+    assert!(gain_at(s, 20.0) < -22.0);
+    assert_close(gain_at(s, 200.0), 0.0, 0.1, "music");
+}
+
+#[test]
+fn idle_multiband_is_flat() {
+    let mut s = flat();
+    s.multiband.enabled = true;
+    for band in &mut s.multiband.bands {
+        band.threshold_db = 0.0;
+    }
+    for freq in
+        [30.0, 90.0, 120.0, 200.0, 500.0, 800.0, 1_500.0, 4_000.0, 5_000.0, 7_000.0, 15_000.0]
+    {
+        assert_close(gain_at(s, freq), 0.0, 0.2, &format!("{freq} Hz"));
+    }
+}
+
+#[test]
+fn compressor_follows_its_ratio() {
+    let mut s = flat();
+    s.multiband.enabled = true;
+    // Crossovers far away from the tone, so that only one band contributes.
+    s.multiband.crossovers = [40.0, 4_000.0, 12_000.0];
+    s.multiband.bands[1].threshold_db = -30.0;
+    s.multiband.bands[1].ratio = 4.0;
+    s.multiband.bands[1].release_ms = 1_000.0;
+    let mut audio = sine(400.0, db_to_gain(-10.0), 3.0);
+    Chain::new(s).process(&mut audio);
+    // 20 dB above the threshold at 4:1 leaves 5 dB, that is a peak of -25 dBFS.
+    let level = rms_db(&audio[SAMPLE_RATE as usize * 4..]) + 3.01;
+    assert_close(level, -25.0, 0.7, "compressed peak");
+}
+
+#[test]
+fn limiter_never_exceeds_its_true_peak_ceiling() {
+    let mut clicks = vec![0.0f32; SAMPLE_RATE as usize * 2];
+    for i in (1_000..clicks.len()).step_by(7_919) {
+        clicks[i] = 4.0;
+    }
+    // A sine at a quarter of the sample rate, 45° off, hides 3 dB between its samples.
+    let hidden: Vec<f32> =
+        (0..96_000).flat_map(|i| [1.4 * (PI / 2.0 * i as f32 + PI / 4.0).sin(); 2]).collect();
+    let signals = [
+        ("noise", noise(3.0, 2.0, 7)),
+        ("bass", sine(50.0, 2.5, 2.0)),
+        ("treble", sine(11_025.0, 2.5, 2.0)),
+        ("clicks", clicks),
+        ("between samples", hidden),
+    ];
+    for drive_db in [0.0, 12.0] {
+        for (name, signal) in &signals {
+            let mut s = flat();
+            s.limiter.drive_db = drive_db;
+            let mut out = signal.clone();
+            Chain::new(s).process(&mut out);
+            let peak = true_peak_db(&out);
+            assert!(peak <= -1.0, "{name} at +{drive_db} dB reached {peak:.2} dBTP");
+            assert!(peak > -4.0, "{name} was limited far too much: {peak:.2} dBTP");
+        }
+    }
+}
+
+#[test]
+fn quiet_audio_passes_the_limiter_unchanged() {
+    let input = noise(0.3, 0.5, 3);
+    let mut out = input.clone();
+    Chain::new(flat()).process(&mut out);
+    let delay = (240 - 1 + 8) * 2;
+    for (a, b) in out[delay..].iter().zip(&input) {
+        assert!((a - b).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn bypass_keeps_the_limiter() {
+    let mut s = DspSettings::preset(Preset::Bar);
+    s.bypass = true;
+    let mut out = noise(4.0, 1.0, 11);
+    Chain::new(s).process(&mut out);
+    assert!(true_peak_db(&out) <= -1.0);
+}
+
+#[test]
+fn agc_reaches_the_target_from_both_sides() {
+    for input_lufs in [-22.0, -8.0] {
+        let mut s = flat();
+        s.agc.enabled = true;
+        // A stereo 1 kHz sine with this amplitude measures almost exactly input_lufs.
+        let mut audio = sine(997.0, db_to_gain(input_lufs), 25.0);
+        let mut chain = Chain::new(s);
+        chain.process(&mut audio);
+        assert_close(chain.take_meters().short_term_lufs, -16.0, 0.5, "after AGC");
+    }
+}
+
+#[test]
+fn agc_does_not_lift_background_noise() {
+    let mut s = flat();
+    s.agc.enabled = true;
+    let mut audio = noise(db_to_gain(-55.0), 20.0, 5);
+    let mut chain = Chain::new(s);
+    chain.process(&mut audio);
+    assert_close(chain.take_meters().agc_gain_db, 0.0, 0.01, "gain on noise");
+}
+
+#[test]
+fn loudness_meter_agrees_with_ebur128() {
+    let mut audio = noise(0.2, 4.0, 9);
+    audio.iter_mut().skip(1).step_by(2).for_each(|x| *x *= 0.5);
+    let mut ours = LoudnessMeter::new();
+    ours.add(&audio);
+    let mut reference = EbuR128::new(2, SAMPLE_RATE_HZ, Mode::S).unwrap();
+    reference.add_frames_f32(&audio).unwrap();
+    assert_close(
+        ours.short_term(),
+        reference.loudness_shortterm().unwrap() as f32,
+        0.1,
+        "short-term",
+    );
+    assert_close(
+        ours.momentary(),
+        reference.loudness_momentary().unwrap() as f32,
+        0.1,
+        "momentary",
+    );
+}
+
+#[test]
+fn mono_bass_and_width() {
+    let mut s = flat();
+    s.stereo = StereoSettings { enabled: true, width: 1.0, mono_below_hz: 200.0 };
+    let mut audio = sine(40.0, 0.5, 1.0);
+    audio.iter_mut().skip(1).step_by(2).for_each(|x| *x = -*x);
+    Chain::new(s).process(&mut audio);
+    assert!(rms_db(&audio[SAMPLE_RATE as usize..]) < -30.0, "out-of-phase bass must cancel");
+
+    s.stereo = StereoSettings { enabled: true, width: 0.0, mono_below_hz: 0.0 };
+    let mut audio = noise(0.3, 0.5, 21);
+    Chain::new(s).process(&mut audio);
+    assert!(audio.chunks_exact(2).all(|f| (f[0] - f[1]).abs() < 1e-6), "width 0 is mono");
+}
+
+#[test]
+fn recovers_from_broken_samples() {
+    let mut chain = Chain::new(DspSettings::preset(Preset::Bar));
+    let mut audio = noise(0.3, 1.0, 13);
+    audio[10] = f32::NAN;
+    audio[11] = f32::INFINITY;
+    audio[501] = f32::NEG_INFINITY;
+    audio[900] = f32::MAX;
+    chain.process(&mut audio);
+    assert!(audio.iter().all(|x| x.is_finite() && x.abs() < 1.0));
+    let mut audio = noise(0.3, 1.0, 17);
+    chain.process(&mut audio);
+    assert!(rms_db(&audio) > -40.0, "audio must come back");
+}
+
+#[test]
+fn live_changes_do_not_click() {
+    let audio = sine(100.0, 0.25, 12.0);
+    let mut out = audio.clone();
+    let mut chain = Chain::new(flat());
+    let mut variants: Vec<DspSettings> = Preset::ALL.map(DspSettings::preset).to_vec();
+    variants.push(flat());
+    let mut bypassed = DspSettings::preset(Preset::Bar);
+    bypassed.bypass = true;
+    variants.push(bypassed);
+    for (i, block) in out.chunks_mut(960 * 2).enumerate() {
+        if i % 40 == 20 {
+            chain.apply(variants[(i / 40) % variants.len()]);
+        }
+        chain.process(block);
+    }
+    // The first block contains the abrupt start of the tone itself.
+    let left: Vec<f32> = out.iter().step_by(2).skip(960).copied().collect();
+    // Second difference: tiny for a 100 Hz sine, large for any discontinuity.
+    let bends = left.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+    let (at, worst) = bends.enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+    assert!(worst < 0.001, "discontinuity of {worst} in block {}, sample {}", at / 960, at % 960);
+}
+
+#[test]
+fn block_size_does_not_matter() {
+    let input = noise(0.5, 1.0, 29);
+    let (mut a, mut b) = (input.clone(), input);
+    let mut chain = Chain::new(DspSettings::preset(Preset::Lobby));
+    chain.process(&mut a);
+    let mut chain = Chain::new(DspSettings::preset(Preset::Lobby));
+    b.chunks_mut(960 * 2).for_each(|c| chain.process(c));
+    let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-3, "differs by {worst}");
+}
+
+#[test]
+fn presets_are_valid_and_survive_json() {
+    for preset in Preset::ALL {
+        let s = DspSettings::preset(preset);
+        s.validate().unwrap();
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<DspSettings>(&json).unwrap(), s);
+    }
+}
+
+#[test]
+fn validation_names_the_problem() {
+    let mut s = DspSettings::default();
+    s.eq.bands[3].freq = f32::NAN;
+    assert_eq!(s.validate().unwrap_err().name, "eq.bands[3].freq");
+    let mut s = DspSettings::default();
+    s.multiband.crossovers = [1_000.0, 500.0, 5_000.0];
+    assert_eq!(s.validate().unwrap_err().name, "multiband.crossovers[1]");
+}
