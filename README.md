@@ -55,7 +55,7 @@ Measured on an Apple M4 Pro with 4 stations, all effects on and 60 listeners: 15
 
 ## State of the project
 
-This is the first version. Each part has automatic tests, and the installers were tried on Debian 12 and 13 and Ubuntu 24.04. The Proxmox installer was tried with simulated Proxmox commands and a real Debian virtual machine, but not yet on a real Proxmox server. A test of 24 hours without a break is still missing. Please [report](https://github.com/NaturalDevCR/RustyCast/issues) what does not work.
+This is the first version. Each part has automatic tests, and the installers were tried on Debian 12 and 13 and Ubuntu 24.04. On a real Proxmox server the container was installed successfully. The virtual machine was only tried with simulated Proxmox commands and a real Debian image. A test of 24 hours without a break is still missing. Please [report](https://github.com/NaturalDevCR/RustyCast/issues) what does not work.
 
 Planned: AAC streams and an integration for Home Assistant.
 
