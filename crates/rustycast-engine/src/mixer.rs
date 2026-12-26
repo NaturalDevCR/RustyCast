@@ -1,0 +1,655 @@
+//! Joins tracks: preloads the next one, crossfades, skips and recovers from bad files.
+
+use std::f32::consts::FRAC_PI_2;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::deck::Deck;
+use crate::{BLOCK_SAMPLES, TrackRequest, TrackSource, frames_to_secs, lock, secs_to_frames};
+
+/// Audio kept in memory on top of the crossfade.
+const LOOKAHEAD_SECS: f64 = 4.0;
+/// How early the next track is prepared when the current one has a mix point.
+const PRELOAD_SECS: f64 = 5.0;
+const SKIP_FADE_SECS: f64 = 0.8;
+const STOP_FADE_SECS: f64 = 3.0;
+/// Length of the fade-in when the outgoing track is already fading by itself.
+const QUICK_START_SECS: f64 = 0.02;
+/// A track that delivers nothing for this long is given up.
+const STARVED_SECS: f64 = 5.0;
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    Finished,
+    Skipped,
+    Broken,
+}
+
+#[derive(Clone, Debug)]
+pub enum MixerEvent {
+    Started {
+        track: Arc<TrackRequest>,
+    },
+    Ended {
+        track: Arc<TrackRequest>,
+        played_secs: f64,
+        reason: EndReason,
+    },
+    /// Nothing is playing any more and nothing is ready.
+    Silence,
+}
+
+struct Playing {
+    deck: Deck,
+    track: Arc<TrackRequest>,
+    fade_in: Fade,
+}
+
+/// A quarter of a sine wave, so that two overlapping fades keep the power constant.
+#[derive(Clone, Copy)]
+struct Fade {
+    position: u64,
+    length: u64,
+}
+
+impl Fade {
+    fn new(length: u64) -> Self {
+        Self { position: 0, length }
+    }
+
+    fn done(&self) -> bool {
+        self.position >= self.length
+    }
+
+    #[inline]
+    fn next(&mut self) -> f32 {
+        if self.done() {
+            return 1.0;
+        }
+        self.position += 1;
+        (FRAC_PI_2 * self.position as f32 / self.length as f32).sin()
+    }
+
+    /// The falling counterpart.
+    #[inline]
+    fn next_down(&mut self) -> f32 {
+        if self.done() {
+            return 0.0;
+        }
+        self.position += 1;
+        (FRAC_PI_2 * self.position as f32 / self.length as f32).cos()
+    }
+}
+
+struct Leaving {
+    playing: Playing,
+    fade: Fade,
+    reason: EndReason,
+}
+
+enum LoaderRequest {
+    Next,
+    Dropped(TrackRequest),
+    Failed(TrackRequest, String),
+}
+
+pub(crate) struct Mixer {
+    current: Option<Playing>,
+    next: Option<Deck>,
+    leaving: Vec<Leaving>,
+    crossfade: u64,
+    /// True while the loader works on a request.
+    loading: bool,
+    /// Drop whatever the loader delivers for an outdated request.
+    discard: bool,
+    /// Leave the current track as soon as the next one is ready.
+    skip: bool,
+    paused: bool,
+    starved: u64,
+    silent: bool,
+    to_loader: Sender<LoaderRequest>,
+    from_loader: Receiver<Deck>,
+    scratch: Vec<f32>,
+}
+
+impl Mixer {
+    pub fn new(source: Arc<Mutex<Box<dyn TrackSource>>>, crossfade_secs: f64) -> Self {
+        let (to_loader, requests) = channel();
+        let (sender, from_loader) = channel();
+        let lookahead = crossfade_secs + LOOKAHEAD_SECS;
+        thread::Builder::new()
+            .name("rc-loader".into())
+            .spawn(move || load_tracks(&source, lookahead, &requests, &sender))
+            .expect("the system can start threads");
+        Self {
+            current: None,
+            next: None,
+            leaving: Vec::new(),
+            crossfade: secs_to_frames(crossfade_secs),
+            loading: false,
+            discard: false,
+            skip: false,
+            paused: false,
+            starved: 0,
+            silent: false,
+            to_loader,
+            from_loader,
+            scratch: vec![0.0; BLOCK_SAMPLES],
+        }
+    }
+
+    pub fn current(&self) -> Option<(&Arc<TrackRequest>, f64)> {
+        self.current.as_ref().map(|p| (&p.track, p.deck.position()))
+    }
+
+    /// Moves on to the next track. With `requeue`, whatever was prepared is replaced by a fresh
+    /// decision, which is how urgent items get in.
+    pub fn skip(&mut self, requeue: bool) {
+        self.skip = true;
+        if requeue {
+            self.drop_prepared();
+        }
+    }
+
+    /// Fades to silence and stays silent until [`Mixer::resume`].
+    pub fn pause(&mut self, events: &mut Vec<MixerEvent>) {
+        if !self.paused {
+            self.paused = true;
+            self.drop_prepared();
+            self.leave(secs_to_frames(STOP_FADE_SECS), EndReason::Skipped, events);
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    fn drop_prepared(&mut self) {
+        if let Some(deck) = self.next.take() {
+            let _ = self.to_loader.send(LoaderRequest::Dropped(deck.track.clone()));
+        }
+        self.discard |= self.loading;
+    }
+
+    fn leave(&mut self, fade: u64, reason: EndReason, events: &mut Vec<MixerEvent>) {
+        if let Some(playing) = self.current.take() {
+            events.push(MixerEvent::Ended {
+                track: playing.track.clone(),
+                played_secs: playing.deck.played_secs(),
+                reason,
+            });
+            if fade > 0 && !playing.deck.is_over() {
+                self.leaving.push(Leaving { playing, fade: Fade::new(fade), reason });
+            }
+        }
+        self.skip = false;
+        self.starved = 0;
+    }
+
+    fn receive(&mut self) {
+        while let Ok(deck) = self.from_loader.try_recv() {
+            self.loading = false;
+            if std::mem::take(&mut self.discard) || self.paused {
+                let _ = self.to_loader.send(LoaderRequest::Dropped(deck.track.clone()));
+            } else {
+                self.next = Some(deck);
+            }
+        }
+    }
+
+    fn wants_next(&self) -> bool {
+        if self.paused || self.loading || self.next.is_some() {
+            return false;
+        }
+        let Some(playing) = &self.current else { return true };
+        let mix_soon =
+            playing.track.mix_at.is_some_and(|at| playing.deck.position() >= at - PRELOAD_SECS);
+        self.skip || mix_soon || playing.deck.remaining().is_some()
+    }
+
+    /// Decides whether the prepared track starts now, and how long the overlap lasts.
+    fn transition(&self) -> Option<(u64, u64, EndReason)> {
+        let next = self.next.as_ref()?;
+        let quick = secs_to_frames(QUICK_START_SECS);
+        let Some(playing) = &self.current else { return Some((0, quick, EndReason::Finished)) };
+        let remaining = playing.deck.remaining();
+        if self.skip {
+            return Some((secs_to_frames(SKIP_FADE_SECS), quick, EndReason::Skipped));
+        }
+        if remaining == Some(0) {
+            return Some((0, quick, EndReason::Finished));
+        }
+        if self.crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
+            return None;
+        }
+        if let Some(at) = playing.track.mix_at {
+            let fade = self.crossfade.min(remaining.unwrap_or(u64::MAX));
+            return (playing.deck.position() >= at).then_some((fade, quick, EndReason::Finished));
+        }
+        // Without a mix point the overlap ends exactly with the file. Short tracks are not
+        // consumed by their own crossfade.
+        let half = secs_to_frames(playing.deck.played_secs()) + remaining?;
+        let fade = self.crossfade.min(half / 2);
+        (remaining? <= fade).then(|| {
+            let fade = remaining.unwrap_or(fade);
+            (fade, fade, EndReason::Finished)
+        })
+    }
+
+    pub fn render(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>) {
+        out.fill(0.0);
+        self.receive();
+        if self.wants_next() {
+            self.loading = self.to_loader.send(LoaderRequest::Next).is_ok();
+        }
+        if !self.paused
+            && let Some((fade_out, fade_in, reason)) = self.transition()
+        {
+            self.leave(fade_out, reason, events);
+            let deck = self.next.take().expect("transition requires a prepared track");
+            let track = Arc::new(deck.track.clone());
+            events.push(MixerEvent::Started { track: track.clone() });
+            self.current = Some(Playing { deck, track, fade_in: Fade::new(fade_in) });
+            self.silent = false;
+        }
+
+        for leaving in &mut self.leaving {
+            let n = leaving.playing.deck.read(&mut self.scratch[..out.len()]);
+            for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
+                // A track that is skipped during its own fade-in must not jump in level.
+                let gain = leaving.fade.next_down() * leaving.playing.fade_in.next();
+                o[0] += s[0] * gain;
+                o[1] += s[1] * gain;
+            }
+        }
+        self.leaving.retain(|l| {
+            let done = l.fade.done() || l.playing.deck.is_over();
+            debug_assert!(l.reason != EndReason::Broken);
+            !done
+        });
+
+        let mut broken = false;
+        if let Some(playing) = &mut self.current {
+            let n = playing.deck.read(&mut self.scratch[..out.len()]);
+            for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
+                let gain = playing.fade_in.next();
+                o[0] += s[0] * gain;
+                o[1] += s[1] * gain;
+            }
+            if n == out.len() || playing.deck.is_over() {
+                self.starved = 0;
+            } else {
+                self.starved += (out.len() - n) as u64 / 2;
+                broken = frames_to_secs(self.starved) > STARVED_SECS;
+            }
+        }
+        if broken {
+            if let Some(playing) = &self.current {
+                let failed = LoaderRequest::Failed(
+                    playing.deck.track.clone(),
+                    "the file stopped delivering audio".into(),
+                );
+                let _ = self.to_loader.send(failed);
+            }
+            self.leave(0, EndReason::Broken, events);
+        }
+
+        let over = self.current.as_ref().is_some_and(|p| p.deck.is_over());
+        if over && self.next.is_none() {
+            // Report the end right away instead of when something else is found.
+            self.leave(0, EndReason::Finished, events);
+        }
+        if self.current.is_none() && self.leaving.is_empty() && !self.silent {
+            self.silent = true;
+            events.push(MixerEvent::Silence);
+        }
+    }
+}
+
+/// Runs next to the audio thread, because choosing and opening a track can be slow.
+fn load_tracks(
+    source: &Mutex<Box<dyn TrackSource>>,
+    lookahead_secs: f64,
+    requests: &Receiver<LoaderRequest>,
+    decks: &Sender<Deck>,
+) {
+    let mut failures = 0u32;
+    while let Ok(request) = requests.recv() {
+        match request {
+            LoaderRequest::Dropped(track) => lock(source).track_dropped(&track),
+            LoaderRequest::Failed(track, reason) => lock(source).track_failed(&track, &reason),
+            LoaderRequest::Next => loop {
+                // Notices about dropped tracks come first: they influence the decision.
+                while let Ok(other) = requests.try_recv() {
+                    match other {
+                        LoaderRequest::Dropped(track) => lock(source).track_dropped(&track),
+                        LoaderRequest::Failed(track, why) => {
+                            lock(source).track_failed(&track, &why)
+                        }
+                        LoaderRequest::Next => {}
+                    }
+                }
+                let Some(track) = lock(source).next_track() else {
+                    match wait(requests, source, Duration::from_millis(500)) {
+                        true => continue,
+                        false => return,
+                    }
+                };
+                match open(track, lookahead_secs) {
+                    Ok(deck) => {
+                        failures = 0;
+                        if decks.send(deck).is_err() {
+                            return;
+                        }
+                        break;
+                    }
+                    Err(failed) => {
+                        let (track, reason) = *failed;
+                        lock(source).track_failed(&track, &reason);
+                        failures += 1;
+                        // One bad file should not cause a pause, a missing disk should.
+                        if failures >= 5 {
+                            let secs = 1u64 << (failures - 5).min(5);
+                            if !wait(requests, source, Duration::from_secs(secs)) {
+                                return;
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Sleeps, but returns false immediately when the mixer is gone.
+fn wait(
+    requests: &Receiver<LoaderRequest>,
+    source: &Mutex<Box<dyn TrackSource>>,
+    time: Duration,
+) -> bool {
+    use std::sync::mpsc::RecvTimeoutError;
+    match requests.recv_timeout(time) {
+        Ok(LoaderRequest::Dropped(track)) => lock(source).track_dropped(&track),
+        Ok(LoaderRequest::Failed(track, reason)) => lock(source).track_failed(&track, &reason),
+        Ok(LoaderRequest::Next) | Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => return false,
+    }
+    true
+}
+
+fn open(track: TrackRequest, lookahead_secs: f64) -> Result<Deck, Box<(TrackRequest, String)>> {
+    let deck = Deck::open(track, lookahead_secs);
+    let started = std::time::Instant::now();
+    loop {
+        if deck.is_ready() {
+            return Ok(deck);
+        }
+        if let Some(reason) = deck.failure() {
+            return Err(Box::new((deck.track.clone(), reason)));
+        }
+        if started.elapsed() > LOAD_TIMEOUT {
+            return Err(Box::new((
+                deck.track.clone(),
+                "the file could not be opened in time".into(),
+            )));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Instant;
+
+    use super::*;
+
+    /// A 48 kHz stereo WAV with a constant level, which makes gains directly visible.
+    fn constant(dir: &Path, name: &str, level: f32, secs: f32) -> PathBuf {
+        let path = dir.join(name);
+        let samples = (secs * 48_000.0) as u32 * 2;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + samples * 2).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        wav.extend(48_000u32.to_le_bytes());
+        wav.extend(192_000u32.to_le_bytes());
+        wav.extend(b"\x04\0\x10\0data");
+        wav.extend((samples * 2).to_le_bytes());
+        let value = ((level * 32768.0) as i16).to_le_bytes();
+        wav.extend((0..samples).flat_map(|_| value));
+        std::fs::write(&path, wav).unwrap();
+        path
+    }
+
+    #[derive(Default)]
+    struct Log {
+        failed: Vec<(i64, String)>,
+        dropped: Vec<i64>,
+        exhausted: bool,
+    }
+
+    struct List(Vec<TrackRequest>, Arc<Mutex<Log>>);
+
+    impl TrackSource for List {
+        fn next_track(&mut self) -> Option<TrackRequest> {
+            lock(&self.1).exhausted = self.0.is_empty();
+            (!self.0.is_empty()).then(|| self.0.remove(0))
+        }
+        fn track_failed(&mut self, track: &TrackRequest, reason: &str) {
+            lock(&self.1).failed.push((track.id, reason.into()));
+        }
+        fn track_dropped(&mut self, track: &TrackRequest) {
+            lock(&self.1).dropped.push(track.id);
+        }
+    }
+
+    struct Rig {
+        mixer: Mixer,
+        audio: Vec<f32>,
+        events: Vec<(f64, MixerEvent)>,
+        log: Arc<Mutex<Log>>,
+    }
+
+    impl Rig {
+        fn new(tracks: Vec<TrackRequest>, crossfade: f64) -> Self {
+            let log = Arc::new(Mutex::default());
+            let source: Box<dyn TrackSource> = Box::new(List(tracks, log.clone()));
+            let mixer = Mixer::new(Arc::new(Mutex::new(source)), crossfade);
+            Self { mixer, audio: Vec::new(), events: Vec::new(), log }
+        }
+
+        fn secs(&self) -> f64 {
+            self.audio.len() as f64 / 96_000.0
+        }
+
+        /// Renders faster than real time, but gives the helper threads the head start they
+        /// would have in reality.
+        fn run(&mut self, secs: f64) {
+            let end = self.secs() + secs;
+            let mut block = vec![0.0; BLOCK_SAMPLES];
+            while self.secs() < end - 1e-9 {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(5) {
+                    self.mixer.receive();
+                    let filling = |p: &Playing| {
+                        p.deck.buffered() < secs_to_frames(LOOKAHEAD_SECS)
+                            && p.deck.remaining().is_none()
+                    };
+                    let loading = self.mixer.loading && !lock(&self.log).exhausted;
+                    if !loading && !self.mixer.current.as_ref().is_some_and(filling) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_micros(200));
+                }
+                let mut events = Vec::new();
+                let now = self.secs();
+                self.mixer.render(&mut block, &mut events);
+                self.events.extend(events.into_iter().map(|e| (now, e)));
+                self.audio.extend_from_slice(&block);
+            }
+        }
+
+        fn level(&self, secs: f64) -> f32 {
+            self.audio[(secs * 48_000.0).round() as usize * 2]
+        }
+
+        fn started(&self) -> Vec<(i64, f64)> {
+            let start = |(t, e): &(f64, MixerEvent)| match e {
+                MixerEvent::Started { track } => Some((track.id, *t)),
+                _ => None,
+            };
+            self.events.iter().filter_map(start).collect()
+        }
+
+        /// Time of the first audible sample. Loading takes a moment.
+        fn onset(&self) -> f64 {
+            self.started()[0].1
+        }
+    }
+
+    fn track(id: i64, path: PathBuf) -> TrackRequest {
+        TrackRequest { id, path, crossfade: true, ..Default::default() }
+    }
+
+    #[test]
+    fn crossfade_overlaps_the_end_of_the_file_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = track(1, constant(dir.path(), "a.wav", 0.5, 10.0));
+        let b = track(2, constant(dir.path(), "b.wav", 0.5, 10.0));
+        let mut rig = Rig::new(vec![a, b], 4.0);
+        rig.run(18.0);
+        let t0 = rig.onset();
+        assert!((rig.started()[1].1 - t0 - 6.0).abs() < 0.03, "{:?}", rig.started());
+        // Equal power: the middle of the fade has both at 0.707.
+        assert!((rig.level(t0 + 8.0) - 0.707).abs() < 0.01);
+        assert!((rig.level(t0 + 12.0) - 0.5).abs() < 0.01);
+        let quietest =
+            (50..1_580).map(|i| rig.level(t0 + i as f64 / 100.0)).fold(f32::MAX, f32::min);
+        assert!(quietest > 0.49, "there is a gap down to {quietest}");
+    }
+
+    #[test]
+    fn without_crossfade_tracks_are_gapless() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jingle = track(2, constant(dir.path(), "b.wav", 0.4, 2.0));
+        jingle.crossfade = false;
+        let list = vec![
+            track(1, constant(dir.path(), "a.wav", 0.5, 3.0)),
+            jingle,
+            track(3, constant(dir.path(), "c.wav", 0.5, 3.0)),
+        ];
+        let mut rig = Rig::new(list, 2.0);
+        rig.run(7.5);
+        let t0 = rig.onset();
+        let starts: Vec<f64> = rig.started().iter().map(|(_, t)| t - t0).collect();
+        assert!((starts[1] - 3.0).abs() < 0.03 && (starts[2] - 5.0).abs() < 0.05, "{starts:?}");
+        assert!((rig.level(t0 + 2.9) - 0.5).abs() < 0.01, "music is not faded before a jingle");
+    }
+
+    #[test]
+    fn cue_points_and_gain_are_respected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = track(1, constant(dir.path(), "a.wav", 0.5, 20.0));
+        (a.cue_in, a.cue_out, a.mix_at, a.gain_db) = (5.0, Some(15.0), Some(12.0), -6.0206);
+        let b = track(2, constant(dir.path(), "b.wav", 0.1, 5.0));
+        let mut rig = Rig::new(vec![a, b], 3.0);
+        rig.run(9.0);
+        let t0 = rig.onset();
+        assert!((rig.level(t0 + 1.0) - 0.25).abs() < 0.005, "gain");
+        assert!((rig.started()[1].1 - t0 - 7.0).abs() < 0.03, "mix point: {:?}", rig.started());
+        assert!(rig.level(t0 + 7.1) > 0.34, "the new track enters at full level");
+    }
+
+    #[test]
+    fn short_tracks_do_not_drown_in_their_crossfade() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = (1..=4)
+            .map(|i| track(i, constant(dir.path(), &format!("{i}.wav"), 0.3, 3.0)))
+            .collect();
+        let mut rig = Rig::new(list, 8.0);
+        rig.run(6.0);
+        let starts: Vec<f64> = rig.started().iter().map(|(_, t)| *t).collect();
+        assert!(starts.windows(2).all(|w| w[1] - w[0] >= 1.4), "{starts:?}");
+    }
+
+    #[test]
+    fn bad_files_are_skipped_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.mp3");
+        std::fs::write(&broken, b"nothing useful").unwrap();
+        let list = vec![
+            track(1, dir.path().join("missing.mp3")),
+            track(2, broken),
+            track(3, constant(dir.path(), "c.wav", 0.5, 2.0)),
+        ];
+        let mut rig = Rig::new(list, 2.0);
+        rig.run(1.0);
+        assert_eq!(rig.started()[0].0, 3);
+        let failed: Vec<i64> = lock(&rig.log).failed.iter().map(|f| f.0).collect();
+        assert_eq!(failed, [1, 2]);
+    }
+
+    #[test]
+    fn skipping_fades_without_a_click() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = (1..=3)
+            .map(|i| track(i, constant(dir.path(), &format!("{i}.wav"), 0.3, 30.0)))
+            .collect();
+        let mut rig = Rig::new(list, 4.0);
+        rig.run(2.0);
+        rig.mixer.skip(false);
+        rig.run(2.0);
+        assert_eq!(rig.started().len(), 2);
+        let step = rig.audio[9_600..].windows(4).map(|w| (w[2] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(step < 0.01, "jumps by {step}");
+        let ended = rig.events.iter().find_map(|(_, e)| match e {
+            MixerEvent::Ended { track, reason, .. } => Some((track.id, *reason)),
+            _ => None,
+        });
+        assert_eq!(ended, Some((1, EndReason::Skipped)));
+    }
+
+    #[test]
+    fn requeue_returns_the_prepared_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = vec![
+            track(1, constant(dir.path(), "1.wav", 0.3, 4.0)),
+            track(2, constant(dir.path(), "2.wav", 0.3, 30.0)),
+            track(3, constant(dir.path(), "3.wav", 0.3, 30.0)),
+        ];
+        let mut rig = Rig::new(list, 1.0);
+        rig.run(1.0);
+        rig.mixer.skip(true);
+        rig.run(1.0);
+        assert_eq!(lock(&rig.log).dropped, [2]);
+        assert_eq!(rig.started()[1].0, 3);
+    }
+
+    #[test]
+    fn pausing_is_silent_until_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = (1..=3)
+            .map(|i| track(i, constant(dir.path(), &format!("{i}.wav"), 0.3, 30.0)))
+            .collect();
+        let mut rig = Rig::new(list, 2.0);
+        rig.run(1.0);
+        rig.mixer.pause(&mut Vec::new());
+        rig.run(4.0);
+        assert_eq!(rig.level(4.5), 0.0);
+        assert!(matches!(rig.events.last(), Some((_, MixerEvent::Silence))));
+        rig.mixer.resume();
+        rig.run(1.0);
+        assert!(rig.level(5.9) > 0.29);
+    }
+
+    #[test]
+    fn nothing_to_play_is_silence() {
+        let mut rig = Rig::new(vec![], 2.0);
+        rig.run(0.2);
+        assert!(rig.audio.iter().all(|x| *x == 0.0));
+        assert!(matches!(rig.events[..], [(_, MixerEvent::Silence)]));
+    }
+}

@@ -1,0 +1,176 @@
+//! A deck decodes one track ahead of time in its own thread.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use rustycast_dsp::db_to_gain;
+use rustycast_media::{AbortHandle, Decoder};
+
+use crate::{BLOCK_SAMPLES, TrackRequest, frames_to_secs, lock, secs_to_frames};
+
+#[derive(Default)]
+struct Shared {
+    /// Frames handed over so far, not counting what was cut off before the cue point.
+    decoded: AtomicU64,
+    finished: AtomicBool,
+    failure: Mutex<Option<String>>,
+    abort: Mutex<AbortHandle>,
+}
+
+pub(crate) struct Deck {
+    pub track: TrackRequest,
+    shared: Arc<Shared>,
+    blocks: Receiver<Vec<f32>>,
+    current: Vec<f32>,
+    offset: usize,
+    consumed: u64,
+    gain: f32,
+}
+
+impl Deck {
+    /// Starts decoding. At most `lookahead_secs` of audio are kept in memory.
+    pub fn open(track: TrackRequest, lookahead_secs: f64) -> Self {
+        let capacity = (secs_to_frames(lookahead_secs) as usize * 2 / BLOCK_SAMPLES).max(4);
+        let (sender, blocks) = sync_channel(capacity);
+        let shared = Arc::new(Shared::default());
+        let thread = {
+            let (shared, track) = (shared.clone(), track.clone());
+            move || {
+                let result = catch_unwind(AssertUnwindSafe(|| decode(&track, &shared, &sender)));
+                let failure = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(reason)) => Some(reason),
+                    Err(_) => Some("the decoder crashed on this file".into()),
+                };
+                *lock(&shared.failure) = failure;
+                // Set last: whoever sees `finished` also sees the final counters.
+                shared.finished.store(true, Ordering::Release);
+            }
+        };
+        if let Err(e) = thread::Builder::new().name("rc-deck".into()).spawn(thread) {
+            *lock(&shared.failure) = Some(e.to_string());
+            shared.finished.store(true, Ordering::Release);
+        }
+        let gain = db_to_gain(track.gain_db.clamp(-40.0, 24.0));
+        Self { track, shared, blocks, current: Vec::new(), offset: 0, consumed: 0, gain }
+    }
+
+    fn finished(&self) -> bool {
+        self.shared.finished.load(Ordering::Acquire)
+    }
+
+    pub fn buffered(&self) -> u64 {
+        self.shared.decoded.load(Ordering::Acquire).saturating_sub(self.consumed)
+    }
+
+    /// Enough audio to start without a gap.
+    pub fn is_ready(&self) -> bool {
+        self.buffered() >= secs_to_frames(0.5) || (self.finished() && self.buffered() > 0)
+    }
+
+    /// Why nothing can be played at all.
+    pub fn failure(&self) -> Option<String> {
+        if !self.finished() || self.shared.decoded.load(Ordering::Acquire) > 0 {
+            return None;
+        }
+        Some(
+            lock(&self.shared.failure)
+                .clone()
+                .unwrap_or_else(|| "nothing to play after the cue point".into()),
+        )
+    }
+
+    /// Frames until the end, known once the file has been decoded completely.
+    pub fn remaining(&self) -> Option<u64> {
+        self.finished().then(|| self.buffered())
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.remaining() == Some(0)
+    }
+
+    /// Seconds played, not counting the part before the cue point.
+    pub fn played_secs(&self) -> f64 {
+        frames_to_secs(self.consumed)
+    }
+
+    /// Position in the file, in seconds.
+    pub fn position(&self) -> f64 {
+        self.track.cue_in + self.played_secs()
+    }
+
+    /// Fills `out` as far as audio is available and returns the number of samples written.
+    pub fn read(&mut self, out: &mut [f32]) -> usize {
+        let mut written = 0;
+        while written < out.len() {
+            if self.offset == self.current.len() {
+                match self.blocks.try_recv() {
+                    Ok(block) => (self.current, self.offset) = (block, 0),
+                    Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+                }
+            }
+            let n = (out.len() - written).min(self.current.len() - self.offset);
+            let source = &self.current[self.offset..self.offset + n];
+            for (o, s) in out[written..written + n].iter_mut().zip(source) {
+                *o = s * self.gain;
+            }
+            self.offset += n;
+            written += n;
+        }
+        self.consumed += written as u64 / 2;
+        written
+    }
+}
+
+impl Drop for Deck {
+    fn drop(&mut self) {
+        // The thread ends by itself once sending fails. Only a stuck ffmpeg needs help.
+        lock(&self.shared.abort).abort();
+    }
+}
+
+fn decode(
+    track: &TrackRequest,
+    shared: &Shared,
+    sender: &SyncSender<Vec<f32>>,
+) -> Result<(), String> {
+    let mut decoder = Decoder::open(&track.path).map_err(|e| e.to_string())?;
+    *lock(&shared.abort) = decoder.abort_handle();
+
+    let mut skip = secs_to_frames(track.cue_in) as usize * 2;
+    let mut left = match track.cue_out {
+        Some(end) if end > track.cue_in => secs_to_frames(end - track.cue_in) as usize * 2,
+        _ => usize::MAX,
+    };
+    let mut pending: Vec<f32> = Vec::with_capacity(BLOCK_SAMPLES * 8);
+    loop {
+        let more = decoder.read(&mut pending);
+        if skip > 0 {
+            let n = skip.min(pending.len());
+            pending.drain(..n);
+            skip -= n;
+        }
+        let ended = !matches!(more, Ok(true)) || pending.len() >= left;
+        pending.truncate(left);
+        let mut used = 0;
+        while pending.len() - used >= BLOCK_SAMPLES || (ended && used < pending.len()) {
+            let n = BLOCK_SAMPLES.min(pending.len() - used);
+            let block = pending[used..used + n].to_vec();
+            // Counted before sending, so that the reader never sees more audio than announced.
+            shared.decoded.fetch_add(n as u64 / 2, Ordering::AcqRel);
+            if sender.send(block).is_err() {
+                return Ok(());
+            }
+            used += n;
+        }
+        pending.drain(..used);
+        left -= used;
+        if ended {
+            // An error half way through only shortens the track.
+            return more.map(|_| ()).map_err(|e| e.to_string());
+        }
+    }
+}
