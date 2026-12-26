@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { data, wav } from './data.ts'
 
 test.describe.configure({ mode: 'serial' })
@@ -110,29 +110,66 @@ test('the sound changes at once and is saved on request', async () => {
   ).toBeVisible()
 })
 
-test('programs and clockwheels appear in the week', async () => {
+test('programs and clockwheels are moved in the week with the mouse', async () => {
   await go('Schedule')
   await button('New program').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Name').fill('Breakfast')
   await button('Save').click()
   await go('Schedule')
-  const line = (name: string) => page.getByRole('group', { name })
-  await expect(line('Breakfast').getByTitle(/08:00–12:00/)).toHaveCount(7)
-  // It is empty, so the rotation goes on.
-  await expect(line('Breakfast')).toContainText('no tracks')
-  await expect(line('What is heard').getByTitle(/^Breakfast/)).toHaveCount(0)
+  const blocks = (name: RegExp) => page.getByRole('group').getByRole('button', { name })
+  await expect(blocks(/^Breakfast, 08:00–12:00/)).toHaveCount(7)
   await button('New clockwheel').click()
   await dialog.getByLabel('Name').fill('Evening')
   await button('Add step').click()
   await button('Add hours').click()
   await button('Save').click()
-  await expect(line('Evening').getByRole('button')).toHaveCount(8)
+  await expect(blocks(/^Evening/)).toHaveCount(7)
 
-  // Everything keeps its own line, and the first one tells who wins.
+  const lists = page.getByRole('complementary', { name: 'Playlists' })
+  const middle = async (item: Locator) => {
+    const box = (await item.boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  async function drag(item: Locator, to: { x: number; y: number }) {
+    const from = await middle(item)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 5 })
+    await page.mouse.up()
+  }
+  // The wheel lies on top of the other program. One hour is 46 pixels high.
+  const wheel = blocks(/^Evening/).first()
+  await wheel.scrollIntoViewIfNeeded()
+  const place = await middle(wheel)
+  await drag(wheel, { x: place.x, y: place.y + 46 })
+  await page.getByRole('menuitem', { name: 'On all its days' }).click()
+  await expect(blocks(/^Evening, 09:00–13:00/)).toHaveCount(7)
+  await drag(wheel, { x: place.x, y: place.y + 92 })
+  await page.getByRole('menuitem', { name: 'Only on Monday' }).click()
+  await expect(blocks(/^Evening, 09:00–13:00/)).toHaveCount(6)
+  await expect(blocks(/^Evening, 10:00–14:00/)).toHaveCount(1)
+  await button('Undo').click()
+  await expect(blocks(/^Evening, 09:00–13:00/)).toHaveCount(7)
+
+  // Its hours go to another list, and it is left without any.
+  await drag(wheel, await middle(lists.getByRole('button', { name: /^Breakfast/ })))
+  await page.getByRole('menuitem', { name: 'On all its days' }).click()
+  await expect(blocks(/^Breakfast, 09:00–13:00/)).toHaveCount(7)
+  await expect(blocks(/^Evening/)).toHaveCount(0)
+  await expect(page.getByText('no longer plays by itself')).toBeVisible()
+  await button('Undo').click()
+  await expect(blocks(/^Evening/)).toHaveCount(7)
+
+  // Without a mouse, a dialog does the same.
+  await wheel.press('Enter')
+  await dialog.getByLabel('From').fill('18:00')
+  await dialog.getByLabel('Until').fill('22:00')
+  await button('Save').click()
+  await expect(blocks(/^Evening, 18:00–22:00/)).toHaveCount(7)
+
   await page.getByRole('button', { name: 'Day', exact: true }).click()
-  await expect(line('What is heard').getByText('Evening')).toBeVisible()
-  await expect(line('Day').getByTitle(/another program is heard here/)).toBeVisible()
+  await expect(blocks(/^Evening/)).toHaveCount(1)
 })
 
 test('guests request songs on the public page', async ({ browser }) => {

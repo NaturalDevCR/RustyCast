@@ -17,10 +17,10 @@ Self-hosted radio with as many stations as you need, for a private network or th
 
 | | |
 | --- | --- |
-| ![Schedule of a day](docs/images/schedule.webp) | ![Equalizer](docs/images/sound.webp) |
+| ![Schedule of a week](docs/images/schedule.webp) | ![Equalizer](docs/images/sound.webp) |
 | ![Music library](docs/images/library.webp) | ![Overview of all stations](docs/images/overview.webp) |
 
-In the schedule every playlist has a line of its own, however many coincide. The first line shows which one is heard.
+In the schedule, drag blocks to other hours, days or playlists. Where several coincide, the one on top is heard.
 
 ## Install
 
