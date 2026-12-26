@@ -83,6 +83,22 @@ export const messages: Record<string, string> = {
     'El horario de sonido de una estación usa este preajuste',
   '{} must be between {} and {}': '{} debe estar entre {} y {}',
 
+  // Public page
+  'the background needs a color': 'El fondo necesita un color',
+  'the angle goes from 0 to 360 degrees': 'El ángulo va de 0 a 360 grados',
+  'the picture can fade up to 100 % and blur up to 60 pixels':
+    'La imagen se puede atenuar hasta 100 % y desenfocar hasta 60 píxeles',
+  'each part of the page can appear only once':
+    'Cada parte de la página puede aparecer solo una vez',
+  'the text can have up to 5000 characters': 'El texto puede tener hasta 5000 caracteres',
+  'the page can have up to 20 links': 'La página puede tener hasta 20 enlaces',
+  'each link needs a name of up to 60 characters':
+    'Cada enlace necesita un nombre de hasta 60 caracteres',
+  'links begin with https://, http://, mailto: or tel:':
+    'Los enlaces empiezan con https://, http://, mailto: o tel:',
+  'CSS and JavaScript can have up to 200 KB each':
+    'CSS y JavaScript pueden tener hasta 200 KB cada uno',
+
   // Access and network
   '`{}` is not an IP address or network': '«{}» no es una dirección IP ni una red',
   'this is not an IP address': 'Esto no es una dirección IP',

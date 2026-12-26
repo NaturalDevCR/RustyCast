@@ -728,6 +728,105 @@ fn changes_on_disk_are_noticed_and_a_missing_disk_harms_nothing() {
 }
 
 #[test]
+fn the_public_page_can_be_designed() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let guest = Client::default();
+    let path = format!("/stations/{id}/page");
+    let policy = |query: &str| {
+        let page = s.call(&guest, "GET", &format!("/p/lobby{query}"), "");
+        page.header("content-security-policy").to_owned()
+    };
+
+    let mut design = s.api(&admin, "GET", &path, Value::Null).ok()["design"].clone();
+    assert_eq!(design["blocks"][0], "header");
+    assert_eq!(s.api(&guest, "GET", &path, Value::Null).status, 401);
+    let public = || s.api(&guest, "GET", "/public/lobby/page", Value::Null).ok();
+    assert_eq!((&public()["design"], &public()["script"]), (&design, &Value::Null));
+    if !policy("").is_empty() {
+        assert!(!policy("").contains("https:"));
+    }
+
+    // What makes no sense or is dangerous is refused.
+    for (field, value) in [
+        ("accent", json!("red")),
+        ("background", json!({ "type": "color", "color": "" })),
+        ("background", json!({ "type": "image", "dim": 101, "blur": 0 })),
+        ("blocks", json!(["cover", "cover"])),
+        ("links", json!([{ "label": "Click", "url": "javascript:alert(1)" }])),
+        ("links", json!([{ "label": " ", "url": "https://example.com" }])),
+        ("colour", json!("#ffffff")),
+    ] {
+        let mut wrong = design.clone();
+        wrong[field] = value;
+        assert_eq!(s.api(&admin, "PUT", &path, wrong).status, 422, "{field}");
+    }
+
+    design["background"] =
+        json!({ "type": "gradient", "from": "#101020", "to": "#304060", "angle": 90 });
+    design["blocks"] = json!(["cover", "player", "links"]);
+    design["links"] = json!([{ "label": "Website", "url": "https://example.com" }]);
+    design["css"] = json!(".rc-page { color: gold }");
+    design["js"] = json!("console.log('hello')");
+    s.api(&admin, "PUT", &path, design.clone()).ok();
+    let page = public();
+    assert_eq!(page["design"]["blocks"], design["blocks"]);
+    assert_eq!((&page["design"]["css"], &page["design"]["js"]), (&design["css"], &json!("")));
+    let script = s.call(&guest, "GET", page["script"].as_str().unwrap(), "");
+    assert!(script.header("content-type").starts_with("text/javascript"));
+    assert_eq!(script.body, b"console.log('hello')");
+    if !policy("").is_empty() {
+        assert!(policy("").contains("script-src 'self' https:"));
+        assert!(!policy("?preview").contains("script-src"), "never runs in the editor");
+    }
+
+    // A manager may do everything but change the JavaScript.
+    let key = s
+        .api(
+            &admin,
+            "POST",
+            "/api-keys",
+            json!({ "name": "m", "role": "manager", "stations": [id] }),
+        )
+        .ok();
+    let manager = Client::default()
+        .with("authorization", &format!("Bearer {}", key["key"].as_str().unwrap()));
+    design["text"] = json!("Welcome");
+    s.api(&manager, "PUT", &path, design.clone()).ok();
+    design["js"] = json!("steal()");
+    assert_eq!(s.api(&manager, "PUT", &path, design).code(), (403, "forbidden".into()));
+
+    // Pictures are converted, and their address changes.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1000, 500, image::Rgba([255, 0, 0, 0]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let send =
+        |kind: &str| s.call(&manager, "PUT", &format!("/api/v1{path}/{kind}"), png.get_ref()).ok();
+    let first = send("logo")["logo"].clone();
+    assert_ne!(first, send("logo")["logo"]);
+    send("background");
+    let page = public();
+    for (kind, mime, width) in [("logo", "image/png", 800), ("background", "image/jpeg", 1000)] {
+        let picture = s.call(&guest, "GET", page[kind].as_str().unwrap(), "");
+        assert_eq!(picture.header("content-type"), mime);
+        assert_eq!(image::load_from_memory(&picture.body).unwrap().width(), width);
+    }
+    s.api(&manager, "DELETE", &format!("{path}/logo"), Value::Null).ok();
+    assert_eq!(public()["logo"], Value::Null);
+    let broken = s.call(&manager, "PUT", &format!("/api/v1{path}/logo"), b"<svg onload=alert(1)>");
+    assert_eq!(broken.status, 422);
+
+    let mut station = s.api(&admin, "GET", &format!("/stations/{id}/settings"), Value::Null).ok();
+    station["settings"]["public_page"] = json!(false);
+    s.api(&admin, "PUT", &format!("/stations/{id}/settings"), station).ok();
+    for path in ["page", "page/background", "script.js"] {
+        assert_eq!(s.call(&guest, "GET", &format!("/api/v1/public/lobby/{path}"), "").status, 404);
+    }
+}
+
+#[test]
 fn guests_request_songs_within_limits() {
     let s = Server::new();
     let admin = s.admin();

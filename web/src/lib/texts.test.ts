@@ -17,7 +17,7 @@ test('translations use the same placeholders', () => {
 
 test('every text is used', () => {
   // Those put together from values of the API, for example `alert.${kind}`.
-  const prefixes = [...sources.matchAll(/`([a-z_]+\.)\$\{/g)].map((m) => m[1]!)
+  const prefixes = [...sources.matchAll(/`([a-z_.]+\.)\$\{/g)].map((m) => m[1]!)
   const unused = Object.keys(texts).filter(
     (key) => !sources.includes(`'${key}'`) && !prefixes.some((p) => key.startsWith(p)),
   )

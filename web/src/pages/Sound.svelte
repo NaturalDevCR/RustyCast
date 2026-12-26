@@ -235,6 +235,26 @@
       </div>
     {/if}
     <p class="hint">{t('sound.eq_hint')}</p>
+    <div class="grid items-end gap-x-6 gap-y-3 border-t border-line pt-4 sm:grid-cols-2">
+      <Check
+        label={t('sound.high_pass')}
+        hint={t('sound.high_pass_hint')}
+        bind:checked={d.high_pass.enabled}
+        disabled={locked}
+        onchange={changed}
+      />
+      <Slider
+        label={t('sound.freq')}
+        bind:value={d.high_pass.freq}
+        min={10}
+        max={500}
+        step={1}
+        unit="Hz"
+        log
+        disabled={locked || !d.high_pass.enabled}
+        onchange={changed}
+      />
+    </div>
   </section>
 
   <div class="grid items-start gap-5 lg:grid-cols-2 {d.bypass ? 'opacity-60' : ''}">
@@ -363,28 +383,6 @@
           max={500}
           step={5}
           unit="Hz"
-          disabled={locked}
-          onchange={changed}
-        />
-      </section>
-      <section class="panel grid gap-3 p-4">
-        <div class="flex items-center justify-between">
-          <h2>{t('sound.high_pass')}</h2>
-          <Check
-            label={t('enabled')}
-            bind:checked={d.high_pass.enabled}
-            disabled={locked}
-            onchange={changed}
-          />
-        </div>
-        <Slider
-          label={t('sound.freq')}
-          bind:value={d.high_pass.freq}
-          min={10}
-          max={500}
-          step={1}
-          unit="Hz"
-          log
           disabled={locked}
           onchange={changed}
         />

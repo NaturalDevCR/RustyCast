@@ -322,6 +322,24 @@ fn prepare_cover(data: &[u8]) -> ApiResult<Vec<u8>> {
     to_jpeg(&decode_image(data)?, 1200)
 }
 
+/// The background of a public page.
+pub fn background(data: &[u8]) -> ApiResult<Vec<u8>> {
+    to_jpeg(&decode_image(data)?, 2560)
+}
+
+/// The logo of a public page, which may be transparent.
+pub fn logo(data: &[u8]) -> ApiResult<Vec<u8>> {
+    let image = decode_image(data)?;
+    let image = if image.width().max(image.height()) > 800 {
+        image.resize(800, 800, image::imageops::FilterType::CatmullRom)
+    } else {
+        image
+    };
+    let mut out = io::Cursor::new(Vec::new());
+    image.to_rgba8().write_to(&mut out, image::ImageFormat::Png).map_err(ApiError::internal)?;
+    Ok(out.into_inner())
+}
+
 fn thumbnail_file(app: &App, id: i64) -> PathBuf {
     app.config.cache_dir().join("covers").join(format!("{id}.jpg"))
 }

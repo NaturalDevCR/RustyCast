@@ -4,8 +4,9 @@
   import { t } from '../lib/i18n.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Cover from '../ui/Cover.svelte'
+  import Dialog from '../ui/Dialog.svelte'
 
-  let { slug, token, open }: { slug: string; token?: string; open: boolean } = $props()
+  let { slug, token, onclose }: { slug: string; token?: string; onclose: () => void } = $props()
   const PATH = '/api/v1/public/{station}/requests'
   const params = $derived({ path: { station: slug }, query: { token } })
 
@@ -26,7 +27,6 @@
   }
   $effect(() => {
     void search
-    if (!open) return
     const timer = setTimeout(() => find().catch(() => {}), 200)
     return () => clearTimeout(timer)
   })
@@ -49,8 +49,7 @@
   }
 </script>
 
-<section class="grid gap-3">
-  <h2>{t('public.request')}</h2>
+<Dialog title={t('public.request')} {onclose}>
   {#if mine.length}
     <ul class="panel" aria-label={t('public.mine')}>
       {#each mine as r (r.id)}
@@ -61,41 +60,38 @@
       {/each}
     </ul>
   {/if}
-  {#if open}
-    <input
-      type="search"
-      class="input"
-      bind:value={search}
-      placeholder={t('library.search')}
-      aria-label={t('library.search')}
-    />
-    <ul>
-      {#each tracks as track (track.id)}
-        <li class="flex items-center gap-3 border-t border-line py-2">
-          <Cover src={track.artwork} seed={track.artist || track.title} />
-          <span class="min-w-0 grow">
-            <span class="block truncate font-medium">{track.title}</span>
-            <span class="hint block truncate">{track.artist}</span>
-          </span>
-          <button
-            class="btn rounded-full!"
-            disabled={busy}
-            onclick={() => request(track)}
-            aria-label="{t('public.ask')}: {track.title}"
-          >
-            <Plus size={18} />{t('public.ask')}
-          </button>
-        </li>
-      {:else}
-        <li class="hint py-4">{t('library.nothing')}</li>
-      {/each}
-    </ul>
-    {#if tracks.length < total}
-      <button class="btn justify-self-center" onclick={() => find(tracks.length)}>
-        {t('more')}
-      </button>
-    {/if}
-  {:else}
-    <p class="text-soft">{t('error.requests_closed')}</p>
+  <input
+    type="search"
+    class="input sticky top-0 z-10"
+    bind:value={search}
+    placeholder={t('library.search')}
+    aria-label={t('library.search')}
+  />
+  <!-- As tall with few results as with many. -->
+  <ul class="min-h-[50dvh]">
+    {#each tracks as track (track.id)}
+      <li class="flex items-center gap-3 border-t border-line py-2">
+        <Cover src={track.artwork} seed={track.artist || track.title} />
+        <span class="min-w-0 grow">
+          <span class="block truncate font-medium">{track.title}</span>
+          <span class="hint block truncate">{track.artist}</span>
+        </span>
+        <button
+          class="btn rounded-full!"
+          disabled={busy}
+          onclick={() => request(track)}
+          aria-label="{t('public.ask')}: {track.title}"
+        >
+          <Plus size={18} />{t('public.ask')}
+        </button>
+      </li>
+    {:else}
+      <li class="hint py-4">{t('library.nothing')}</li>
+    {/each}
+  </ul>
+  {#if tracks.length < total}
+    <button class="btn justify-self-center" onclick={() => find(tracks.length)}>
+      {t('more')}
+    </button>
   {/if}
-</section>
+</Dialog>

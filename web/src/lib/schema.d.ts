@@ -392,6 +392,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/{station}/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How the page of the station looks. */
+        get: operations["public_design"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/{station}/page/{image}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public_design_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/{station}/requests": {
         parameters: {
             query?: never;
@@ -404,6 +437,23 @@ export interface paths {
         put?: never;
         /** Request a track. The error code tells why it is refused. */
         post: operations["public_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/{station}/script.js": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The JavaScript that an administrator added to the page. */
+        get: operations["public_script"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -694,6 +744,41 @@ export interface paths {
         post?: never;
         /** Return to the program. */
         delete: operations["control_end_manual"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The look of the public page. */
+        get: operations["public page_page"];
+        /** Change the look of the public page. Only administrators can change the JavaScript. */
+        put: operations["public page_set_page"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/page/{image}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["public page_image"];
+        /** Store the background picture or the logo. JPEG, PNG or WebP, up to 20 MB. */
+        put: operations["public page_set_image"];
+        post?: never;
+        delete: operations["public page_delete_image"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1573,6 +1658,10 @@ export interface components {
         };
         /** @enum {string} */
         CountryMode: "off" | "allow" | "block";
+        /** @enum {string} */
+        CoverShape: "square" | "rounded" | "circle";
+        /** @enum {string} */
+        CoverSize: "small" | "medium" | "large";
         Created: {
             /** Format: int64 */
             id: number;
@@ -2223,6 +2312,126 @@ export interface components {
             /** @description Last part of the address. */
             id: string;
         };
+        PageBackground: {
+            /** @enum {string} */
+            type: "music";
+        } | {
+            color: string;
+            /** @enum {string} */
+            type: "color";
+        } | {
+            /**
+             * Format: int32
+             * @description In degrees, 180 goes from top to bottom.
+             */
+            angle: number;
+            from: string;
+            to: string;
+            /** @enum {string} */
+            type: "gradient";
+        } | {
+            /**
+             * Format: int32
+             * @description In pixels.
+             */
+            blur: number;
+            /**
+             * Format: int32
+             * @description How much the picture fades into the background color, in percent.
+             */
+            dim: number;
+            /** @enum {string} */
+            type: "image";
+        };
+        /**
+         * @description A part of the page.
+         * @enum {string}
+         */
+        PageBlock: "header" | "cover" | "track" | "progress" | "player" | "requests" | "recent" | "text" | "links" | "apps";
+        PageDesign: {
+            /**
+             * @description `#rrggbb`, or empty for the one of RustyCast.
+             * @default
+             */
+            accent: string;
+            /**
+             * @default {
+             *       "type": "music"
+             *     }
+             */
+            background: components["schemas"]["PageBackground"];
+            /**
+             * @description What appears, in this order.
+             * @default [
+             *       "header",
+             *       "cover",
+             *       "track",
+             *       "progress",
+             *       "player",
+             *       "requests",
+             *       "recent",
+             *       "apps"
+             *     ]
+             */
+            blocks: components["schemas"]["PageBlock"][];
+            /**
+             * @description Put the content on a translucent panel.
+             * @default false
+             */
+            card: boolean;
+            /** @default rounded */
+            cover_shape: components["schemas"]["CoverShape"];
+            /** @default large */
+            cover_size: components["schemas"]["CoverSize"];
+            /**
+             * @description Added after the styles of the page.
+             * @default
+             */
+            css: string;
+            /**
+             * @description Runs when the page is ready. Only administrators can change it, because it runs at the same
+             *     address as the panel.
+             * @default
+             */
+            js: string;
+            /** @default column */
+            layout: components["schemas"]["PageLayout"];
+            /** @default [] */
+            links: components["schemas"]["PageLink"][];
+            /**
+             * @description Center the content vertically if there is room.
+             * @default false
+             */
+            middle: boolean;
+            /** @default center */
+            position: components["schemas"]["PagePosition"];
+            /** @default true */
+            show_description: boolean;
+            /** @default true */
+            show_languages: boolean;
+            /** @default true */
+            show_name: boolean;
+            /** @default true */
+            show_volume: boolean;
+            /**
+             * @description For the block `text`.
+             * @default
+             */
+            text: string;
+            /** @default auto */
+            theme: components["schemas"]["PageTheme"];
+        };
+        /** @enum {string} */
+        PageLayout: "column" | "split";
+        PageLink: {
+            label: string;
+            /** @description `https:`, `http:`, `mailto:` or `tel:`. */
+            url: string;
+        };
+        /** @enum {string} */
+        PagePosition: "left" | "center" | "right";
+        /** @enum {string} */
+        PageTheme: "auto" | "light" | "dark";
         PasswordChange: {
             current: string;
             new: string;
@@ -2352,6 +2561,16 @@ export interface components {
             id: string;
             name: string;
             settings: components["schemas"]["DspSettings"];
+        };
+        PublicPage: {
+            /** @description Address of the background picture, if there is one. */
+            background?: string | null;
+            /** @description `js` is always empty here, see `script`. */
+            design: components["schemas"]["PageDesign"];
+            /** @description Address of the logo, if there is one. */
+            logo?: string | null;
+            /** @description Address of the JavaScript of the page, if there is any. */
+            script?: string | null;
         };
         PublicPlay: {
             artist: string;
@@ -2656,6 +2875,13 @@ export interface components {
              * @default
              */
             token: string;
+        };
+        StationPage: {
+            /** @description Address of the background picture, if there is one. */
+            background?: string | null;
+            design: components["schemas"]["PageDesign"];
+            /** @description Address of the logo, if there is one. */
+            logo?: string | null;
         };
         /** @description Settings of a station that a manager may change. */
         StationSettings: {
@@ -3610,6 +3836,53 @@ export interface operations {
             };
         };
     };
+    public_design: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicPage"];
+                };
+            };
+        };
+    };
+    public_design_image: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+                image: "background" | "logo";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": number[];
+                };
+            };
+        };
+    };
     public_my_requests: {
         parameters: {
             query?: {
@@ -3664,6 +3937,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    public_script: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/javascript": string;
                 };
             };
         };
@@ -4235,6 +4531,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StationStatus"];
+                };
+            };
+        };
+    };
+    "public page_page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationPage"];
+                };
+            };
+        };
+    };
+    "public page_set_page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PageDesign"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationPage"];
+                };
+            };
+        };
+    };
+    "public page_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                image: "background" | "logo";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": number[];
+                };
+            };
+        };
+    };
+    "public page_set_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                image: "background" | "logo";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/*": number[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationPage"];
+                };
+            };
+        };
+    };
+    "public page_delete_image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                image: "background" | "logo";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationPage"];
                 };
             };
         };
