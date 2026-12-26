@@ -350,6 +350,10 @@ fn rules_apply_to_every_route() {
     let id = s.station(&admin);
     assert_eq!(s.settings(&admin, |v| v["trusted_proxies"] = json!(["127.0.0.1"])).status, 200);
     let access = |v: Value| s.api(&admin, "PUT", &format!("/stations/{id}/access"), v);
+    // A misspelled rule is an error, not a rule that does nothing.
+    for wrong in [json!({"block": ["10.0.0.1"]}), json!({"policy": {"deny": ["10.0.0.1"]}})] {
+        assert!((400..500).contains(&access(wrong).status));
+    }
     let outputs = ["mp3", "opus"];
     s.wait("HLS", || {
         s.call(&Client::default(), "GET", "/hls/lobby/mp3/index.m3u8", "").status == 200

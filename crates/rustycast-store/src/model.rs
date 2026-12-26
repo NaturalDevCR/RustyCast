@@ -90,7 +90,8 @@ impl Default for RequestSettings {
 
 /// Settings of a station that only an administrator may change.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
+// A rule with a misspelled name must not be accepted and then do nothing.
+#[serde(default, deny_unknown_fields)]
 pub struct StationAccess {
     pub policy: AccessPolicy,
     /// When set, addresses of streams need `?token=`.
@@ -105,7 +106,7 @@ pub struct StationAccess {
 /// Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is
 /// mandatory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PcmSettings {
     pub enabled: bool,
     pub port: u16,
@@ -126,7 +127,7 @@ pub enum CountryMode {
 
 /// Who may connect. Evaluated in the order of the fields.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AccessPolicy {
     /// Always rejected.
     pub block: Vec<String>,

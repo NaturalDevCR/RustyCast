@@ -3735,7 +3735,8 @@
             "description": "Reject everybody who is not in `allow`.",
             "default": false
           }
-        }
+        },
+        "additionalProperties": false
       },
       "AccessResult": {
         "type": "object",
@@ -5641,7 +5642,8 @@
             "default": 0,
             "minimum": 0
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Playlist": {
         "type": "object",
@@ -6276,7 +6278,8 @@
             "description": "Reverse proxies whose `X-Forwarded-*` headers are believed.",
             "default": []
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ServerStatus": {
         "type": "object",
@@ -6664,7 +6667,8 @@
             "description": "When set, addresses of streams need `?token=`.",
             "default": ""
           }
-        }
+        },
+        "additionalProperties": false
       },
       "StationSettings": {
         "type": "object",

@@ -1,0 +1,20 @@
+# RustyCast behind Caddy, which also obtains the HTTPS certificate.
+#
+# Change the two addresses. Then add the address of this proxy to
+# Administration > Server > Trusted proxies in RustyCast. Without that, all listeners seem to
+# come from the proxy, and the rules by country and address cannot work.
+
+radio.example.com {
+	# To publish only the streams and the player, and keep the panel in your network,
+	# remove the # of the next lines.
+	# @panel {
+	# 	not path /listen/* /hls/* /p/* /assets/* /api/v1/public/*
+	# 	not remote_ip private_ranges
+	# }
+	# respond @panel 404
+
+	reverse_proxy 192.168.1.20:8000 {
+		# Audio goes out as it arrives.
+		flush_interval -1
+	}
+}

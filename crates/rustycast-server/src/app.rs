@@ -20,7 +20,7 @@ use crate::live::{Live, StationStatus};
 
 /// Settings of the whole server, edited in the panel by an administrator.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ServerSettings {
     /// Shown in the panel and to other devices on the network.
     pub name: String,
