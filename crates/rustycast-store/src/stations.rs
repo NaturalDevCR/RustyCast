@@ -1,8 +1,9 @@
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use rustycast_dsp::DspSettings;
 use rustycast_scheduler::State;
 
 use crate::db::{Json, Result, found, unique};
+use crate::folders::members;
 use crate::library::PLAYABLE;
 use crate::*;
 
@@ -21,28 +22,55 @@ fn station(r: &Row) -> rusqlite::Result<Station> {
     })
 }
 
-/// Tracks of playlist `?1`, whether listed or found through a folder.
-pub(crate) const MEMBERS: &str = "
-    SELECT track AS id, position, weight FROM playlist_track WHERE playlist = ?1
-    UNION ALL
-    SELECT t.id, 1 << 40, 5 FROM track t WHERE EXISTS (
-        SELECT 1 FROM playlist_folder f WHERE f.playlist = ?1
-        AND (f.folder = '' OR t.folder = f.folder OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))
-    AND t.id NOT IN (SELECT track FROM playlist_track WHERE playlist = ?1)";
+fn link(r: &Row) -> rusqlite::Result<PlaylistLink> {
+    Ok(PlaylistLink { playlist: r.get(0)?, station: r.get(1)?, name: r.get(2)? })
+}
+
+/// Gives playlists a copy of the tracks that they took from another one. `which` selects them.
+fn release(t: &Transaction, which: &str, id: i64) -> Result<()> {
+    t.execute(
+        &format!(
+            "INSERT OR IGNORE INTO playlist_track (playlist, track, position, weight)
+             SELECT p.id, l.track, l.position, l.weight FROM playlist p
+             JOIN playlist_track l ON l.playlist = p.source WHERE p.{which}"
+        ),
+        [id],
+    )?;
+    t.execute(
+        &format!(
+            "INSERT OR IGNORE INTO playlist_folder (playlist, folder)
+             SELECT p.id, f.folder FROM playlist p
+             JOIN playlist_folder f ON f.playlist = p.source WHERE p.{which}"
+        ),
+        [id],
+    )?;
+    t.execute(&format!("UPDATE playlist SET source = NULL WHERE {which}"), [id])?;
+    Ok(())
+}
 
 fn playlist(c: &Connection, r: &Row) -> Result<Playlist> {
     let id: i64 = r.get("id")?;
+    let source: Option<i64> = r.get("source")?;
     let folders = c
         .prepare_cached("SELECT folder FROM playlist_folder WHERE playlist = ?1 ORDER BY folder")?
-        .query_map([id], |r| r.get(0))?
+        .query_map([source.unwrap_or(id)], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let (tracks, seconds) = c
         .prepare_cached(&format!(
             "SELECT count(*), coalesce(sum(coalesce(t.cue_out, t.auto_cue_out, t.duration)
              - coalesce(t.cue_in, t.auto_cue_in, 0)), 0.0)
-             FROM ({MEMBERS}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}"
+             FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}",
+            members()
         ))?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let source = c
+        .prepare_cached("SELECT id, station, name FROM playlist WHERE id = ?1")?
+        .query_row([source], link)
+        .optional()?;
+    let shared_with = c
+        .prepare_cached("SELECT id, station, name FROM playlist WHERE source = ?1 ORDER BY id")?
+        .query_map([id], link)?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(Playlist {
         id,
         station: r.get("station")?,
@@ -52,6 +80,8 @@ fn playlist(c: &Connection, r: &Row) -> Result<Playlist> {
         folders,
         tracks,
         seconds,
+        source,
+        shared_with,
     })
 }
 
@@ -115,7 +145,10 @@ impl Store {
     }
 
     pub fn delete_station(&self, id: i64) -> Result<()> {
-        self.write(|t| found(t.execute("DELETE FROM station WHERE id = ?1", [id])?))
+        self.write(|t| {
+            release(t, "source IN (SELECT id FROM playlist WHERE station = ?1)", id)?;
+            found(t.execute("DELETE FROM station WHERE id = ?1", [id])?)
+        })
     }
 
     pub fn set_station_dsp(&self, id: i64, dsp: &DspSettings) -> Result<()> {
@@ -218,7 +251,26 @@ impl Store {
     }
 
     pub fn delete_playlist(&self, id: i64) -> Result<()> {
-        self.write(|t| found(t.execute("DELETE FROM playlist WHERE id = ?1", [id])?))
+        self.write(|t| {
+            release(t, "source = ?1", id)?;
+            found(t.execute("DELETE FROM playlist WHERE id = ?1", [id])?)
+        })
+    }
+
+    /// Plays the tracks of another playlist from now on.
+    pub fn link_playlist(&self, id: i64, source: i64) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE playlist SET source = (SELECT coalesce(source, id) FROM playlist WHERE id = ?2)
+                 WHERE id = ?1 AND id != ?2",
+                [id, source],
+            )?)
+        })
+    }
+
+    /// Replaces the link to another playlist by a copy of its tracks.
+    pub fn unlink_playlist(&self, id: i64) -> Result<()> {
+        self.write(|t| release(t, "id = ?1", id))
     }
 
     pub fn set_playlist_folders(&self, id: i64, folders: &[String]) -> Result<()> {

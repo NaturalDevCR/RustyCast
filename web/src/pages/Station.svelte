@@ -332,7 +332,13 @@
 </div>
 
 {#if picking}
-  <TrackPicker title={t('queue.add')} onclose={() => (picking = false)} onpick={add} first />
+  <TrackPicker
+    title={t('queue.add')}
+    station={id}
+    onclose={() => (picking = false)}
+    onpick={add}
+    first
+  />
 {/if}
 {#if qr && s.page}
   {const url = $derived(absolute(s.page))}

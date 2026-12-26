@@ -211,6 +211,17 @@ pub struct Playlist {
     /// Playable tracks.
     pub tracks: i64,
     pub seconds: f64,
+    /// The playlist whose tracks this one plays. They can only be changed there.
+    pub source: Option<PlaylistLink>,
+    /// Playlists that play the tracks of this one.
+    pub shared_with: Vec<PlaylistLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct PlaylistLink {
+    pub playlist: i64,
+    pub station: i64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]

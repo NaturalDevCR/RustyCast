@@ -57,33 +57,47 @@ struct TrackPage {
 #[utoipa::path(get, path = "/tracks", tag = "library", params(TrackQuery), responses((status = OK, body = TrackPage)))]
 async fn tracks(
     State(app): State<Arc<App>>,
-    _: Auth,
-    Query(q): Query<TrackQuery>,
+    auth: Auth,
+    Query(mut q): Query<TrackQuery>,
 ) -> ApiResult<Json<TrackPage>> {
-    let (tracks, total) = app.blocking(move |a| a.store.tracks(&q)).await?;
-    Ok(Json(TrackPage { tracks, total }))
+    app.blocking(move |a| {
+        match q.playlist {
+            // May contain tracks of another station.
+            Some(id) => auth.station(Role::Viewer, a.store.playlist(id)?.station)?,
+            None => q.visible_to = auth.limit().map(<[i64]>::to_vec),
+        }
+        let (tracks, total) = a.store.tracks(&q)?;
+        ApiResult::Ok(Json(TrackPage { tracks, total }))
+    })
+    .await
 }
 
 #[utoipa::path(get, path = "/tracks/{track}", tag = "library", params(("track" = i64, Path)),
     responses((status = OK, body = Track)))]
 async fn track(
     State(app): State<Arc<App>>,
-    _: Auth,
+    auth: Auth,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Track>> {
-    Ok(Json(app.blocking(move |a| a.store.track(id)).await?))
+    app.blocking(move |a| {
+        auth.hears(a, &[id])?;
+        ApiResult::Ok(Json(a.store.track(id)?))
+    })
+    .await
 }
 
-/// Runs a change of the library and tells everybody about it.
+/// Runs a change of some tracks and tells everybody about it.
 async fn change<T: Send + 'static>(
     app: Arc<App>,
     auth: Auth,
+    tracks: Vec<i64>,
     action: &'static str,
     detail: String,
     f: impl FnOnce(&App) -> ApiResult<T> + Send + 'static,
 ) -> ApiResult<T> {
     auth.need(Role::Manager)?;
     app.blocking(move |a| {
+        auth.owns(a, &tracks)?;
         // Part of the work may be done even if it fails in the end.
         let result = f(a);
         a.library_changed();
@@ -104,7 +118,7 @@ async fn set_tags(
     Path(id): Path<i64>,
     Json(edit): Json<TagEdit>,
 ) -> ApiResult<Json<Track>> {
-    change(app, auth, "track.tags", id.to_string(), move |a| {
+    change(app, auth, vec![id], "track.tags", id.to_string(), move |a| {
         library::edit_tags(a, id, &edit)?;
         Ok(Json(a.store.track(id)?))
     })
@@ -132,7 +146,7 @@ async fn bulk_tags(
     Json(body): Json<BulkTags>,
 ) -> ApiResult<Json<BulkResult>> {
     let tracks = TrackIds { tracks: body.tracks }.check()?;
-    change(app, auth, "track.tags", format!("{} tracks", tracks.len()), move |a| {
+    change(app, auth, tracks.clone(), "track.tags", format!("{} tracks", tracks.len()), move |a| {
         let mut result = BulkResult { changed: 0, failed: Vec::new() };
         for id in tracks {
             match library::edit_tags(a, id, &body.tags) {
@@ -169,7 +183,7 @@ async fn set_cue(
     Path(id): Path<i64>,
     Json(body): Json<Cue>,
 ) -> ApiResult<Json<Track>> {
-    change(app, auth, "track.cue", id.to_string(), move |a| {
+    change(app, auth, vec![id], "track.cue", id.to_string(), move |a| {
         let track = a.store.track(id)?;
         let length = track
             .duration
@@ -204,7 +218,7 @@ async fn rename(
     Path(id): Path<i64>,
     Json(body): Json<FileName>,
 ) -> ApiResult<Json<Track>> {
-    change(app, auth, "track.rename", body.name.clone(), move |a| {
+    change(app, auth, vec![id], "track.rename", body.name.clone(), move |a| {
         library::rename_track(a, id, &body.name)?;
         Ok(Json(a.store.track(id)?))
     })
@@ -216,10 +230,15 @@ async fn rename(
     responses((status = OK, content_type = "application/octet-stream", body = Vec<u8>)))]
 async fn waveform(
     State(app): State<Arc<App>>,
-    _: Auth,
+    auth: Auth,
     Path(id): Path<i64>,
 ) -> ApiResult<Response> {
-    let data = app.blocking(move |a| a.store.waveform(id)).await?;
+    let data = app
+        .blocking(move |a| -> ApiResult<_> {
+            auth.hears(a, &[id])?;
+            Ok(a.store.waveform(id)?)
+        })
+        .await?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response())
 }
 
@@ -228,11 +247,16 @@ async fn waveform(
     responses((status = OK, content_type = "audio/*", body = Vec<u8>)))]
 async fn audio(
     State(app): State<Arc<App>>,
-    _: Auth,
+    auth: Auth,
     Path(id): Path<i64>,
     request: Request,
 ) -> ApiResult<Response> {
-    let track = app.blocking(move |a| a.store.track(id)).await?;
+    let track = app
+        .blocking(move |a| -> ApiResult<_> {
+            auth.hears(a, &[id])?;
+            Ok(a.store.track(id)?)
+        })
+        .await?;
     if track.trashed_at.is_some() {
         return Err(ApiError::not_found());
     }
@@ -247,8 +271,17 @@ async fn audio(
 /// The cover as JPEG, at most 600 pixels wide.
 #[utoipa::path(get, path = "/tracks/{track}/artwork", tag = "library", params(("track" = i64, Path)),
     responses((status = OK, content_type = "image/jpeg", body = Vec<u8>)))]
-async fn artwork(State(app): State<Arc<App>>, _: Auth, Path(id): Path<i64>) -> ApiResult<Response> {
-    let data = app.blocking(move |a| library::artwork(a, id)).await?;
+async fn artwork(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Response> {
+    let data = app
+        .blocking(move |a| {
+            auth.hears(a, &[id])?;
+            library::artwork(a, id)
+        })
+        .await?;
     let headers =
         [(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=300")];
     Ok((headers, data).into_response())
@@ -263,7 +296,7 @@ async fn set_artwork(
     Path(id): Path<i64>,
     data: Bytes,
 ) -> ApiResult<Json<Track>> {
-    change(app, auth, "track.artwork", id.to_string(), move |a| {
+    change(app, auth, vec![id], "track.artwork", id.to_string(), move |a| {
         library::set_artwork(a, id, Some(data.to_vec()))?;
         Ok(Json(a.store.track(id)?))
     })
@@ -277,7 +310,7 @@ async fn delete_artwork(
     auth: Auth,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Track>> {
-    change(app, auth, "track.artwork", id.to_string(), move |a| {
+    change(app, auth, vec![id], "track.artwork", id.to_string(), move |a| {
         library::set_artwork(a, id, None)?;
         Ok(Json(a.store.track(id)?))
     })
@@ -292,9 +325,14 @@ async fn trash(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<StatusCode> {
     let tracks = body.check()?;
-    change(app, auth, "track.trash", format!("{} tracks", tracks.len()), move |a| {
-        library::trash_tracks(a, &tracks)
-    })
+    change(
+        app,
+        auth,
+        tracks.clone(),
+        "track.trash",
+        format!("{} tracks", tracks.len()),
+        move |a| library::trash_tracks(a, &tracks),
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -306,9 +344,14 @@ async fn restore(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<StatusCode> {
     let tracks = body.check()?;
-    change(app, auth, "track.restore", format!("{} tracks", tracks.len()), move |a| {
-        library::restore_tracks(a, &tracks)
-    })
+    change(
+        app,
+        auth,
+        tracks.clone(),
+        "track.restore",
+        format!("{} tracks", tracks.len()),
+        move |a| library::restore_tracks(a, &tracks),
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -321,13 +364,25 @@ async fn purge(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<StatusCode> {
     let tracks = body.check()?;
-    change(app, auth, "track.purge", format!("{} tracks", tracks.len()), move |a| {
-        let mut trashed = a.store.trashed_before(i64::MAX)?;
-        if !tracks.is_empty() {
-            trashed.retain(|(id, _)| tracks.contains(id));
-        }
-        library::purge_tracks(a, &trashed)
-    })
+    let limit = auth.limit().map(<[i64]>::to_vec);
+    change(
+        app,
+        auth,
+        tracks.clone(),
+        "track.purge",
+        format!("{} tracks", tracks.len()),
+        move |a| {
+            let mut trashed = a.store.trashed_before(i64::MAX)?;
+            if !tracks.is_empty() {
+                trashed.retain(|(id, _)| tracks.contains(id));
+            } else if let Some(stations) = limit {
+                let all: Vec<i64> = trashed.iter().map(|t| t.0).collect();
+                let others = a.store.unusable_tracks(&all, &stations, false)?;
+                trashed.retain(|(id, _)| !others.contains(id));
+            }
+            library::purge_tracks(a, &trashed)
+        },
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -346,7 +401,9 @@ async fn move_tracks(
 ) -> ApiResult<StatusCode> {
     let tracks = TrackIds { tracks: body.tracks }.check()?;
     let detail = format!("{} tracks → /{}", tracks.len(), body.folder);
-    change(app, auth, "track.move", detail, move |a| {
+    let target = auth.clone();
+    change(app, auth, tracks.clone(), "track.move", detail, move |a| {
+        target.target(a, &body.folder)?;
         library::move_tracks(a, &tracks, &body.folder)
     })
     .await?;
@@ -361,19 +418,41 @@ async fn reanalyze(
     Json(body): Json<TrackIds>,
 ) -> ApiResult<StatusCode> {
     let tracks = body.check()?;
-    change(app, auth, "track.analyze", format!("{} tracks", tracks.len()), move |a| {
-        a.store.reanalyze(&tracks)?;
-        a.analyze.notify();
-        Ok(())
-    })
+    change(
+        app,
+        auth,
+        tracks.clone(),
+        "track.analyze",
+        format!("{} tracks", tracks.len()),
+        move |a| {
+            a.store.reanalyze(&tracks)?;
+            a.analyze.notify();
+            Ok(())
+        },
+    )
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Recordings that exist more than once.
 #[utoipa::path(get, path = "/duplicates", tag = "library", responses((status = OK, body = Vec<DuplicateGroup>)))]
-async fn duplicates(State(app): State<Arc<App>>, _: Auth) -> ApiResult<Json<Vec<DuplicateGroup>>> {
-    Ok(Json(app.blocking(|a| a.store.duplicates()).await?))
+async fn duplicates(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+) -> ApiResult<Json<Vec<DuplicateGroup>>> {
+    app.blocking(move |a| {
+        let mut groups = a.store.duplicates()?;
+        if let Some(stations) = auth.limit() {
+            let all: Vec<i64> = groups.iter().flat_map(|g| &g.tracks).map(|t| t.id).collect();
+            let others = a.store.unusable_tracks(&all, stations, false)?;
+            for group in &mut groups {
+                group.tracks.retain(|t| !others.contains(&t.id));
+            }
+            groups.retain(|g| g.tracks.len() > 1);
+        }
+        ApiResult::Ok(Json(groups))
+    })
+    .await
 }
 
 /// These tracks are not duplicates of each other.
@@ -387,7 +466,11 @@ async fn dismiss(
     if body.tracks.len() > 100 {
         return Err(ApiError::invalid("at most 100 tracks at once"));
     }
-    app.blocking(move |a| a.store.dismiss_duplicates(&body.tracks)).await?;
+    app.blocking(move |a| -> ApiResult<_> {
+        auth.owns(a, &body.tracks)?;
+        Ok(a.store.dismiss_duplicates(&body.tracks)?)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

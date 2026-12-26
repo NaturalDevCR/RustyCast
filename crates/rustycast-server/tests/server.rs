@@ -679,6 +679,117 @@ fn uploads_continue_and_files_are_managed() {
     );
     assert_eq!(s.api(&admin, "POST", "/folders/delete", json!({ "path": "Música" })).status, 409);
     assert_eq!(s.api(&admin, "POST", "/folders/delete", json!({ "path": "New/Deep" })).status, 204);
+
+    // A folder with everything inside
+    s.api(&admin, "POST", "/folders/rename", json!({ "from": "Música", "to": "New/Old" })).ok();
+    std::fs::write(media.join("New/Old/.DS_Store"), "x").unwrap();
+    let remove = json!({ "path": "New", "tracks": true });
+    std::fs::write(media.join("New/cover.jpg"), "x").unwrap();
+    assert_eq!(s.api(&admin, "POST", "/folders/delete", remove.clone()).status, 409);
+    std::fs::remove_file(media.join("New/cover.jpg")).unwrap();
+    assert_eq!(s.api(&admin, "POST", "/folders/delete", remove).status, 204);
+    assert!(!media.join("New").exists());
+    let trash = s.api(&admin, "GET", "/tracks?filter=trash", Value::Null).ok();
+    assert_eq!(trash["total"], 6);
+    let ids = json!({ "tracks": [trash["tracks"][0]["id"]] });
+    s.api(&admin, "POST", "/tracks/restore", ids).ok();
+    assert_eq!(std::fs::read_dir(media.join("New/Old")).unwrap().count(), 1);
+    s.shut_down();
+}
+
+#[test]
+fn stations_have_folders_of_their_own_and_share_playlists() {
+    let s = Server::new();
+    let admin = s.admin();
+    let lobby = s.station(&admin);
+    let pool =
+        s.api(&admin, "POST", "/stations", json!({ "name": "Pool" })).ok()["id"].as_i64().unwrap();
+    let user = json!({ "name": "p", "password": PASSWORD, "role": "manager", "stations": [pool] });
+    assert_eq!(s.api(&admin, "POST", "/users", user).status, 201);
+    let login = json!({ "name": "p", "password": PASSWORD });
+    let guest = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    let count = |client: &Client, query: &str| {
+        s.api(client, "GET", &format!("/tracks{query}"), Value::Null).ok()["total"].clone()
+    };
+    let track = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0]["id"].clone();
+    assert_eq!(count(&guest, ""), 6, "folders are shared unless somebody limits them");
+
+    let limit = |client: &Client, stations: Value| {
+        let body = json!({ "path": "Songs", "stations": stations });
+        s.api(client, "PUT", "/folders/stations", body).status
+    };
+    assert_eq!(limit(&admin, json!([999])), 422);
+    assert_eq!(limit(&admin, json!([lobby])), 204);
+    assert_eq!(limit(&guest, Value::Null), 403);
+    let status = |client: &Client, method: &str, path: &str, body: Value| {
+        s.api(client, method, path, body).status
+    };
+    let ids = json!({ "tracks": [track] });
+    let into = json!({ "tracks": [track], "folder": "" });
+    let put = json!({ "folder": "Songs", "name": "x.wav", "size": 5 });
+    for (method, path, body) in [
+        ("GET", format!("/tracks/{track}"), Value::Null),
+        ("GET", format!("/tracks/{track}/audio"), Value::Null),
+        ("GET", format!("/tracks/{track}/artwork"), Value::Null),
+        ("GET", format!("/tracks/{track}/waveform"), Value::Null),
+        ("PUT", format!("/tracks/{track}/tags"), json!({ "title": "x" })),
+        ("PUT", format!("/tracks/{track}/name"), json!({ "name": "x.wav" })),
+        ("POST", "/tracks/trash".into(), ids.clone()),
+        ("POST", "/tracks/move".into(), into),
+        ("POST", "/folders/rename".into(), json!({ "from": "Songs", "to": "Mine" })),
+        ("POST", "/folders/delete".into(), json!({ "path": "Songs", "tracks": true })),
+        ("POST", "/folders".into(), json!({ "path": "Songs/New" })),
+        ("POST", "/uploads".into(), put),
+        ("POST", format!("/stations/{pool}/queue"), json!({ "track": track })),
+    ] {
+        assert_eq!(status(&guest, method, &path, body), 404, "{method} {path}");
+    }
+    assert_eq!(count(&guest, ""), 0);
+    assert_eq!(count(&admin, &format!("?station={pool}")), 0);
+    let folders = |client: &Client| s.api(client, "GET", "/folders", Value::Null).ok();
+    assert_eq!(folders(&guest).as_array().unwrap().len(), 1, "only the main folder");
+    assert_eq!(folders(&admin)[1]["stations"], json!([lobby]));
+
+    // The playlists of a station only use its folders.
+    let lists = format!("/stations/{pool}/playlists");
+    let own = s.api(&admin, "POST", &lists, json!({ "name": "Own" })).ok()["id"].clone();
+    let add = |body: &Value| status(&admin, "POST", &format!("{lists}/{own}/tracks"), body.clone());
+    assert_eq!(add(&ids), 422);
+    let body = json!({ "folders": ["Songs"] });
+    assert_eq!(status(&admin, "PUT", &format!("{lists}/{own}/folders"), body), 422);
+    assert_eq!(
+        status(&admin, "POST", &format!("/stations/{pool}/queue"), json!({ "track": track })),
+        422
+    );
+
+    // A folder that somebody creates at the top belongs to their stations.
+    assert_eq!(status(&guest, "POST", "/folders", json!({ "path": "Pool/A" })), 204);
+    assert_eq!(folders(&guest)[1]["stations"], json!([pool]));
+
+    // The playlist of another station can be shared, but not by somebody who does not see it.
+    let source = s.api(&admin, "GET", &format!("/stations/{lobby}/playlists"), Value::Null).ok()[0]
+        ["id"]
+        .clone();
+    let link = json!({ "name": "Shared", "source": source });
+    assert_eq!(status(&guest, "POST", &lists, link.clone()), 404);
+    let linked = s.api(&admin, "POST", &lists, link).ok();
+    assert_eq!((&linked["tracks"], &linked["source"]["station"]), (&json!(6), &json!(lobby)));
+    s.wait("audio", || s.status(&admin, pool)["state"] == "playing");
+    let linked = &linked["id"];
+    assert_eq!(count(&guest, &format!("?playlist={linked}")), 6);
+    assert_eq!(status(&guest, "GET", &format!("/tracks?playlist={source}"), Value::Null), 404);
+    assert_eq!(status(&guest, "GET", &format!("/tracks/{track}"), Value::Null), 200);
+    assert_eq!(status(&guest, "POST", "/tracks/trash", ids.clone()), 404, "listening only");
+    let path = format!("{lists}/{linked}/tracks/remove");
+    assert_eq!(status(&guest, "POST", &path, ids), 409);
+    let gone = format!("/stations/{lobby}/playlists/{source}/tracks/remove");
+    s.api(&admin, "POST", &gone, json!({ "tracks": [] })).ok();
+
+    // Lifting the limit lets the station keep a copy.
+    assert_eq!(limit(&admin, Value::Null), 204);
+    let path = format!("{lists}/{linked}/unlink");
+    let copy = s.api(&guest, "POST", &path, Value::Null).ok();
+    assert_eq!((&copy["source"], &copy["tracks"]), (&Value::Null, &json!(6)));
     s.shut_down();
 }
 

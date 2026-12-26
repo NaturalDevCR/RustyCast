@@ -243,3 +243,74 @@ fn large_libraries_stay_fast() {
     assert_eq!(search(&s, "song 99").len(), 100);
     assert!(time.elapsed().as_millis() < 1500, "{:?}", time.elapsed());
 }
+
+#[test]
+fn folders_and_playlists_of_stations() {
+    let (_dir, s) = store();
+    let a = s.create_station("a", "A").unwrap().id;
+    let b = s.create_station("b", "B").unwrap().id;
+    let own = s.save_file(&file("Own/x.mp3", "X", "x")).unwrap();
+    let deep = s.save_file(&file("Own/Deep/y.mp3", "Y", "y")).unwrap();
+    let common = s.save_file(&file("Owner/z.mp3", "Z", "z")).unwrap();
+    for (i, id) in [own, deep, common].into_iter().enumerate() {
+        s.save_analysis(id, &analysis(i as u8)).unwrap();
+    }
+    s.set_folder_stations("Own", Some(&[a])).unwrap();
+    let make = |station: i64| {
+        let p = s.create_playlist(station, "All", &PlaylistSettings::default()).unwrap().id;
+        s.set_playlist_folders(p, &[String::new()]).unwrap();
+        p
+    };
+    let (pa, pb) = (make(a), make(b));
+    let ids = |p: i64| {
+        let mut ids: Vec<i64> = s.candidates(p).unwrap().iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(ids(pa), [own, deep, common]);
+    assert_eq!(ids(pb), [common]);
+    assert_eq!(s.unusable_tracks(&[own, common], &[b], true).unwrap(), [own]);
+    assert!(s.unusable_tracks(&[own, common], &[a, b], false).unwrap().is_empty());
+    let query = TrackQuery { visible_to: Some(vec![b]), ..Default::default() };
+    assert_eq!(s.tracks(&query).unwrap().1, 1);
+    assert_eq!(s.tracks(&TrackQuery { station: Some(a), ..Default::default() }).unwrap().1, 3);
+
+    let rules = s.folder_rules().unwrap();
+    assert!(rules.allow("", &[b]) && rules.allow("Owner", &[b]) && rules.allow("own/deep", &[a]));
+    assert!(!rules.allow("own/deep", &[b]) && !rules.allow_all("", &[b]));
+
+    // A shared playlist hands over tracks that the other station could not use by itself.
+    let linked = s.create_playlist(b, "Shared", &PlaylistSettings::default()).unwrap().id;
+    s.link_playlist(linked, pa).unwrap();
+    assert_eq!(ids(linked), [own, deep, common]);
+    assert!(s.is_requestable(b, own).unwrap());
+    assert_eq!(s.requestable(b, "", 10, 0).unwrap().1, 3);
+    assert!(s.unusable_tracks(&[own], &[b], true).unwrap().is_empty());
+    assert_eq!(s.unusable_tracks(&[own], &[b], false).unwrap(), [own]);
+    let link = |id: i64| s.playlist(id).unwrap();
+    assert_eq!(link(linked).source.unwrap().playlist, pa);
+    assert_eq!(link(linked).folders, [""]);
+    assert_eq!(link(pa).shared_with[0].station, b);
+    let again = s.create_playlist(b, "Again", &PlaylistSettings::default()).unwrap().id;
+    s.link_playlist(again, linked).unwrap();
+    assert_eq!(link(again).source.unwrap().playlist, pa, "links do not form chains");
+
+    // The limit follows the folder.
+    s.move_folder("Own", "Shelf/Mine").unwrap();
+    assert_eq!(s.folder_rules().unwrap().0["Shelf/Mine"], [a]);
+    assert_eq!(ids(pb), [common]);
+
+    // Without the other playlist, a copy of what the station may use remains.
+    s.unlink_playlist(again).unwrap();
+    s.delete_station(a).unwrap();
+    assert!(link(linked).source.is_none());
+    assert_eq!((ids(linked), ids(again)), (vec![common], vec![common]));
+    assert!(s.folder_rules().unwrap().0["Shelf/Mine"].is_empty(), "still not shared");
+    s.forget_folder("Shelf").unwrap();
+    assert_eq!(s.folder_rules().unwrap().0.len(), 1, "tracks remain inside");
+    for id in [own, deep] {
+        s.forget_track(id).unwrap();
+    }
+    s.forget_folder("Shelf").unwrap();
+    assert!(s.folder_rules().unwrap().0.is_empty());
+}

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::db::{Result, found, unique};
-use crate::stations::MEMBERS;
+use crate::folders::{belongs, members, usable};
 use crate::{Store, StoreError, now};
 
 /// Condition for tracks that can go on air.
@@ -182,6 +182,12 @@ pub struct TrackQuery {
     pub direct: bool,
     /// Only tracks of this playlist.
     pub playlist: Option<i64>,
+    /// Only tracks from folders that this station may use.
+    pub station: Option<i64>,
+    /// Only tracks from folders that one of these stations may use.
+    #[serde(skip)]
+    #[param(ignore)]
+    pub visible_to: Option<Vec<i64>>,
     pub filter: TrackFilter,
     pub sort: TrackSort,
     pub descending: bool,
@@ -202,6 +208,9 @@ pub struct Folder {
     pub path: String,
     /// Tracks directly inside.
     pub tracks: i64,
+    /// The only stations that may use this folder and those inside. Without a value, the folder has
+    /// no limit of its own.
+    pub stations: Option<Vec<i64>>,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -333,9 +342,18 @@ impl Store {
     /// Follows a folder that was renamed on disk.
     pub fn move_folder(&self, from: &str, to: &str) -> Result<()> {
         self.write(|t| {
-            for (table, column) in
-                [("track", "path"), ("track", "folder"), ("playlist_folder", "folder")]
-            {
+            // Left over from an earlier folder with this name.
+            t.execute(
+                "DELETE FROM folder_access WHERE folder = ?1
+                 OR substr(folder, 1, length(?1) + 1) = ?1 || '/'",
+                [to],
+            )?;
+            for (table, column) in [
+                ("track", "path"),
+                ("track", "folder"),
+                ("playlist_folder", "folder"),
+                ("folder_access", "folder"),
+            ] {
                 t.execute(
                     &format!(
                         "UPDATE {table} SET {column} = ?2 || substr({column}, length(?1) + 1)
@@ -481,19 +499,23 @@ impl Store {
             .to_owned(),
         ];
         match q.filter {
-            TrackFilter::Unassigned => conditions.push(
-                "t.id NOT IN (SELECT track FROM playlist_track) AND NOT EXISTS (
-                    SELECT 1 FROM playlist_folder f WHERE f.folder = '' OR t.folder = f.folder
-                    OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/')"
-                    .into(),
-            ),
+            TrackFilter::Unassigned => conditions
+                .push(format!("NOT EXISTS (SELECT 1 FROM playlist p WHERE {})", belongs())),
             TrackFilter::Problems => {
                 conditions.push("(t.missing_since IS NOT NULL OR t.analysis = 'failed')".into())
             }
             TrackFilter::All | TrackFilter::Trash => {}
         }
         if q.playlist.is_some() {
-            from = format!("({MEMBERS}) m JOIN track t ON t.id = m.id");
+            from = format!("({}) m JOIN track t ON t.id = m.id", members());
+        }
+        if let Some(station) = q.station {
+            args.push(Value::Integer(station));
+            conditions.push(usable(&format!("= ?{}", args.len())));
+        }
+        if let Some(stations) = &q.visible_to {
+            args.push(Value::Text(serde_json::to_string(stations)?));
+            conditions.push(usable(&format!("IN (SELECT value FROM json_each(?{}))", args.len())));
         }
         if let Some(query) = fts_query(&q.search) {
             args.push(Value::Text(query));
@@ -547,13 +569,25 @@ impl Store {
         })
     }
 
-    pub fn folders(&self) -> Result<Vec<Folder>> {
+    /// Folders with tracks, and how many are directly inside.
+    pub fn track_folders(&self) -> Result<HashMap<String, i64>> {
         self.read(|c| {
             let mut s = c.prepare_cached(
-                "SELECT folder, count(*) FROM track WHERE trashed_at IS NULL GROUP BY folder ORDER BY folder",
+                "SELECT folder, count(*) FROM track WHERE trashed_at IS NULL GROUP BY folder",
             )?;
-            let rows = s.query_map([], |r| Ok(Folder { path: r.get(0)?, tracks: r.get(1)? }))?;
+            let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Tracks in a folder and in those inside.
+    pub fn tracks_inside(&self, folder: &str) -> Result<Vec<i64>> {
+        self.read(|c| {
+            let mut s = c.prepare(
+                "SELECT id FROM track WHERE trashed_at IS NULL
+                 AND (folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/')",
+            )?;
+            Ok(s.query_map([folder], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -725,7 +759,9 @@ impl Store {
     pub fn playlist_entries(&self, playlist: i64) -> Result<Vec<PlaylistEntry>> {
         self.read(|c| {
             let mut s = c.prepare_cached(
-                "SELECT track, weight FROM playlist_track WHERE playlist = ?1 ORDER BY position",
+                "SELECT track, weight FROM playlist_track
+                 WHERE playlist = (SELECT coalesce(source, id) FROM playlist WHERE id = ?1)
+                 ORDER BY position",
             )?;
             let rows = s.query_map([playlist], |r| {
                 Ok(PlaylistEntry { track: r.get(0)?, weight: r.get(1)? })
@@ -740,8 +776,9 @@ impl Store {
             let mut s = c.prepare_cached(&format!(
                 "SELECT t.id, t.artist, t.title, m.weight,
                     coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0)
-                 FROM ({MEMBERS}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
-                 ORDER BY m.position, t.path"
+                 FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
+                 ORDER BY m.position, t.path",
+                members()
             ))?;
             let rows = s.query_map([playlist], |r| {
                 Ok(Candidate {
@@ -769,14 +806,10 @@ impl Store {
             "FROM track t WHERE {PLAYABLE} AND t.duration IS NOT NULL
              AND (?2 IS NULL OR t.id IN (SELECT rowid FROM track_search WHERE track_search MATCH ?2))
              AND EXISTS (
-                SELECT 1 FROM playlist p
-                LEFT JOIN playlist_track l ON l.playlist = p.id AND l.track = t.id
-                WHERE p.station = ?1 AND p.enabled
+                SELECT 1 FROM playlist p WHERE p.station = ?1 AND p.enabled
                 AND json_extract(p.settings, '$.requestable') AND NOT json_extract(p.settings, '$.jingle')
-                AND (l.track IS NOT NULL OR EXISTS (
-                    SELECT 1 FROM playlist_folder f WHERE f.playlist = p.id
-                    AND (f.folder = '' OR t.folder = f.folder
-                         OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))))"
+                AND {})",
+            belongs()
         );
         self.read(|c| {
             let total = c
@@ -795,14 +828,13 @@ impl Store {
     pub fn is_requestable(&self, station: i64, track: i64) -> Result<bool> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM playlist p JOIN track t ON t.id = ?2
-                 WHERE p.station = ?1 AND p.enabled AND t.duration IS NOT NULL AND t.missing_since IS NULL
-                 AND t.trashed_at IS NULL AND t.analysis != 'failed'
-                 AND json_extract(p.settings, '$.requestable') AND NOT json_extract(p.settings, '$.jingle')
-                 AND (EXISTS (SELECT 1 FROM playlist_track l WHERE l.playlist = p.id AND l.track = t.id)
-                    OR EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = p.id
-                        AND (f.folder = '' OR t.folder = f.folder
-                             OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))))",
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM playlist p JOIN track t ON t.id = ?2
+                     WHERE p.station = ?1 AND p.enabled AND {PLAYABLE} AND t.duration IS NOT NULL
+                     AND json_extract(p.settings, '$.requestable')
+                     AND NOT json_extract(p.settings, '$.jingle') AND {})",
+                    belongs()
+                ),
                 [station, track],
                 |r| r.get(0),
             )?)

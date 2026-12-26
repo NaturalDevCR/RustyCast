@@ -1,154 +1,517 @@
 <script lang="ts">
   import {
+    ArrowUp,
+    ChevronRight,
+    CircleOff,
     Copy as CopyIcon,
+    Ellipsis,
     Folder,
+    FolderInput,
+    FolderOpen,
     FolderPlus,
     FolderUp,
     Headphones,
     ListPlus,
+    Lock,
     Music,
-    Pencil,
+    PencilLine,
     RefreshCw,
+    RotateCcw,
+    ScanSearch,
     Square,
+    Tags,
     Trash2,
+    TriangleAlert,
+    Undo2,
     Upload,
   } from '@lucide/svelte'
+  import { tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import { api, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
-  import { attempt } from '../lib/toast.svelte'
+  import { route } from '../lib/route.svelte'
+  import { attempt, toasts } from '../lib/toast.svelte'
+  import { between, free, join, leaf, limit, movable, parent, trail, tree } from '../lib/tree'
   import { dropped, uploads } from '../lib/upload.svelte'
   import { ask } from '../ui/ask.svelte'
   import Cover from '../ui/Cover.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
-  import Field from '../ui/Field.svelte'
+  import FolderTree from '../ui/FolderTree.svelte'
+  import Menu, { type Entry } from '../ui/Menu.svelte'
   import AddToPlaylist from './AddToPlaylist.svelte'
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
+  import FolderStations from './FolderStations.svelte'
   import TrackDialog from './TrackDialog.svelte'
   import UploadList from './UploadList.svelte'
 
   const manager = $derived(live.can('manager'))
+  /** Whether somebody manages all stations, and not only some. */
+  const everywhere = $derived(
+    manager && (live.can('admin') || live.account?.stations == null) && live.stations.size > 0,
+  )
   const PAGE = 100
+  const VIEWS = {
+    all: Music,
+    unassigned: CircleOff,
+    problems: TriangleAlert,
+    trash: Trash2,
+  }
+  type View = keyof typeof VIEWS
 
-  let folder = $state<string | null>(null)
+  // The address tells what is open, so that the buttons of the browser work.
+  const view = $derived.by(() => {
+    const wanted = route.search.get('view') as View | null
+    return wanted && wanted in VIEWS ? wanted : null
+  })
+  const folder = $derived(view ? '' : (route.search.get('folder') ?? ''))
+  const show = (path: string) =>
+    route.go(path ? `/library?folder=${encodeURIComponent(path)}` : '/library')
+
   let search = $state('')
-  let filter = $state<S['TrackFilter']>('all')
-  let sort = $state<S['TrackSort']>('added')
-  let descending = $state(true)
-  let shown = $state(PAGE)
+  let sort = $state<S['TrackSort']>('title')
+  let descending = $state(false)
   let tracks = $state.raw<S['Track'][] | null>(null)
   let total = $state(0)
-  let folders = $state.raw<S['Folder'][]>([])
-  let missingAll = $state<number>(0)
-  const chosen = new SvelteSet<number>()
-  let dialog = $state<'folder' | 'rename' | 'move' | 'tags' | 'playlist' | 'duplicates' | null>(
-    null,
-  )
+  let list = $state.raw<S['Folder'][]>([])
+  const found = $derived(tree(list))
+  const listing = $derived(!view && !search.trim())
+  const inside = $derived(listing ? (found.get(folder)?.inside ?? []) : [])
+  const allowed = $derived(view ? null : limit(found, folder))
+
+  // Entries are selected by a key: `f:` and a path, or `t:` and a number.
+  const chosen = new SvelteSet<string>()
+  const keys = $derived([
+    ...inside.map((b) => `f:${b.path}`),
+    ...(tracks ?? []).map((x) => `t:${x.id}`),
+  ])
+  const folders = $derived([...chosen].filter((k) => k[0] === 'f').map((k) => k.slice(2)))
+  const ids = $derived([...chosen].filter((k) => k[0] === 't').map((k) => Number(k.slice(2))))
+  let anchor = $state('')
+
+  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | null>(null)
   let open = $state.raw<S['Track'] | null>(null)
-  let text = $state('')
+  let menu = $state.raw<{ x: number; y: number; entries: Entry[] } | null>(null)
+  /** The entry whose name is being changed. */
+  let naming = $state('')
   let hovering = $state(false)
   let run = 0
 
-  async function load() {
+  async function load(more = 0) {
     const mine = ++run
+    const wanted = Math.max(PAGE, (tracks?.length ?? 0) + more)
     const query = {
       search,
-      folder: folder ?? undefined,
-      filter,
+      ...(view ? { filter: view } : { folder, direct: listing }),
       sort,
       descending,
-      limit: Math.min(shown, 500),
     }
-    const page = await ok(api.GET('/api/v1/tracks', { params: { query } })).catch(() => null)
-    if (mine !== run || !page) return
-    tracks = page.tracks
-    total = page.total
-    const here = new Set(page.tracks.map((x) => x.id))
-    for (const id of chosen) if (!here.has(id)) chosen.delete(id)
+    let all: S['Track'][] = []
+    let count = 0
+    do {
+      const part = { ...query, offset: all.length, limit: Math.min(500, wanted - all.length) }
+      const page = await ok(api.GET('/api/v1/tracks', { params: { query: part } })).catch(
+        () => null,
+      )
+      if (mine !== run || !page) return
+      all = all.concat(page.tracks)
+      count = page.total
+      if (!page.tracks.length) break
+    } while (all.length < Math.min(wanted, count))
+    tracks = all
+    total = count
   }
+  const loadFolders = async () => {
+    list = await ok(api.GET('/api/v1/folders'))
+  }
+  const reload = async () => {
+    await Promise.all([load(), loadFolders()])
+  }
+
   $effect(() => {
-    void [folder, filter, sort, descending, shown, live.libraryVersion]
-    void search
-    const timer = setTimeout(load, 120)
+    // Another place: nothing of the old one remains.
+    void [folder, view]
+    tracks = null
+    chosen.clear()
+    naming = ''
+  })
+  $effect(() => {
+    void [view, sort, descending, live.libraryVersion, folder]
+    const timer = setTimeout(load, search ? 120 : 0)
     return () => clearTimeout(timer)
   })
   $effect(() => {
     void live.libraryVersion
-    ok(api.GET('/api/v1/folders')).then((x) => (folders = x), console.error)
+    loadFolders().catch(console.error)
   })
+  $effect(() => {
+    const here = new Set(keys)
+    if (tracks) for (const key of chosen) if (!here.has(key)) chosen.delete(key)
+  })
+  /** Loads more as soon as the end of the list comes into view. */
+  function endless(node: HTMLElement) {
+    const observer = new IntersectionObserver(([e]) => e?.isIntersecting && load(200), {
+      rootMargin: '600px',
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }
 
   const work = (f: () => Promise<unknown>, done?: string) =>
     attempt(async () => {
-      await f()
-      chosen.clear()
-      dialog = null
-      await load()
+      try {
+        await f()
+        dialog = null
+      } finally {
+        await reload()
+      }
     }, done)
-  const ids = () => ({ body: { tracks: [...chosen] } })
 
-  async function trash() {
-    if (await ask(t('library.trash_ask', { n: chosen.size }), t('library.trash')))
-      await work(() => ok(api.POST('/api/v1/tracks/trash', ids())))
+  // ----- Selection
+  function select(key: string, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
+    if (e.shiftKey && anchor) {
+      if (!e.ctrlKey && !e.metaKey) chosen.clear()
+      for (const k of between(keys, anchor, key)) chosen.add(k)
+      return
+    }
+    anchor = key
+    if (e.ctrlKey || e.metaKey) return toggle(key)
+    chosen.clear()
+    chosen.add(key)
   }
-  async function purge() {
-    if (await ask(t('library.purge_ask', { n: chosen.size }), t('library.purge')))
-      await work(() => ok(api.POST('/api/v1/tracks/purge', ids())))
+  const toggle = (key: string) => (chosen.has(key) ? chosen.delete(key) : chosen.add(key))
+  function enter(key: string) {
+    if (key[0] === 'f') show(key.slice(2))
+    else open = tracks?.find((x) => `t:${x.id}` === key) ?? null
   }
-  async function deleteFolder() {
-    const path = folder!
-    if (!(await ask(t('folder.delete_ask', { name: path }), t('delete')))) return
-    if (await work(() => ok(api.POST('/api/v1/folders/delete', { body: { path } })))) folder = null
+  let touched = false
+  function click(e: MouseEvent, key: string) {
+    if ((e.target as Element).closest('[data-own]')) return
+    // A finger or the keyboard opens at once. The mouse selects first.
+    if (e.detail === 0 || (touched && !chosen.size)) enter(key)
+    else if (touched) toggle(key)
+    else select(key, e)
   }
-  async function submit(e: SubmitEvent) {
+  const row = (key: string) =>
+    document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)
+
+  function press(e: KeyboardEvent) {
+    const target = e.target as Element
+    if (target.closest('input, select, textarea, dialog, [role=menu]')) return
+    const command = e.ctrlKey || e.metaKey
+    const act: Record<string, () => void> = {
+      ArrowDown: () => step(1, e),
+      ArrowUp: () => (e.altKey || e.metaKey ? up() : step(-1, e)),
+      Backspace: () => (e.metaKey ? remove() : up()),
+      Delete: remove,
+      F2: () => chosen.size === 1 && rename([...chosen][0]!),
+      Escape: () => chosen.clear(),
+    }
+    if (command && e.key === 'a') act.a = () => keys.forEach((k) => chosen.add(k))
+    if (command && e.key === 'z' && undo) act.z = back
+    const f = act[e.key]
+    if (!f || (target.closest('aside') && e.key.startsWith('Arrow'))) return
     e.preventDefault()
-    const name = text.trim()
-    if (dialog === 'folder') {
-      const path = folder ? `${folder}/${name}` : name
-      await work(() => ok(api.POST('/api/v1/folders', { body: { path } })))
-      folders = await ok(api.GET('/api/v1/folders'))
-    } else {
-      const from = folder!
-      const to = [...from.split('/').slice(0, -1), name].join('/')
-      if (await work(() => ok(api.POST('/api/v1/folders/rename', { body: { from, to } }))))
-        folder = to
+    f()
+  }
+  function step(by: number, e: KeyboardEvent) {
+    const from = (document.activeElement?.closest('[data-key]') as HTMLElement | null)?.dataset.key
+    const at = keys.indexOf(from ?? anchor)
+    const next = keys[Math.max(0, Math.min(keys.length - 1, at + by))]
+    if (!next) return
+    const start = anchor || next
+    select(next, { shiftKey: e.shiftKey, ctrlKey: false, metaKey: false })
+    if (e.shiftKey) anchor = start
+    row(next)?.querySelector<HTMLElement>('[data-name]')?.focus()
+  }
+  const up = () => {
+    if (!view && folder) show(parent(folder))
+  }
+
+  // ----- Moving. The last move can be taken back.
+  type Move = { tracks: number[]; folders: string[] }
+  let undo = $state.raw<(() => Promise<void>) | null>(null)
+  const place = (path: string) => leaf(path) || t('library.root')
+
+  async function transfer(what: Move, to: string) {
+    const from = new Map<string, number[]>()
+    for (const id of what.tracks) {
+      const path = tracks?.find((x) => x.id === id)?.path
+      if (path === undefined || parent(path) === to) continue
+      from.set(parent(path), [...(from.get(parent(path)) ?? []), id])
+    }
+    const moving = [...from.values()].flat()
+    // A folder takes the selected ones inside along.
+    const dirs = what.folders.filter((f) => !what.folders.some((o) => f.startsWith(`${o}/`)))
+    if (!movable(dirs, to) || !(moving.length + dirs.length)) return
+    await work(
+      async () => {
+        const done: string[] = []
+        undo = async () => {
+          for (const f of done)
+            await ok(
+              api.POST('/api/v1/folders/rename', { body: { from: join(to, leaf(f)), to: f } }),
+            )
+          for (const [folder, ids] of from)
+            await ok(api.POST('/api/v1/tracks/move', { body: { tracks: ids, folder } }))
+        }
+        for (const f of dirs) {
+          const body = { from: f, to: join(to, leaf(f)) }
+          await ok(api.POST('/api/v1/folders/rename', { body }))
+          done.push(f)
+        }
+        if (moving.length)
+          await ok(api.POST('/api/v1/tracks/move', { body: { tracks: moving, folder: to } }))
+        chosen.clear()
+      },
+      t('library.moved', { n: moving.length + dirs.length, folder: place(to) }),
+    )
+  }
+  const back = () => {
+    const f = undo
+    undo = null
+    if (f) work(f, t('schedule.undone'))
+  }
+
+  // ----- Dragging
+  const KIND = 'application/x-rustycast'
+  let dragged: Move | null = null
+  let badge = $state<HTMLElement>()
+
+  /** What moves when an entry is dragged: the selection, or only the entry. */
+  function grab(key: string): (node: HTMLElement) => () => void {
+    return (node) => {
+      if (!manager || view === 'trash') return () => {}
+      node.draggable = true
+      const start = (e: DragEvent) => {
+        if (naming || !e.dataTransfer) return e.preventDefault()
+        if (!keys.includes(key)) dragged = { tracks: [], folders: [key.slice(2)] }
+        else {
+          if (!chosen.has(key)) select(key, { shiftKey: false, ctrlKey: false, metaKey: false })
+          dragged = { tracks: ids, folders }
+        }
+        const n = dragged.tracks.length + dragged.folders.length
+        const only = dragged.folders[0] ?? tracks?.find((x) => x.id === dragged?.tracks[0])?.title
+        badge!.textContent = n === 1 && only ? leaf(only) : t('library.items', { n })
+        e.dataTransfer.effectAllowed = 'move'
+        e.dataTransfer.setData(KIND, '')
+        e.dataTransfer.setDragImage(badge!, -12, -8)
+      }
+      const end = () => (dragged = null)
+      node.addEventListener('dragstart', start)
+      node.addEventListener('dragend', end)
+      return () => {
+        node.removeEventListener('dragstart', start)
+        node.removeEventListener('dragend', end)
+      }
     }
   }
-  const move = (to: string) =>
-    work(() => ok(api.POST('/api/v1/tracks/move', { body: { tracks: [...chosen], folder: to } })))
-
+  /** A place for entries of this page and for files of the computer. */
+  function target(path: string): (node: HTMLElement) => () => void {
+    return (node) => {
+      let depth = 0
+      const fits = (e: DragEvent) =>
+        manager &&
+        (dragged
+          ? movable(dragged.folders, path) &&
+            (dragged.tracks.length === 0 || path !== folder || !!view || !listing)
+          : !!e.dataTransfer?.types.includes('Files'))
+      const mark = (on: boolean) => node.toggleAttribute('data-over', on)
+      const over = (e: DragEvent) => {
+        if (!fits(e)) return
+        e.preventDefault()
+        e.stopPropagation()
+        hovering = false
+        e.dataTransfer!.dropEffect = dragged ? 'move' : 'copy'
+        mark(true)
+      }
+      const enter = () => void depth++
+      const leave = () => {
+        if (--depth <= 0) mark(false)
+      }
+      const drop = async (e: DragEvent) => {
+        depth = 0
+        mark(false)
+        if (!fits(e)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (dragged) await transfer(dragged, path)
+        else uploads.add(await dropped(e.dataTransfer!), path)
+      }
+      node.addEventListener('dragenter', enter)
+      node.addEventListener('dragover', over)
+      node.addEventListener('dragleave', leave)
+      node.addEventListener('drop', drop)
+      return () => {
+        node.removeEventListener('dragenter', enter)
+        node.removeEventListener('dragover', over)
+        node.removeEventListener('dragleave', leave)
+        node.removeEventListener('drop', drop)
+      }
+    }
+  }
   function pick(input: HTMLInputElement) {
     const files = [...(input.files ?? [])].map((file) => ({
       file,
       path: file.webkitRelativePath || file.name,
     }))
-    uploads.add(files, folder ?? '')
+    uploads.add(files, folder)
     input.value = ''
   }
-  async function drop(e: DragEvent) {
-    e.preventDefault()
-    hovering = false
-    if (manager && e.dataTransfer) uploads.add(await dropped(e.dataTransfer), folder ?? '')
+
+  // ----- Names
+  async function rename(key: string) {
+    if (!manager || view === 'trash') return
+    if (!keys.includes(key)) show(parent(key.slice(2)))
+    await tick()
+    chosen.clear()
+    chosen.add(key)
+    naming = key
   }
+  const nameOf = (key: string) =>
+    key[0] === 'f' ? leaf(key.slice(2)) : leaf(tracks?.find((x) => `t:${x.id}` === key)?.path ?? '')
+  /** Selects the name without its ending. */
+  function edit(node: HTMLInputElement) {
+    node.focus()
+    const dot = naming[0] === 't' ? node.value.lastIndexOf('.') : -1
+    node.setSelectionRange(0, dot > 0 ? dot : node.value.length)
+  }
+  async function named(input: HTMLInputElement, save: boolean) {
+    const key = naming
+    naming = ''
+    const name = input.value.trim()
+    if (!key || !save || !name || name === nameOf(key))
+      return row(key)?.querySelector<HTMLElement>('[data-name]')?.focus()
+    if (key[0] === 'f') {
+      const from = key.slice(2)
+      const to = join(parent(from), name)
+      const body = { from, to }
+      if (await work(() => ok(api.POST('/api/v1/folders/rename', { body })))) chosen.add(`f:${to}`)
+    } else {
+      const params = { path: { track: Number(key.slice(2)) } }
+      await work(() => ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } })))
+    }
+  }
+  async function create() {
+    const into = folder
+    const name = free(t('folder.new'), found.get(into)?.inside.map((b) => leaf(b.path)) ?? [])
+    const path = join(into, name)
+    if (view || !listing) show(into)
+    search = ''
+    if (await work(() => ok(api.POST('/api/v1/folders', { body: { path } })))) rename(`f:${path}`)
+  }
+
+  // ----- Everything else
+  async function remove() {
+    if (!manager || !chosen.size) return
+    if (view === 'trash') return purge()
+    const songs = ids
+    const dirs = folders
+    const n = songs.length + dirs.reduce((sum, f) => sum + (found.get(f)?.total ?? 0), 0)
+    if (n && !(await ask(t('library.trash_ask', { n }), t('library.trash')))) return
+    await work(async () => {
+      if (songs.length) await ok(api.POST('/api/v1/tracks/trash', { body: { tracks: songs } }))
+      for (const path of dirs)
+        await ok(api.POST('/api/v1/folders/delete', { body: { path, tracks: true } }))
+      undo = null
+      if (dirs.some((f) => folder === f || folder.startsWith(`${f}/`))) show(parent(dirs[0]!))
+    })
+  }
+  async function purge() {
+    const body = { tracks: ids }
+    if (await ask(t('library.purge_ask', { n: ids.length }), t('library.purge')))
+      await work(() => ok(api.POST('/api/v1/tracks/purge', { body })))
+  }
+
+  /** What can be done with the selection. */
+  const actions = $derived.by((): Entry[] => {
+    if (!manager || !chosen.size) return []
+    const body = { tracks: ids }
+    if (view === 'trash')
+      return [
+        {
+          label: t('library.restore'),
+          icon: RotateCcw,
+          run: () => work(() => ok(api.POST('/api/v1/tracks/restore', { body }))),
+        },
+        { label: t('library.purge'), icon: Trash2, bad: true, run: purge },
+      ]
+    const one = chosen.size === 1 ? [...chosen][0]! : null
+    const songs = !folders.length
+    return [
+      { label: t('library.to_playlist'), icon: ListPlus, run: () => (dialog = 'playlist') },
+      { label: t('library.move_to'), icon: FolderInput, run: () => (dialog = 'move') },
+      ...(one ? [{ label: t('rename'), icon: PencilLine, run: () => rename(one) }] : []),
+      ...(songs
+        ? [
+            { label: t('library.tags'), icon: Tags, run: () => (dialog = 'tags') },
+            {
+              label: t('library.analyze'),
+              icon: ScanSearch,
+              run: () => work(() => ok(api.POST('/api/v1/tracks/analyze', { body }))),
+            },
+          ]
+        : []),
+      ...(one && !songs && everywhere
+        ? [{ label: t('folder.stations'), icon: Lock, run: () => (dialog = 'stations') }]
+        : []),
+      { label: t('library.trash'), icon: Trash2, bad: true, run: remove },
+    ]
+  })
+  async function context(e: MouseEvent, key: string) {
+    e.preventDefault()
+    if (!chosen.has(key)) {
+      chosen.clear()
+      chosen.add(key)
+      anchor = key
+    }
+    await tick()
+    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    // The keyboard has no position.
+    const [x, y] = e.clientX || e.clientY ? [e.clientX, e.clientY] : [box.left, box.bottom]
+    const first = {
+      label: t('open'),
+      icon: key[0] === 'f' ? FolderOpen : Music,
+      run: () => enter(key),
+    }
+    menu = { x, y, entries: [first, ...actions] }
+  }
+  /** In the tree, a folder is not part of the selection until its menu opens. */
+  async function treeMenu(e: MouseEvent, path: string) {
+    e.preventDefault()
+    const [x, y] = [e.clientX, e.clientY]
+    if (view || parent(path) !== folder || !listing) {
+      search = ''
+      show(parent(path))
+      await tick()
+    }
+    chosen.clear()
+    chosen.add(`f:${path}`)
+    await tick()
+    menu = {
+      x,
+      y,
+      entries: [{ label: t('open'), icon: FolderOpen, run: () => show(path) }, ...actions],
+    }
+  }
+
   function order(by: S['TrackSort']) {
     if (sort === by) descending = !descending
     else [sort, descending] = [by, by === 'added']
   }
-  function show(to: string | null) {
-    folder = to
-    shown = PAGE
-    chosen.clear()
-  }
-  const all = $derived(!!tracks?.length && tracks.every((x) => chosen.has(x.id)))
-  $effect(() => {
-    missingAll = live.library?.missing ?? 0
-  })
-  const filters: S['TrackFilter'][] = ['all', 'unassigned', 'problems', 'trash']
+  const names = (stations: number[]) =>
+    stations
+      .map((s) => live.stations.get(s)?.name)
+      .filter(Boolean)
+      .join(', ') || '–'
+  const count = (n: number) => t('tracks.n', { n })
 </script>
+
+<svelte:window onkeydown={press} />
 
 {#snippet head(by: S['TrackSort'], label: string, extra = '')}
   <th class={extra} aria-sort={sort === by ? (descending ? 'descending' : 'ascending') : undefined}>
@@ -158,28 +521,83 @@
   </th>
 {/snippet}
 
+{#snippet check(key: string, label: string)}
+  {#if manager}
+    <td class="w-0 pr-0!" data-own>
+      <input
+        type="checkbox"
+        class="align-middle {chosen.size
+          ? ''
+          : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100'}"
+        aria-label={label}
+        checked={chosen.has(key)}
+        onclick={(e) => {
+          if (e.shiftKey) select(key, { shiftKey: true, ctrlKey: true, metaKey: false })
+          else {
+            toggle(key)
+            anchor = key
+          }
+        }}
+      />
+    </td>
+  {/if}
+{/snippet}
+
+{#snippet namer(key: string)}
+  <input
+    class="input min-h-8!"
+    aria-label={t('name')}
+    value={nameOf(key)}
+    maxlength="200"
+    data-own
+    {@attach edit}
+    onkeydown={(e) => {
+      e.stopPropagation()
+      if (e.key === 'Enter' || e.key === 'Escape') named(e.currentTarget, e.key === 'Enter')
+    }}
+    onblur={(e) => naming === key && named(e.currentTarget, true)}
+  />
+{/snippet}
+
+{#snippet more(key: string, label: string)}
+  {#if manager}
+    <button
+      class="icon-btn"
+      data-own
+      aria-label="{t('actions')}: {label}"
+      onclick={(e) => context(e, key)}
+    >
+      <Ellipsis size={18} />
+    </button>
+  {/if}
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="grid gap-5"
   ondragover={(e) => {
-    if (!manager || !e.dataTransfer?.types.includes('Files')) return
+    if (!manager || view || !e.dataTransfer?.types.includes('Files')) return
     e.preventDefault()
     hovering = true
   }}
-  ondragleave={(e) => e.target === e.currentTarget && (hovering = false)}
-  ondrop={drop}
+  ondragleave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && (hovering = false)}
+  ondrop={async (e) => {
+    hovering = false
+    if (!manager || view || dragged || !e.dataTransfer?.types.includes('Files')) return
+    e.preventDefault()
+    uploads.add(await dropped(e.dataTransfer), folder)
+  }}
 >
   <header class="flex flex-wrap items-center gap-3">
     <div class="grow">
       <h1>{t('nav.library')}</h1>
-      {#if live.library}
+      {#if live.library && (everywhere || live.can('admin'))}
         <p class="hint">
-          {t('tracks.n', { n: live.library.tracks })} · {span(live.library.seconds)} · {bytes(
-            live.library.bytes,
-          )}
+          {count(live.library.tracks)} · {span(live.library.seconds)} · {bytes(live.library.bytes)}
           {#if live.library.pending}
             · {t('library.pending', { n: live.library.pending })}{/if}
-          {#if missingAll}· {t('library.missing', { n: missingAll })}{/if}
+          {#if live.library.missing}
+            · {t('library.missing', { n: live.library.missing })}{/if}
         </p>
       {/if}
     </div>
@@ -218,274 +636,326 @@
     {/if}
   </header>
 
-  {#if hovering}
-    <p class="rounded-lg border-2 border-dashed border-accent p-6 text-center text-lg">
-      {t('upload.drop', { folder: folder || t('library.root') })}
-    </p>
-  {/if}
   <UploadList />
 
-  <div class="grid items-start gap-5 lg:grid-cols-[15rem_minmax(0,1fr)]">
-    <aside class="grid gap-2">
-      <select
-        class="input lg:hidden"
-        aria-label={t('folders')}
-        value={folder ?? '-'}
-        onchange={(e) => show(e.currentTarget.value === '-' ? null : e.currentTarget.value)}
-      >
-        <option value="-">{t('library.all')}</option>
-        {#each folders as f (f.path)}<option value={f.path}>
-            {f.path || t('library.root')}
-          </option>{/each}
-      </select>
-      <nav class="max-lg:hidden" aria-label={t('folders')}>
-        <button
-          class="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left {folder === null
-            ? 'bg-ink/8 font-medium'
-            : 'hover:bg-panel'}"
-          onclick={() => show(null)}
-        >
-          <Music size={16} />{t('library.all')}
-        </button>
-        {#each folders as f (f.path)}
-          <button
-            class="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left {folder ===
-            f.path
-              ? 'bg-ink/8 font-medium'
-              : 'hover:bg-panel'}"
-            style:padding-left="{0.5 + (f.path ? f.path.split('/').length - 1 : 0)}rem"
-            onclick={() => show(f.path)}
-          >
-            <Folder size={16} class="shrink-0" />
-            <span class="grow truncate">{f.path.split('/').at(-1) || t('library.root')}</span>
-            <span class="num hint">{f.tracks || ''}</span>
-          </button>
-        {/each}
+  <div class="panel grid items-start lg:grid-cols-[15rem_minmax(0,1fr)]">
+    <aside
+      class="grid content-start gap-3 p-2 max-lg:hidden lg:sticky lg:top-0 lg:max-h-dvh lg:self-stretch lg:overflow-y-auto lg:border-r lg:border-line"
+    >
+      <nav aria-label={t('folders')}>
+        <FolderTree
+          root={found.get('')!}
+          current={view ? null : folder}
+          onpick={show}
+          drop={target}
+          drag={(path) => grab(`f:${path}`)}
+          onmenu={treeMenu}
+        />
       </nav>
-      {#if manager}
-        <div class="flex flex-wrap gap-1">
-          <button class="btn btn-quiet px-2!" onclick={() => ((text = ''), (dialog = 'folder'))}>
-            <FolderPlus size={18} />{t('folder.new')}
-          </button>
-          {#if folder}
-            <button
-              class="icon-btn"
-              aria-label={t('folder.rename')}
-              title={t('folder.rename')}
-              onclick={() => ((text = folder!.split('/').at(-1)!), (dialog = 'rename'))}
-            >
-              <Pencil size={18} />
-            </button>
-            <button
-              class="icon-btn"
-              aria-label={t('folder.delete')}
-              title={t('folder.delete')}
-              onclick={deleteFolder}
-            >
-              <Trash2 size={18} />
-            </button>
-          {/if}
-        </div>
-      {/if}
+      <nav class="grid border-t border-line pt-2" aria-label={t('filter')}>
+        {@render views()}
+      </nav>
     </aside>
 
-    <div class="grid min-w-0 gap-3">
-      <div class="flex flex-wrap gap-2">
+    <div
+      class="grid min-h-96 min-w-0 content-start {hovering
+        ? 'rounded-xl outline-2 -outline-offset-2 outline-accent'
+        : ''}"
+    >
+      <div class="flex flex-wrap items-center gap-2 border-b border-line p-2">
+        <button
+          class="icon-btn"
+          disabled={!!view || !folder}
+          aria-label={t('folder.up')}
+          title={t('folder.up')}
+          onclick={up}
+        >
+          <ArrowUp size={18} />
+        </button>
+        <nav
+          class="flex min-w-0 grow basis-40 flex-wrap items-center text-sm"
+          aria-label={t('folder.path')}
+        >
+          {#if view}
+            <h2 class="px-1.5">{t(`filter.${view}`)}</h2>
+          {:else}
+            {#each trail(folder) as path (path)}
+              {#if path}<ChevronRight size={14} class="shrink-0 text-soft" />{/if}
+              <button
+                class="max-w-52 truncate rounded-md px-1.5 py-1 hover:bg-ink/8 data-over:bg-accent-soft data-over:outline-2 data-over:outline-accent {path ===
+                folder
+                  ? 'font-semibold'
+                  : 'text-soft'}"
+                aria-current={path === folder ? 'location' : undefined}
+                {@attach target(path)}
+                onclick={() => show(path)}
+              >
+                {place(path)}
+              </button>
+            {/each}
+            {#if allowed}
+              <span class="tag ml-2 gap-1" title={t('folder.stations')}>
+                <Lock size={12} />{names(allowed)}
+              </span>
+            {/if}
+          {/if}
+        </nav>
+        {#if undo}
+          <button class="btn" onclick={back}><Undo2 size={16} />{t('schedule.undo')}</button>
+        {/if}
+        {#if manager}
+          <button class="btn" onclick={create}><FolderPlus size={18} />{t('folder.new')}</button>
+        {/if}
         <input
           type="search"
-          class="input grow basis-60"
+          class="input grow basis-52 lg:w-60! lg:grow-0"
           placeholder={t('library.search')}
           aria-label={t('library.search')}
           bind:value={search}
         />
-        <select
-          class="input w-auto!"
-          aria-label={t('filter')}
-          bind:value={() => filter, (v) => ((filter = v), chosen.clear())}
-        >
-          {#each filters as f (f)}<option value={f}>{t(`filter.${f}`)}</option>{/each}
-        </select>
       </div>
-
-      {#if chosen.size}
-        <div
-          class="sticky top-14 z-10 flex flex-wrap items-center gap-2 rounded-lg border border-accent bg-raised px-3 py-2 lg:top-3"
-          role="toolbar"
-          aria-label={t('library.selection')}
+      <nav class="flex gap-1 overflow-x-auto border-b border-line p-1 lg:hidden">
+        <button
+          class="flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-sm {view
+            ? 'text-soft'
+            : 'bg-ink/8 font-medium'}"
+          onclick={() => show('')}
         >
-          <strong class="mr-2">{t('library.selected', { n: chosen.size })}</strong>
-          {#if filter === 'trash'}
-            <button
-              class="btn"
-              onclick={() => work(() => ok(api.POST('/api/v1/tracks/restore', ids())))}
-            >
-              {t('library.restore')}
-            </button>
-            <button class="btn btn-bad" onclick={purge}>{t('library.purge')}</button>
-          {:else}
-            <button class="btn" onclick={() => (dialog = 'playlist')}>
-              <ListPlus size={18} />{t('library.to_playlist')}
-            </button>
-            <button class="btn" onclick={() => (dialog = 'tags')}>{t('library.tags')}</button>
-            <button class="btn" onclick={() => (dialog = 'move')}>{t('library.move')}</button>
-            <button
-              class="btn"
-              onclick={() => work(() => ok(api.POST('/api/v1/tracks/analyze', ids())))}
-            >
-              {t('library.analyze')}
-            </button>
-            <button class="btn btn-bad" onclick={trash}>
-              <Trash2 size={18} />{t('library.trash')}
-            </button>
-          {/if}
-        </div>
-      {/if}
+          <Folder size={16} />{t('folders')}
+        </button>
+        {@render views()}
+      </nav>
 
-      <div class="panel overflow-x-auto">
-        <table class="table">
+      <div class="overflow-x-auto" onpointerdown={(e) => (touched = e.pointerType !== 'mouse')}>
+        <table class="table select-none">
           <thead>
             <tr>
               {#if manager}
-                <th class="w-0">
+                <th class="w-0 pr-0!">
                   <input
                     type="checkbox"
                     class="align-middle"
                     aria-label={t('library.select_all')}
-                    checked={all}
+                    checked={!!keys.length && chosen.size === keys.length}
+                    indeterminate={chosen.size > 0 && chosen.size < keys.length}
                     onchange={() =>
-                      all ? chosen.clear() : tracks?.forEach((x) => chosen.add(x.id))}
+                      chosen.size ? chosen.clear() : keys.forEach((k) => chosen.add(k))}
                   />
                 </th>
               {/if}
-              {@render head('title', t('track.title'))}
-              {@render head('album', t('track.album'), 'max-xl:hidden')}
-              {@render head('duration', t('duration'), 'text-right!')}
+              {@render head('title', t('name'))}
+              {@render head('path', t('file'), 'max-xl:hidden')}
+              {@render head('duration', t('duration'), 'text-right! max-sm:hidden')}
               <th class="text-right! max-md:hidden">LUFS</th>
-              {@render head('added', t('track.added'), 'max-xl:hidden')}
+              {@render head('added', t('track.added'), 'max-2xl:hidden')}
               <th class="w-0"></th>
             </tr>
           </thead>
           <tbody>
+            {#each inside as b (b.path)}
+              {const key = $derived(`f:${b.path}`)}
+              <tr
+                data-key={key}
+                class="group data-over:bg-accent-soft! data-over:outline-2 data-over:-outline-offset-2 data-over:outline-accent {chosen.has(
+                  key,
+                )
+                  ? 'bg-ink/8!'
+                  : ''}"
+                {@attach target(b.path)}
+                {@attach grab(key)}
+                onclick={(e) => click(e, key)}
+                ondblclick={(e) => !(e.target as Element).closest('[data-own]') && show(b.path)}
+                oncontextmenu={(e) => context(e, key)}
+              >
+                {@render check(key, leaf(b.path))}
+                <td class="max-w-0 min-w-40 md:w-1/2">
+                  <div class="flex items-center gap-3">
+                    <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-ink/6">
+                      <Folder size={20} class="fill-accent/25 text-accent" />
+                    </span>
+                    {#if naming === key}{@render namer(key)}{:else}
+                      <button class="min-w-0 grow text-left" data-name>
+                        <span class="block truncate font-medium">{leaf(b.path)}</span>
+                        <span class="hint flex items-center gap-2 truncate">
+                          {count(b.total)}
+                          {#if b.stations}
+                            <span class="tag gap-1"><Lock size={11} />{names(b.stations)}</span>
+                          {/if}
+                        </span>
+                      </button>
+                    {/if}
+                  </div>
+                </td>
+                <td class="max-xl:hidden"></td>
+                <td class="max-sm:hidden"></td>
+                <td class="max-md:hidden"></td>
+                <td class="max-2xl:hidden"></td>
+                <td class="text-right">{@render more(key, leaf(b.path))}</td>
+              </tr>
+            {/each}
             {#each tracks ?? [] as track (track.id)}
-              <tr class={chosen.has(track.id) ? 'bg-ink/8' : ''}>
-                {#if manager}
-                  <td>
-                    <input
-                      type="checkbox"
-                      class="align-middle"
-                      aria-label={track.title}
-                      checked={chosen.has(track.id)}
-                      onchange={() =>
-                        chosen.has(track.id) ? chosen.delete(track.id) : chosen.add(track.id)}
-                    />
-                  </td>
-                {/if}
-                <td class="max-w-0 min-w-40 md:w-3/5">
-                  <button
-                    class="flex w-full items-center gap-3 text-left"
-                    onclick={() => (open = track)}
-                    title={track.path}
-                  >
+              {const key = $derived(`t:${track.id}`)}
+              {const playing = $derived(monitor.track?.id === track.id)}
+              <tr
+                data-key={key}
+                class="group {chosen.has(key) ? 'bg-ink/8!' : ''}"
+                {@attach grab(key)}
+                onclick={(e) => click(e, key)}
+                ondblclick={(e) => !(e.target as Element).closest('[data-own]') && enter(key)}
+                oncontextmenu={(e) => context(e, key)}
+              >
+                {@render check(key, track.title)}
+                <td class="max-w-0 min-w-40 md:w-1/2">
+                  <div class="flex items-center gap-3">
                     <Cover
                       src={track.has_artwork ? `/api/v1/tracks/${track.id}/artwork` : null}
                       seed={track.artist || track.title}
                       size="size-10"
                     />
-                    <span class="min-w-0">
-                      <span class="block truncate font-medium">{track.title}</span>
-                      <span class="hint block truncate">
-                        {track.artist || '–'}
-                        {#if track.missing}<span class="tag border-warn!">
-                            {t('track.missing')}
-                          </span>{/if}
-                        {#if track.analysis === 'failed'}<span class="tag border-warn!">
-                            {t('track.failed')}
-                          </span>{:else if track.analysis === 'pending'}<span class="tag">
-                            {t('track.pending')}
-                          </span>{/if}
-                      </span>
-                    </span>
-                  </button>
+                    {#if naming === key}{@render namer(key)}{:else}
+                      <button class="min-w-0 grow text-left" data-name title={track.path}>
+                        <span class="block truncate font-medium">{track.title}</span>
+                        <span class="hint block truncate">
+                          {track.artist || '–'}{track.album ? ` · ${track.album}` : ''}
+                          {#if track.missing}<span class="tag">{t('track.missing')}</span>{/if}
+                          {#if track.analysis === 'failed'}
+                            <span class="tag">{t('track.failed')}</span>
+                          {:else if track.analysis === 'pending'}
+                            <span class="tag">{t('track.pending')}</span>
+                          {/if}
+                        </span>
+                      </button>
+                    {/if}
+                  </div>
                 </td>
-                <td class="max-w-40 truncate text-soft max-xl:hidden">{track.album}</td>
-                <td class="num text-right">{clock(track.duration)}</td>
+                <td class="max-w-0 text-soft max-xl:hidden xl:w-1/4">
+                  <span class="block truncate">{leaf(track.path)}</span>
+                  {#if !listing && view !== 'trash'}
+                    <button
+                      class="block max-w-full truncate text-xs hover:underline"
+                      data-own
+                      onclick={() => {
+                        search = ''
+                        show(parent(track.path))
+                      }}
+                    >
+                      {parent(track.path) || t('library.root')}
+                    </button>
+                  {/if}
+                </td>
+                <td class="num text-right max-sm:hidden">{clock(track.duration)}</td>
                 <td class="num text-right text-soft max-md:hidden">
                   {track.lufs?.toFixed(1) ?? '–'}
                 </td>
-                <td class="num whitespace-nowrap text-soft max-xl:hidden">
+                <td class="num whitespace-nowrap text-soft max-2xl:hidden">
                   {dateTime(track.added_at)}
                 </td>
-                <td>
+                <td class="whitespace-nowrap">
                   <button
                     class="icon-btn"
-                    disabled={track.missing}
-                    title={t(monitor.track?.id === track.id ? 'listen.stop' : 'listen.here')}
-                    aria-label="{t(
-                      monitor.track?.id === track.id ? 'listen.stop' : 'listen.here',
-                    )}: {track.title}"
+                    data-own
+                    disabled={track.missing || view === 'trash'}
+                    title={t(playing ? 'listen.stop' : 'listen.here')}
+                    aria-label="{t(playing ? 'listen.stop' : 'listen.here')}: {track.title}"
                     onclick={() => monitor.toggleTrack(track.id, song(track))}
                   >
-                    {#if monitor.track?.id === track.id}<Square size={18} />{:else}<Headphones
-                        size={18}
-                      />{/if}
+                    {#if playing}<Square size={18} />{:else}<Headphones size={18} />{/if}
                   </button>
+                  {@render more(key, track.title)}
                 </td>
               </tr>
             {/each}
           </tbody>
         </table>
-        {#if tracks && !tracks.length}
+        {#if tracks && !keys.length}
           <Empty
-            text={t(search || filter !== 'all' || folder ? 'library.nothing' : 'library.empty')}
+            text={t(search || view ? 'library.nothing' : folder ? 'folder.empty' : 'library.empty')}
           />
         {/if}
       </div>
       {#if tracks && total > tracks.length}
-        <p class="hint text-center">{t('library.shown', { n: tracks.length, total })}</p>
-        {#if shown < 500}
-          <button class="btn justify-self-center" onclick={() => (shown += 200)}>
-            {t('more')}
+        {#key tracks.length}
+          <p class="hint p-4 text-center" {@attach endless}>
+            {t('library.shown', { n: tracks.length, total })}
+          </p>
+        {/key}
+      {/if}
+      {#if chosen.size}
+        <!-- At the end, so that nothing moves between the two clicks of a double click. -->
+        <div
+          class="sticky bottom-3 z-10 m-3 flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel p-1.5 text-sm shadow-float"
+          role="toolbar"
+          aria-label={t('library.selection')}
+        >
+          <strong class="px-2">{t('library.selected', { n: chosen.size })}</strong>
+          {#each actions as a (a.label)}
+            <button class="btn btn-quiet px-2.5! {a.bad ? 'btn-bad' : ''}" onclick={a.run}>
+              <a.icon size={16} />{a.label}
+            </button>
+          {/each}
+          <button class="btn btn-quiet ml-auto" onclick={() => chosen.clear()}>
+            {t('cancel')}
           </button>
-        {/if}
+        </div>
       {/if}
     </div>
   </div>
 </div>
+<span
+  bind:this={badge}
+  class="fixed -top-96 left-0 max-w-72 truncate rounded-lg bg-ink px-3 py-1.5 text-sm font-medium text-bg"
+  aria-hidden="true"
+></span>
 
-{#if dialog === 'folder' || dialog === 'rename'}
-  <Dialog
-    title={t(dialog === 'folder' ? 'folder.new' : 'folder.rename')}
-    onclose={() => (dialog = null)}
-  >
-    <form class="grid gap-4" onsubmit={submit}>
-      <Field label={t('name')}>
-        <input class="input" bind:value={text} required maxlength="200" />
-      </Field>
-      <button class="btn btn-primary justify-self-end">{t('save')}</button>
-    </form>
-  </Dialog>
-{:else if dialog === 'move'}
+{#snippet views()}
+  {#each Object.entries(VIEWS) as [name, Icon] (name)}
+    <button
+      class="flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-sm whitespace-nowrap {view ===
+      name
+        ? 'bg-ink/8 font-medium'
+        : 'text-soft hover:bg-ink/5 hover:text-ink'}"
+      aria-current={view === name ? 'true' : undefined}
+      onclick={() => route.go(`/library?view=${name}`)}
+    >
+      <Icon size={16} />{t(`filter.${name as View}`)}
+    </button>
+  {/each}
+{/snippet}
+
+{#if menu}
+  {#key menu}
+    <Menu {...menu} onclose={() => (menu = null)} />
+  {/key}
+{/if}
+{#if dialog === 'move'}
   <Dialog title={t('library.move_to')} onclose={() => (dialog = null)}>
-    <ul class="grid gap-1">
-      {#each folders as f (f.path)}
-        <li>
-          <button class="btn w-full justify-start!" onclick={() => move(f.path)}>
-            <Folder size={18} />{f.path || t('library.root')}
-          </button>
-        </li>
-      {/each}
-    </ul>
+    <FolderTree
+      root={found.get('')!}
+      current={folder}
+      onpick={(to) =>
+        movable(folders, to)
+          ? transfer({ tracks: ids, folders }, to)
+          : toasts.show(t('folder.not_there'), true)}
+    />
   </Dialog>
 {:else if dialog === 'tags'}
-  <BulkTags tracks={[...chosen]} onclose={() => (dialog = null)} ondone={load} />
+  <BulkTags tracks={ids} onclose={() => (dialog = null)} ondone={load} />
 {:else if dialog === 'playlist'}
   <AddToPlaylist
-    tracks={[...chosen]}
+    tracks={ids}
+    {folders}
     onclose={() => (dialog = null)}
     ondone={() => chosen.clear()}
   />
 {:else if dialog === 'duplicates'}
   <Duplicates onclose={() => (dialog = null)} />
+{:else if dialog === 'stations' && folders[0]}
+  <FolderStations
+    path={folders[0]}
+    stations={found.get(folders[0])?.stations ?? null}
+    onclose={() => (dialog = null)}
+    onsaved={loadFolders}
+  />
 {/if}
 {#if open}
   <TrackDialog track={open} onclose={() => (open = null)} onsaved={load} />

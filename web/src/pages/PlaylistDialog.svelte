@@ -3,6 +3,7 @@
   import { api, ok, type S } from '../lib/api'
   import { draft } from '../lib/full'
   import { t } from '../lib/i18n.svelte'
+  import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import { ask } from '../ui/ask.svelte'
   import Check from '../ui/Check.svelte'
@@ -50,6 +51,21 @@
     }),
   )
 
+  /** Lists of other stations, whose tracks a new one can play. */
+  let source = $state<number | null>(null)
+  let others = $state.raw<[S['StationStatus'], S['Playlist'][]][]>([])
+  if (untrack(() => !playlist))
+    attempt(async () => {
+      const stations = live.list.filter((x) => x.id !== station)
+      others = await Promise.all(
+        stations.map(async (x) => {
+          const params = { path: { station: x.id } }
+          const lists = await ok(api.GET('/api/v1/stations/{station}/playlists', { params }))
+          return [x, lists.filter((p) => !p.source)] as [S['StationStatus'], S['Playlist'][]]
+        }),
+      )
+    })
+
   const KINDS = [
     'rotation',
     'scheduled',
@@ -88,7 +104,7 @@
               body,
             }),
           )
-        : await ok(api.POST(path, { params: { path: { station } }, body }))
+        : await ok(api.POST(path, { params: { path: { station } }, body: { ...body, source } }))
       onsaved(saved)
       onclose()
     })
@@ -110,6 +126,18 @@
     <Field label={t('name')}>
       <input class="input" bind:value={name} required maxlength="80" />
     </Field>
+    {#if others.some(([, lists]) => lists.length)}
+      <Field label={t('share.source')} hint={source ? t('share.hint') : undefined}>
+        <select class="input" bind:value={source}>
+          <option value={null}>{t('share.source_own')}</option>
+          {#each others as [from, lists] (from.id)}
+            <optgroup label={from.name}>
+              {#each lists as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+            </optgroup>
+          {/each}
+        </select>
+      </Field>
+    {/if}
     <Field label={t('playlist.kind')} hint={t(`kind.${s.kind.type}.help`)}>
       <select
         class="input"
