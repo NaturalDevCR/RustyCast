@@ -361,3 +361,24 @@ Cada fase tiene su propio plan y termina con algo utilizable.
 | Memoria que usa yt-dlp con 512 MB | Fase 2 | Se documenta un mínimo mayor |
 | La búsqueda de YouTube Music mediante yt-dlp devuelve artista y duración sin abrir cada resultado | Primera tarea de la fase 3 | Cliente de búsqueda propio en Rust |
 | Acceso anónimo a listas completas de Spotify | Fase 3 | Queda la parte pública, con su aviso |
+
+### Herramientas con las restricciones del servicio (2026-12-26)
+
+`deploy/linux/check-tools.sh` terminó bien en ARM64: contenedor `debian:trixie` privilegiado con systemd 257, kernel 7.0.12-linuxkit, sobre Docker en un Mac. No se relajó ninguna restricción; al servicio solo se añadió `OOMPolicy=continue`.
+
+| Herramienta | Versión | Resultado |
+|---|---|---|
+| yt-dlp (`yt-dlp_linux_aarch64.zip`, yt-dlp-ejs 0.9.0) | 2026.12.12 | Funciona |
+| FFmpeg y ffprobe (etiqueta `latest`) | N-130785-g19653953bc-20261225 | Convierte un tono a Opus, MP3, AAC, Vorbis y FLAC |
+| QuickJS (quickjs-ng) | 0.19.0 | Ejecuta un script y resuelve los retos de YouTube |
+
+- Con un video de prueba y `--simulate`, yt-dlp tardó **8 segundos** en total, con los retos de JavaScript incluidos, y eligió el formato 251 (Opus, 106 kbps). No hubo avisos ni errores, y YouTube no pidió confirmar que no es un robot.
+- La unidad usó 5,0 s de CPU y llegó a un máximo de 349,5 MB de memoria en toda la prueba (versiones, conversiones y consulta). No es la medida de memoria de la fase 2.
+- Dentro del contenedor las restricciones sí se aplican: en una unidad igual se comprobó `NoNewPrivs`, filtro de llamadas al sistema activo, solo `CAP_NET_BIND_SERVICE`, memoria de escritura y ejecución denegada, `unshare` denegado, `/usr` de solo lectura y `/home` y `/root` inaccesibles.
+- **`releases/latest` de `yt-dlp/FFmpeg-Builds` no sirve.** Ese día devolvía una release fechada (`autobuild-2026-12-26-18-48`) con otros nombres de archivo, y la descarga daba 404. Los nombres de la sección 4 están en la etiqueta `latest`: hay que pedir `releases/tags/latest` (API) o `releases/download/latest/…`. El plan de la fase 1 todavía usa `releases/latest` para FFmpeg.
+
+**Sin verificar:**
+
+- x86-64: falta lanzar a mano el trabajo `tools` de la CI, que además no consulta YouTube.
+- Un equipo ARM64 físico y modesto (por ejemplo, una Raspberry Pi) y una instalación sin contenedor. Los 8 segundos son de un Mac.
+- Una descarga real con conversión: la prueba de YouTube solo simula.
