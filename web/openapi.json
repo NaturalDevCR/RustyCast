@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.1.1"
+    "version": "0.1.2"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -744,6 +744,104 @@
         ]
       }
     },
+    "/api/v1/public/{station}/page": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "How the page of the station looks.",
+        "operationId": "public_design",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicPage"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/page/{image}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "operationId": "public_design_image",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "image",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "background",
+                "logo"
+              ]
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/public/{station}/requests": {
       "get": {
         "tags": [
@@ -836,6 +934,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/script.js": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "The JavaScript that an administrator added to the page.",
+        "operationId": "public_script",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -1775,6 +1914,219 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/page": {
+      "get": {
+        "tags": [
+          "public page"
+        ],
+        "summary": "The look of the public page.",
+        "operationId": "public page_page",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "public page"
+        ],
+        "summary": "Change the look of the public page. Only administrators can change the JavaScript.",
+        "operationId": "public page_set_page",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PageDesign"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/page/{image}": {
+      "get": {
+        "tags": [
+          "public page"
+        ],
+        "operationId": "public page_image",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "image",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "background",
+                "logo"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "public page"
+        ],
+        "summary": "Store the background picture or the logo. JPEG, PNG or WebP, up to 20 MB.",
+        "operationId": "public page_set_image",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "image",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "background",
+                "logo"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/*": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "public page"
+        ],
+        "operationId": "public page_delete_image",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "image",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "background",
+                "logo"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPage"
                 }
               }
             }
@@ -4180,6 +4532,22 @@
           "block"
         ]
       },
+      "CoverShape": {
+        "type": "string",
+        "enum": [
+          "square",
+          "rounded",
+          "circle"
+        ]
+      },
+      "CoverSize": {
+        "type": "string",
+        "enum": [
+          "small",
+          "medium",
+          "large"
+        ]
+      },
       "Created": {
         "type": "object",
         "required": [
@@ -5605,6 +5973,261 @@
           }
         ]
       },
+      "PageBackground": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Takes the colors of the current cover.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "music"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "color",
+              "type"
+            ],
+            "properties": {
+              "color": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "color"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "angle",
+              "type"
+            ],
+            "properties": {
+              "angle": {
+                "type": "integer",
+                "format": "int32",
+                "description": "In degrees, 180 goes from top to bottom.",
+                "maximum": 360,
+                "minimum": 0
+              },
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "gradient"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The uploaded picture.",
+            "required": [
+              "dim",
+              "blur",
+              "type"
+            ],
+            "properties": {
+              "blur": {
+                "type": "integer",
+                "format": "int32",
+                "description": "In pixels.",
+                "maximum": 60,
+                "minimum": 0
+              },
+              "dim": {
+                "type": "integer",
+                "format": "int32",
+                "description": "How much the picture fades into the background color, in percent.",
+                "maximum": 100,
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "PageBlock": {
+        "type": "string",
+        "description": "A part of the page.",
+        "enum": [
+          "header",
+          "cover",
+          "track",
+          "progress",
+          "player",
+          "requests",
+          "recent",
+          "text",
+          "links",
+          "apps"
+        ]
+      },
+      "PageDesign": {
+        "type": "object",
+        "properties": {
+          "accent": {
+            "type": "string",
+            "description": "`#rrggbb`, or empty for the one of RustyCast.",
+            "default": ""
+          },
+          "background": {
+            "$ref": "#/components/schemas/PageBackground",
+            "default": {
+              "type": "music"
+            }
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageBlock"
+            },
+            "description": "What appears, in this order.",
+            "default": [
+              "header",
+              "cover",
+              "track",
+              "progress",
+              "player",
+              "requests",
+              "recent",
+              "apps"
+            ]
+          },
+          "card": {
+            "type": "boolean",
+            "description": "Put the content on a translucent panel.",
+            "default": false
+          },
+          "cover_shape": {
+            "$ref": "#/components/schemas/CoverShape",
+            "default": "rounded"
+          },
+          "cover_size": {
+            "$ref": "#/components/schemas/CoverSize",
+            "default": "large"
+          },
+          "css": {
+            "type": "string",
+            "description": "Added after the styles of the page.",
+            "default": ""
+          },
+          "js": {
+            "type": "string",
+            "description": "Runs when the page is ready. Only administrators can change it, because it runs at the same\naddress as the panel.",
+            "default": ""
+          },
+          "layout": {
+            "$ref": "#/components/schemas/PageLayout",
+            "default": "column"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageLink"
+            },
+            "default": []
+          },
+          "middle": {
+            "type": "boolean",
+            "description": "Center the content vertically if there is room.",
+            "default": false
+          },
+          "position": {
+            "$ref": "#/components/schemas/PagePosition",
+            "default": "center"
+          },
+          "show_description": {
+            "type": "boolean",
+            "default": true
+          },
+          "show_languages": {
+            "type": "boolean",
+            "default": true
+          },
+          "show_name": {
+            "type": "boolean",
+            "default": true
+          },
+          "show_volume": {
+            "type": "boolean",
+            "default": true
+          },
+          "text": {
+            "type": "string",
+            "description": "For the block `text`.",
+            "default": ""
+          },
+          "theme": {
+            "$ref": "#/components/schemas/PageTheme",
+            "default": "auto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PageLayout": {
+        "type": "string",
+        "enum": [
+          "column",
+          "split"
+        ]
+      },
+      "PageLink": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "`https:`, `http:`, `mailto:` or `tel:`."
+          }
+        }
+      },
+      "PagePosition": {
+        "type": "string",
+        "enum": [
+          "left",
+          "center",
+          "right"
+        ]
+      },
+      "PageTheme": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "light",
+          "dark"
+        ]
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -5928,6 +6551,39 @@
           },
           "settings": {
             "$ref": "#/components/schemas/DspSettings"
+          }
+        }
+      },
+      "PublicPage": {
+        "type": "object",
+        "required": [
+          "design"
+        ],
+        "properties": {
+          "background": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the background picture, if there is one."
+          },
+          "design": {
+            "$ref": "#/components/schemas/PageDesign",
+            "description": "`js` is always empty here, see `script`."
+          },
+          "logo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the logo, if there is one."
+          },
+          "script": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the JavaScript of the page, if there is any."
           }
         }
       },
@@ -6669,6 +7325,31 @@
           }
         },
         "additionalProperties": false
+      },
+      "StationPage": {
+        "type": "object",
+        "required": [
+          "design"
+        ],
+        "properties": {
+          "background": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the background picture, if there is one."
+          },
+          "design": {
+            "$ref": "#/components/schemas/PageDesign"
+          },
+          "logo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the logo, if there is one."
+          }
+        }
       },
       "StationSettings": {
         "type": "object",

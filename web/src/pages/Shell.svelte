@@ -34,6 +34,7 @@
   import LibraryPage from './Library.svelte'
   import NewStation from './NewStation.svelte'
   import Overview from './Overview.svelte'
+  import PublicPage from './PublicPage.svelte'
   import Playlist from './Playlist.svelte'
   import Playlists from './Playlists.svelte'
   import Requests from './Requests.svelte'
@@ -53,6 +54,7 @@
     sound: [Sound, 'nav.sound', 'viewer'],
     requests: [Requests, 'nav.requests', 'operator'],
     history: [HistoryPage, 'nav.history', 'viewer'],
+    page: [PublicPage, 'nav.page', 'manager'],
     access: [Access, 'nav.access', 'operator'],
     settings: [StationSettings, 'nav.settings', 'manager'],
   }

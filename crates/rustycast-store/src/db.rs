@@ -8,7 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 const SCHEMA: &str = include_str!("schema.sql");
 /// Later versions append their changes here.
-const MIGRATIONS: &[&str] = &[SCHEMA];
+const MIGRATIONS: &[&str] = &[SCHEMA, include_str!("v2.sql")];
 const READERS: usize = 4;
 
 #[derive(Debug, thiserror::Error)]

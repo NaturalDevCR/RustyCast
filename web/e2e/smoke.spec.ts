@@ -147,12 +147,16 @@ test('guests request songs on the public page', async ({ browser }) => {
 
   const guest = await browser.newPage({ viewport: { width: 375, height: 700 } })
   await guest.goto('/p/lobby')
+  await guest.getByRole('button', { name: 'Request a song' }).click()
   await guest.getByLabel('Search by title').fill('tone 220')
   await expect(guest.getByRole('button', { name: /^Request: / })).toHaveCount(1)
   await guest.getByRole('button', { name: /^Request: / }).click()
   await expect(guest.getByText('To be approved')).toBeVisible()
+  await guest.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
   await guest.getByRole('button', { name: 'Listen' }).click()
-  await expect(guest.getByRole('button', { name: 'Stop listening' })).toBeVisible()
+  // Without the spinner, it is really playing.
+  const stop = guest.getByRole('button', { name: 'Stop listening' })
+  await expect(stop.locator('.lucide-square')).toBeVisible({ timeout: 15_000 })
 
   await go('Requests')
   await button('Approve').click()
@@ -161,6 +165,40 @@ test('guests request songs on the public page', async ({ browser }) => {
   await expect(page.getByRole('cell', { name: '127.0.0.1', exact: true })).toBeVisible({
     timeout: 15_000,
   })
+  await guest.close()
+})
+
+test('the public page can be designed', async ({ browser }) => {
+  await go('Public page')
+  const preview = page.frameLocator('iframe')
+  await expect(preview.getByRole('heading', { name: 'Lobby' })).toBeVisible()
+  await expect(preview.getByRole('button', { name: 'Request a song' })).toBeVisible()
+
+  await page.getByRole('combobox', { name: 'Background' }).selectOption('Gradient')
+  await page.getByRole('checkbox', { name: /^Requests/ }).uncheck()
+  await page.getByLabel('Text of your own').check()
+  await page.getByRole('textbox', { name: 'Text of your own' }).fill('Good morning')
+  await button('Move up: Text of your own').click()
+  await page.getByRole('textbox', { name: /^CSS/ }).fill('.rc-text { color: rgb(1, 2, 3) }')
+  await page
+    .getByRole('textbox', { name: /^JavaScript/ })
+    .fill("document.addEventListener('rustycast', (e) => (document.title = e.detail.name + '!'))")
+  // The preview follows, but nobody else sees it yet.
+  await expect(preview.getByText('Good morning')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await expect(preview.getByRole('button', { name: 'Request a song' })).toHaveCount(0)
+
+  const guest = await browser.newPage()
+  const errors: string[] = []
+  guest.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+  await guest.goto('/p/lobby')
+  await expect(guest.getByRole('heading', { name: 'Lobby' })).toBeVisible()
+  await expect(guest.getByText('Good morning')).toHaveCount(0)
+  await button('Save').click()
+  await expect(page.getByText('There are unsaved changes')).toHaveCount(0)
+  await guest.reload()
+  await expect(guest.getByText('Good morning')).toHaveCSS('color', 'rgb(1, 2, 3)')
+  await expect(guest).toHaveTitle('Lobby!')
+  expect(errors).toEqual([])
   await guest.close()
 })
 

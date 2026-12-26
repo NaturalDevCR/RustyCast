@@ -11,6 +11,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 - **Streams.** MP3, Opus, FLAC and HLS at fixed addresses, and raw audio for [Snapcast](docs/integrations.md#snapcast) and its synchronized rooms.
 - **Requests.** Listeners scan a QR code, search your music and ask for a song. You decide the limits, and whether somebody has to approve.
 - **Library.** Upload in the browser or copy files into the folder. Plays MP3, FLAC, WAV, AIFF, ALAC, AAC, Ogg Vorbis and Opus, and more formats with FFmpeg. Edits tags and covers, and finds recordings that you have twice, even in different formats.
+- **Public page.** A player for every station, with your own background, colors, logo, texts and order, or [your own CSS and JavaScript](docs/public-page.md).
 - **Access.** Block or allow addresses and whole countries, limit listeners, or accept only your own network. Works behind a [reverse proxy](docs/online.md).
 - **Control.** Web panel for computers and phones in English and Spanish, with a language selector, four roles, history as CSV, webhooks, and a documented [REST API](docs/integrations.md#api) with live events.
 
@@ -61,7 +62,7 @@ Planned: AAC streams and an integration for Home Assistant.
 
 ## More
 
-[Installation](docs/installation.md) · [On the Internet](docs/online.md) · [Integrations and API](docs/integrations.md) · [Development](docs/development.md)
+[Installation](docs/installation.md) · [Public page](docs/public-page.md) · [On the Internet](docs/online.md) · [Integrations and API](docs/integrations.md) · [Development](docs/development.md)
 
 ## License
 

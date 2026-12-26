@@ -3,6 +3,7 @@
     ExternalLink,
     Headphones,
     ListPlus,
+    Palette,
     Pause,
     Play,
     QrCode,
@@ -321,6 +322,9 @@
             <ExternalLink size={18} />{t('address.page')}
           </a>
           <button class="btn" onclick={() => (qr = true)}><QrCode size={18} />QR</button>
+          {#if live.can('manager')}
+            <a class="btn" href="/s/{id}/page"><Palette size={18} />{t('page.customize')}</a>
+          {/if}
         </div>
       {/if}
     </section>

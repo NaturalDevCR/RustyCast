@@ -97,7 +97,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/events", axum::routing::get(events::connect))
         .route("/api/{*rest}", axum::routing::any(|| async { ApiError::not_found() }))
         .layer(middleware::map_response(json_errors));
-    let files = api.fallback(assets::serve).layer(CompressionLayer::new());
+    let files = api
+        .route("/p/{station}", axum::routing::get(assets::station_page))
+        .fallback(assets::serve)
+        .layer(CompressionLayer::new());
     Router::new()
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         // Not compressed: it is audio, and compression would hold it back.

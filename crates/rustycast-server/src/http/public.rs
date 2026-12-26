@@ -9,7 +9,9 @@ use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use rustycast_engine::StationState;
 use rustycast_scheduler::{Relaxed, is_active};
-use rustycast_store::{RequestStatus, SongRequest, Station, Track, WebhookEvent, now};
+use rustycast_store::{
+    PageDesign, PageImage, RequestStatus, SongRequest, Station, Track, WebhookEvent, now,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -28,6 +30,9 @@ const DEVICE_COOKIE: &str = "rustycast_device";
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(station))
+        .routes(routes!(design))
+        .routes(routes!(design_image))
+        .routes(routes!(script))
         .routes(routes!(artwork))
         .routes(routes!(search))
         .routes(routes!(my_requests, request))
@@ -101,13 +106,22 @@ fn page(app: &App, client: &Client, slug: &str, token: &Token) -> ApiResult<Arc<
     if live.station().settings.public_page { Ok(live) } else { Err(ApiError::not_found()) }
 }
 
-/// Without the token, the address of a cover would not work.
-fn artwork_url(live: &Live, track: i64) -> String {
+/// Without the token, the address would not work.
+fn with_token(live: &Live, path: &str) -> String {
     let query = match live.access().config.token.as_str() {
         "" => String::new(),
-        token => format!("?token={token}"),
+        token => format!("{}token={token}", if path.contains('?') { '&' } else { '?' }),
     };
-    format!("/api/v1/public/{}/artwork/{track}{query}", live.slug())
+    format!("/api/v1/public/{}/{path}{query}", live.slug())
+}
+
+fn artwork_url(live: &Live, track: i64) -> String {
+    with_token(live, &format!("artwork/{track}"))
+}
+
+fn cache(live: &Live, seconds: u32) -> String {
+    let who = if live.access().is_open() { "public" } else { "private" };
+    format!("{who}, max-age={seconds}")
 }
 
 fn public_track(live: &Live, t: Track) -> PublicTrack {
@@ -193,10 +207,87 @@ async fn artwork(
             library::artwork(a, track)
         })
         .await?;
-    let cache =
-        if live.access().is_open() { "public, max-age=3600" } else { "private, max-age=3600" };
-    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, cache)], data)
-        .into_response())
+    let headers = [
+        (header::CONTENT_TYPE, "image/jpeg".to_owned()),
+        (header::CACHE_CONTROL, cache(&live, 3600)),
+    ];
+    Ok((headers, data).into_response())
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PublicPage {
+    /// `js` is always empty here, see `script`.
+    pub design: PageDesign,
+    /// Address of the background picture, if there is one.
+    pub background: Option<String>,
+    /// Address of the logo, if there is one.
+    pub logo: Option<String>,
+    /// Address of the JavaScript of the page, if there is any.
+    pub script: Option<String>,
+}
+
+/// How the page of the station looks.
+#[utoipa::path(get, path = "/public/{station}/page", tag = "public", security(()),
+    params(("station" = String, Path), ("token" = Option<String>, Query)),
+    responses((status = OK, body = PublicPage)))]
+async fn design(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path(slug): Path<String>,
+    Query(token): Query<Token>,
+) -> ApiResult<Json<PublicPage>> {
+    let live = page(&app, &client, &slug, &token)?;
+    app.blocking(move |a| -> ApiResult<_> {
+        let mut design = a.store.page(live.id)?;
+        let js = std::mem::take(&mut design.js);
+        let address = |image: PageImage| -> ApiResult<_> {
+            let version = a.store.page_image_version(live.id, image)?;
+            Ok(version.map(|v| with_token(&live, &format!("page/{}?v={v}", image.name()))))
+        };
+        Ok(Json(PublicPage {
+            background: address(PageImage::Background)?,
+            logo: address(PageImage::Logo)?,
+            script: (!js.trim().is_empty()).then(|| with_token(&live, "script.js")),
+            design,
+        }))
+    })
+    .await
+}
+
+#[utoipa::path(get, path = "/public/{station}/page/{image}", tag = "public", security(()),
+    params(("station" = String, Path), ("image" = inline(PageImage), Path), ("token" = Option<String>, Query)),
+    responses((status = OK, content_type = "image/*", body = Vec<u8>)))]
+async fn design_image(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path((slug, image)): Path<(String, PageImage)>,
+    Query(token): Query<Token>,
+) -> ApiResult<Response> {
+    let live = page(&app, &client, &slug, &token)?;
+    let id = live.id;
+    let (mime, data) = app.blocking(move |a| a.store.page_image(id, image)).await?;
+    // The address changes with the picture.
+    let headers = [(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, cache(&live, 86_400))];
+    Ok((headers, data).into_response())
+}
+
+/// The JavaScript that an administrator added to the page.
+#[utoipa::path(get, path = "/public/{station}/script.js", tag = "public", security(()),
+    params(("station" = String, Path), ("token" = Option<String>, Query)),
+    responses((status = OK, content_type = "text/javascript", body = String)))]
+async fn script(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path(slug): Path<String>,
+    Query(token): Query<Token>,
+) -> ApiResult<Response> {
+    let live = page(&app, &client, &slug, &token)?;
+    let js = app.blocking(move |a| a.store.page(live.id)).await?.js;
+    let headers = [
+        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    Ok((headers, js).into_response())
 }
 
 #[derive(Deserialize, IntoParams)]
