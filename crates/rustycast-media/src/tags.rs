@@ -21,7 +21,7 @@ pub struct Tags {
 }
 
 /// Fields left at `None` stay as they are; an empty text removes the field.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TagEdit {
     pub title: Option<String>,

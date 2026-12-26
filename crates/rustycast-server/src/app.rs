@@ -189,6 +189,8 @@ pub struct App {
     pub scan: Signal,
     /// Wakes the analysis threads.
     pub analyze: Signal,
+    /// Held while a song request is checked and stored.
+    pub requesting: Mutex<()>,
     /// Held while files and their database entries are changed together.
     pub files: Mutex<()>,
     pub stopping: AtomicBool,
@@ -244,6 +246,7 @@ impl App {
             setup_code: Mutex::default(),
             scan: Signal::default(),
             analyze: Signal::default(),
+            requesting: Mutex::default(),
             files: Mutex::default(),
             stopping: AtomicBool::new(false),
             started_at: now(),
