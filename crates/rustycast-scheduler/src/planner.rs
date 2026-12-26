@@ -1,0 +1,704 @@
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+use jiff::civil::DateTime;
+use jiff::{SignedDuration, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::rules::{Candidate, Order, Playlist, PlaylistKind, Rules, StepContent};
+use crate::time::{active_since, latest_slot, local};
+
+/// An hourly item that could not start on time is left out after this delay.
+const HOURLY_TOLERANCE: SignedDuration = SignedDuration::from_mins(15);
+/// Interruptions only happen right at the start, not when a rule is edited later.
+const INTERRUPT_TOLERANCE: SignedDuration = SignedDuration::from_mins(2);
+
+/// Why a track was chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Source {
+    /// Put into the queue by hand.
+    Queue {
+        item: i64,
+    },
+    Request {
+        request: i64,
+    },
+    Rotation {
+        playlist: i64,
+    },
+    Scheduled {
+        playlist: i64,
+    },
+    /// Every so many songs or minutes.
+    Interval {
+        playlist: i64,
+    },
+    Hourly {
+        playlist: i64,
+    },
+    /// A playlist somebody switched to.
+    Manual {
+        playlist: i64,
+    },
+    Clockwheel {
+        clockwheel: i64,
+        playlist: i64,
+    },
+}
+
+impl Source {
+    pub fn playlist(&self) -> Option<i64> {
+        match *self {
+            Source::Queue { .. } | Source::Request { .. } => None,
+            Source::Rotation { playlist }
+            | Source::Scheduled { playlist }
+            | Source::Interval { playlist }
+            | Source::Hourly { playlist }
+            | Source::Manual { playlist }
+            | Source::Clockwheel { playlist, .. } => Some(playlist),
+        }
+    }
+}
+
+/// Which anti-repetition rules had to be ignored to find anything at all.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Relaxed {
+    #[default]
+    Nothing,
+    Artist,
+    ArtistAndTitle,
+    Everything,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decision {
+    pub track: i64,
+    pub source: Source,
+    pub relaxed: Relaxed,
+    pub jingle: bool,
+    pub seconds: f32,
+}
+
+/// A track that was asked for: a queue entry or a request.
+#[derive(Clone, Debug)]
+pub struct Pick {
+    /// Identifier of the queue entry or request.
+    pub id: i64,
+    pub track: TrackFacts,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TrackFacts {
+    pub id: i64,
+    pub artist: Arc<str>,
+    pub title: Arc<str>,
+    pub seconds: f32,
+}
+
+/// What people have asked for, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Inputs {
+    pub queue: VecDeque<Pick>,
+    /// Approved requests only.
+    pub requests: VecDeque<Pick>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Played {
+    pub at: Timestamp,
+    pub track: i64,
+    pub artist: Arc<str>,
+    pub title: Arc<str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Forecast {
+    pub at: Timestamp,
+    pub decision: Decision,
+}
+
+/// The part of the planner that survives a restart.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct State {
+    random: u64,
+    since: Timestamp,
+    /// Playlist that somebody switched to, and until when.
+    #[serde(default)]
+    pub manual: Option<(i64, Option<Timestamp>)>,
+    /// Tracks of each shuffled playlist that have played in this round.
+    #[serde(default)]
+    rounds: BTreeMap<i64, HashSet<i64>>,
+    /// Last track of each playlist.
+    #[serde(default)]
+    positions: BTreeMap<i64, (usize, i64)>,
+    #[serde(default)]
+    songs_since: BTreeMap<i64, u32>,
+    #[serde(default)]
+    last_played: BTreeMap<i64, Timestamp>,
+    /// Hourly slots already served, in local time.
+    #[serde(default)]
+    slots: BTreeMap<i64, DateTime>,
+    /// Step and number of tracks played in it, for each clockwheel.
+    #[serde(default)]
+    wheels: BTreeMap<i64, (usize, u32)>,
+    #[serde(default)]
+    songs_since_request: u32,
+    /// Interruptions already carried out: the start time, for each playlist or clockwheel.
+    #[serde(default)]
+    interruptions: BTreeMap<String, DateTime>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Planner {
+    pub state: State,
+    recent: VecDeque<Played>,
+    current: Option<Source>,
+}
+
+#[derive(Default)]
+struct Blocked<'a> {
+    tracks: HashSet<i64>,
+    artists: HashSet<&'a str>,
+    titles: HashSet<&'a str>,
+}
+
+impl Blocked<'_> {
+    fn allows(&self, c: &Candidate, relaxed: Relaxed) -> bool {
+        (relaxed >= Relaxed::Everything || !self.tracks.contains(&c.id))
+            && (relaxed >= Relaxed::ArtistAndTitle || !self.titles.contains(&*c.title))
+            && (relaxed >= Relaxed::Artist || !self.artists.contains(&*c.artist))
+    }
+}
+
+const LEVELS: [Relaxed; 4] =
+    [Relaxed::Nothing, Relaxed::Artist, Relaxed::ArtistAndTitle, Relaxed::Everything];
+
+/// What is scheduled at the moment.
+enum Program<'a> {
+    Playlist(&'a Playlist),
+    Clockwheel(&'a crate::Clockwheel),
+}
+
+impl State {
+    pub fn new(seed: u64, now: Timestamp) -> Self {
+        Self {
+            random: seed,
+            since: now,
+            manual: None,
+            rounds: BTreeMap::new(),
+            positions: BTreeMap::new(),
+            songs_since: BTreeMap::new(),
+            last_played: BTreeMap::new(),
+            slots: BTreeMap::new(),
+            wheels: BTreeMap::new(),
+            songs_since_request: u32::MAX / 2,
+            interruptions: BTreeMap::new(),
+        }
+    }
+
+    /// A number from 0 to `n - 1` (SplitMix64).
+    fn random(&mut self, n: u64) -> u64 {
+        self.random = self.random.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.random;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % n.max(1)
+    }
+
+    fn choose_weighted(&mut self, weights: &[u64]) -> Option<usize> {
+        let total: u64 = weights.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        let mut n = self.random(total);
+        weights.iter().position(|w| match n.checked_sub(*w) {
+            Some(rest) => {
+                n = rest;
+                false
+            }
+            None => true,
+        })
+    }
+}
+
+impl Planner {
+    /// `recent` must be sorted, oldest first. Jingles do not belong in it.
+    pub fn new(state: State, recent: impl IntoIterator<Item = Played>) -> Self {
+        Self { state, recent: recent.into_iter().collect(), current: None }
+    }
+
+    /// After a restart, intervals should not count the time during which nothing was running.
+    pub fn restarted(&mut self, now: Timestamp) {
+        self.state.since = now;
+    }
+
+    /// Keeps a track from being chosen as if it had just been played.
+    pub fn veto(&mut self, track: i64, now: Timestamp) {
+        let nothing: Arc<str> = "".into();
+        self.recent.push_back(Played { at: now, track, artist: nothing.clone(), title: nothing });
+    }
+
+    pub fn is_closed(rules: &Rules, now: Timestamp) -> bool {
+        !rules.closed.is_empty()
+            && active_since(&rules.closed, local(now, &rules.timezone)).is_some()
+    }
+
+    /// Checks a request against anti-repetition. Returns the rule that forbids it.
+    pub fn conflict(&self, rules: &Rules, track: &TrackFacts, now: Timestamp) -> Option<Relaxed> {
+        let blocked = self.blocked(rules, now);
+        let candidate = Candidate {
+            id: track.id,
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+            weight: 1,
+            seconds: 0.0,
+        };
+        // The level that would be necessary names the strictest rule that is violated.
+        LEVELS
+            .into_iter()
+            .find(|l| blocked.allows(&candidate, *l))
+            .filter(|l| *l != Relaxed::Nothing)
+    }
+
+    /// True when something wants to cut off the current track. Reports each occasion once.
+    pub fn interrupts(&mut self, rules: &Rules, now: Timestamp) -> bool {
+        let time = local(now, &rules.timezone);
+        for p in &rules.playlists {
+            if !p.interrupt || p.tracks.is_empty() {
+                continue;
+            }
+            if let Some(slot) = self.hourly_due(p, now, time)
+                && time.duration_since(slot) < INTERRUPT_TOLERANCE
+                && self.state.interruptions.insert(format!("h{}", p.id), slot) != Some(slot)
+            {
+                return true;
+            }
+        }
+        if self.active_manual(rules, now).is_some() {
+            return false;
+        }
+        let (key, interrupt, windows) = match self.program(rules, time) {
+            Some(Program::Playlist(p)) => (format!("p{}", p.id), p.interrupt, &p.windows),
+            Some(Program::Clockwheel(w)) => (format!("w{}", w.id), w.interrupt, &w.windows),
+            None => return false,
+        };
+        match active_since(windows, time) {
+            Some(start) if interrupt && !windows.is_empty() => {
+                time.duration_since(start) < INTERRUPT_TOLERANCE
+                    && self.state.interruptions.insert(key, start) != Some(start)
+            }
+            _ => false,
+        }
+    }
+
+    /// Chooses the next track and records the consequences. What is taken from `inputs` is removed
+    /// from it. `None` means silence.
+    pub fn next(&mut self, rules: &Rules, inputs: &mut Inputs, now: Timestamp) -> Option<Decision> {
+        if Self::is_closed(rules, now) {
+            return None;
+        }
+        let time = local(now, &rules.timezone);
+        self.forget(rules, now);
+        let decision = self
+            .hourly(rules, now, time)
+            .or_else(|| self.interval(rules, now, time))
+            .or_else(|| self.queued(inputs, now))
+            .or_else(|| self.requested(rules, inputs, now, time))
+            .or_else(|| self.manual(rules, now))
+            .or_else(|| self.scheduled(rules, inputs, now, time))
+            .or_else(|| self.rotation(rules, now, time))?;
+        self.current = Some(decision.source);
+        Some(decision)
+    }
+
+    /// The next `count` tracks as they would be chosen if nothing changed.
+    pub fn forecast(
+        &self,
+        rules: &Rules,
+        inputs: &Inputs,
+        from: Timestamp,
+        count: usize,
+    ) -> Vec<Forecast> {
+        let (mut planner, mut inputs, mut at) = (self.clone(), inputs.clone(), from);
+        let mut result = Vec::with_capacity(count);
+        while result.len() < count {
+            let Some(decision) = planner.next(rules, &mut inputs, at) else { break };
+            result.push(Forecast { at, decision });
+            at += SignedDuration::from_millis(
+                (decision.seconds.clamp(1.0, 36_000.0) * 1000.0) as i64,
+            );
+        }
+        result
+    }
+
+    fn forget(&mut self, rules: &Rules, now: Timestamp) {
+        let s = &rules.separation;
+        let longest = s.track_minutes.max(s.artist_minutes).max(s.title_minutes);
+        let limit = SignedDuration::from_mins(longest as i64);
+        while self.recent.front().is_some_and(|p| now.duration_since(p.at) > limit) {
+            self.recent.pop_front();
+        }
+    }
+
+    fn blocked(&self, rules: &Rules, now: Timestamp) -> Blocked<'_> {
+        let mut blocked = Blocked::default();
+        for p in &self.recent {
+            let minutes = now.duration_since(p.at).as_secs() / 60;
+            if minutes < rules.separation.track_minutes as i64 {
+                blocked.tracks.insert(p.track);
+            }
+            if minutes < rules.separation.artist_minutes as i64 && !p.artist.is_empty() {
+                blocked.artists.insert(&p.artist);
+            }
+            if minutes < rules.separation.title_minutes as i64 && !p.title.is_empty() {
+                blocked.titles.insert(&p.title);
+            }
+        }
+        blocked
+    }
+
+    /// Finds a track in one playlist without changing anything but the random generator.
+    fn draw(
+        &mut self,
+        rules: &Rules,
+        p: &Playlist,
+        now: Timestamp,
+        relaxed: Relaxed,
+    ) -> Option<usize> {
+        let count = p.tracks.len();
+        if count == 0 {
+            return None;
+        }
+        if p.order == Order::Sequential {
+            return Some(match self.state.positions.get(&p.id) {
+                None => 0,
+                Some(&(index, id)) => {
+                    // The list may have been edited in the meantime.
+                    let at = |i: usize| p.tracks.get(i).is_some_and(|c| c.id == id);
+                    let index = if at(index) {
+                        Some(index)
+                    } else {
+                        p.tracks.iter().position(|c| c.id == id)
+                    };
+                    match index {
+                        Some(i) => (i + 1) % count,
+                        None => self.state.positions[&p.id].0 % count,
+                    }
+                }
+            });
+        }
+        let blocked = if p.jingle { Blocked::default() } else { self.blocked(rules, now) };
+        let mut allowed: Vec<usize> =
+            (0..count).filter(|i| blocked.allows(&p.tracks[*i], relaxed)).collect();
+        drop(blocked);
+        // Even without any anti-repetition, nothing plays twice in a row.
+        if let Some((_, last)) = self.state.positions.get(&p.id)
+            && relaxed < Relaxed::Everything
+        {
+            allowed.retain(|i| p.tracks[*i].id != *last);
+        }
+        match p.order {
+            Order::Weighted => {
+                let weights: Vec<u64> =
+                    allowed.iter().map(|i| p.tracks[*i].weight as u64).collect();
+                self.state.choose_weighted(&weights).map(|i| allowed[i])
+            }
+            _ => {
+                let round = self.state.rounds.get(&p.id);
+                let fresh: Vec<usize> = allowed
+                    .iter()
+                    .copied()
+                    .filter(|i| round.is_none_or(|r| !r.contains(&p.tracks[*i].id)))
+                    .collect();
+                let pool = if fresh.is_empty() { allowed } else { fresh };
+                (!pool.is_empty()).then(|| pool[self.state.random(pool.len() as u64) as usize])
+            }
+        }
+    }
+
+    /// Records that a track of a playlist is going to play.
+    fn take(
+        &mut self,
+        p: &Playlist,
+        index: usize,
+        source: Source,
+        relaxed: Relaxed,
+        now: Timestamp,
+    ) -> Decision {
+        let c = &p.tracks[index];
+        self.state.positions.insert(p.id, (index, c.id));
+        if p.order == Order::Shuffled {
+            let round = self.state.rounds.entry(p.id).or_default();
+            round.insert(c.id);
+            if p.tracks.iter().all(|t| round.contains(&t.id)) {
+                round.clear();
+            }
+        }
+        self.state.last_played.insert(p.id, now);
+        self.state.songs_since.insert(p.id, 0);
+        let facts = TrackFacts {
+            id: c.id,
+            artist: c.artist.clone(),
+            title: c.title.clone(),
+            seconds: c.seconds,
+        };
+        if !p.jingle {
+            self.count_song(&facts, now);
+        }
+        Decision { track: c.id, source, relaxed, jingle: p.jingle, seconds: c.seconds }
+    }
+
+    fn count_song(&mut self, track: &TrackFacts, now: Timestamp) {
+        for songs in self.state.songs_since.values_mut() {
+            *songs = songs.saturating_add(1);
+        }
+        self.state.songs_since_request = self.state.songs_since_request.saturating_add(1);
+        self.recent.push_back(Played {
+            at: now,
+            track: track.id,
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+        });
+    }
+
+    /// Takes a track from one playlist, whatever it takes.
+    fn play_from(
+        &mut self,
+        rules: &Rules,
+        p: &Playlist,
+        source: Source,
+        now: Timestamp,
+    ) -> Option<Decision> {
+        LEVELS.into_iter().find_map(|relaxed| {
+            let index = self.draw(rules, p, now, relaxed)?;
+            let relaxed =
+                if p.jingle || p.order == Order::Sequential { Relaxed::Nothing } else { relaxed };
+            Some(self.take(p, index, source, relaxed, now))
+        })
+    }
+
+    fn hourly_due(&self, p: &Playlist, now: Timestamp, time: DateTime) -> Option<DateTime> {
+        let PlaylistKind::Hourly { minute } = p.kind else { return None };
+        active_since(&p.windows, time)?;
+        let slot = latest_slot(minute, time);
+        let late = time.duration_since(slot);
+        // Comparing local times keeps an hour that is repeated in autumn from playing twice.
+        let served = self.state.slots.get(&p.id).is_some_and(|s| *s >= slot);
+        let missed = now.duration_since(self.state.since) < late;
+        (late < HOURLY_TOLERANCE && !served && !missed).then_some(slot)
+    }
+
+    fn hourly(&mut self, rules: &Rules, now: Timestamp, time: DateTime) -> Option<Decision> {
+        let (slot, p) = rules
+            .playlists
+            .iter()
+            .filter(|p| !p.tracks.is_empty())
+            .filter_map(|p| Some((self.hourly_due(p, now, time)?, p)))
+            .min_by_key(|(slot, p)| (*slot, p.id))?;
+        self.state.slots.insert(p.id, slot);
+        self.play_from(rules, p, Source::Hourly { playlist: p.id }, now)
+    }
+
+    fn interval(&mut self, rules: &Rules, now: Timestamp, time: DateTime) -> Option<Decision> {
+        let p = rules.playlists.iter().find(|p| {
+            let due = match p.kind {
+                PlaylistKind::EverySongs { songs } => {
+                    self.state.songs_since.get(&p.id).is_some_and(|n| *n >= songs.max(1))
+                }
+                PlaylistKind::EveryMinutes { minutes } => {
+                    let last = self.state.last_played.get(&p.id).copied();
+                    let last = last.map_or(self.state.since, |t| t.max(self.state.since));
+                    now.duration_since(last) >= SignedDuration::from_mins(minutes.max(1) as i64)
+                }
+                _ => false,
+            };
+            due && !p.tracks.is_empty() && active_since(&p.windows, time).is_some()
+        });
+        // Playlists seen for the first time begin to count now.
+        for p in &rules.playlists {
+            if matches!(p.kind, PlaylistKind::EverySongs { .. }) {
+                self.state.songs_since.entry(p.id).or_insert(0);
+            }
+        }
+        let p = p?;
+        self.play_from(rules, p, Source::Interval { playlist: p.id }, now)
+    }
+
+    fn queued(&mut self, inputs: &mut Inputs, now: Timestamp) -> Option<Decision> {
+        let pick = inputs.queue.pop_front()?;
+        self.count_song(&pick.track, now);
+        Some(Decision {
+            track: pick.track.id,
+            source: Source::Queue { item: pick.id },
+            relaxed: Relaxed::Nothing,
+            jingle: false,
+            seconds: pick.track.seconds,
+        })
+    }
+
+    fn requested(
+        &mut self,
+        rules: &Rules,
+        inputs: &mut Inputs,
+        now: Timestamp,
+        time: DateTime,
+    ) -> Option<Decision> {
+        if inputs.requests.is_empty()
+            || active_since(&rules.request_windows, time).is_none()
+            || self.state.songs_since_request < rules.songs_between_requests
+        {
+            return None;
+        }
+        // A clockwheel with its own place for requests decides when they play.
+        if self.active_manual(rules, now).is_none()
+            && let Some(Program::Clockwheel(wheel)) = self.program(rules, time)
+            && wheel.steps.iter().any(|s| s.content == StepContent::Requests)
+        {
+            return None;
+        }
+        self.take_request(inputs, now)
+    }
+
+    fn take_request(&mut self, inputs: &mut Inputs, now: Timestamp) -> Option<Decision> {
+        let pick = inputs.requests.pop_front()?;
+        self.count_song(&pick.track, now);
+        self.state.songs_since_request = 0;
+        Some(Decision {
+            track: pick.track.id,
+            source: Source::Request { request: pick.id },
+            relaxed: Relaxed::Nothing,
+            jingle: false,
+            seconds: pick.track.seconds,
+        })
+    }
+
+    fn active_manual<'a>(&self, rules: &'a Rules, now: Timestamp) -> Option<&'a Playlist> {
+        let (id, until) = self.state.manual?;
+        (until.is_none_or(|t| now < t))
+            .then(|| rules.playlists.iter().find(|p| p.id == id))
+            .flatten()
+    }
+
+    fn manual(&mut self, rules: &Rules, now: Timestamp) -> Option<Decision> {
+        let Some(p) = self.active_manual(rules, now) else {
+            self.state.manual = None;
+            return None;
+        };
+        self.play_from(rules, p, Source::Manual { playlist: p.id }, now)
+    }
+
+    fn program<'a>(&self, rules: &'a Rules, time: DateTime) -> Option<Program<'a>> {
+        let playlists = rules
+            .playlists
+            .iter()
+            .filter(|p| p.kind == PlaylistKind::Scheduled && !p.tracks.is_empty())
+            .filter_map(|p| {
+                Some((p.priority, active_since(&p.windows, time)?, Program::Playlist(p)))
+            });
+        let wheels = rules.clockwheels.iter().filter(|w| !w.steps.is_empty()).filter_map(|w| {
+            Some((w.priority, active_since(&w.windows, time)?, Program::Clockwheel(w)))
+        });
+        // With equal priority, the one that started last is the more specific one.
+        playlists.chain(wheels).max_by_key(|(priority, since, _)| (*priority, *since)).map(|p| p.2)
+    }
+
+    fn scheduled(
+        &mut self,
+        rules: &Rules,
+        inputs: &mut Inputs,
+        now: Timestamp,
+        time: DateTime,
+    ) -> Option<Decision> {
+        let wheel = match self.program(rules, time)? {
+            Program::Playlist(p) => {
+                return self.play_from(rules, p, Source::Scheduled { playlist: p.id }, now);
+            }
+            Program::Clockwheel(wheel) => wheel,
+        };
+        let (mut step, mut done) = self.state.wheels.get(&wheel.id).copied().unwrap_or_default();
+        for _ in 0..=wheel.steps.len() {
+            let current = match wheel.steps.get(step) {
+                Some(s) if done < s.count => s,
+                _ => {
+                    (step, done) = ((step + 1) % wheel.steps.len(), 0);
+                    &wheel.steps[step]
+                }
+            };
+            let decision = match current.content {
+                StepContent::Requests if active_since(&rules.request_windows, time).is_none() => {
+                    None
+                }
+                StepContent::Requests => self.take_request(inputs, now),
+                StepContent::Playlist { playlist } => {
+                    rules.playlists.iter().find(|p| p.id == playlist).and_then(|p| {
+                        let source = Source::Clockwheel { clockwheel: wheel.id, playlist };
+                        self.play_from(rules, p, source, now)
+                    })
+                }
+            };
+            if decision.is_some() {
+                self.state.wheels.insert(wheel.id, (step, done + 1));
+                return decision;
+            }
+            done = u32::MAX;
+        }
+        None
+    }
+
+    fn rotation(&mut self, rules: &Rules, now: Timestamp, time: DateTime) -> Option<Decision> {
+        let mut playlists: Vec<(&Playlist, u64)> = rules
+            .playlists
+            .iter()
+            .filter(|p| !p.tracks.is_empty() && active_since(&p.windows, time).is_some())
+            .filter_map(|p| match p.kind {
+                PlaylistKind::Rotation { weight } => Some((p, weight.max(1) as u64)),
+                _ => None,
+            })
+            .collect();
+        // A weighted order in which the playlists are asked. Another playlist is preferable to
+        // breaking a rule.
+        let mut order = Vec::with_capacity(playlists.len());
+        while !playlists.is_empty() {
+            let weights: Vec<u64> = playlists.iter().map(|p| p.1).collect();
+            let i = self.state.choose_weighted(&weights)?;
+            order.push(playlists.swap_remove(i).0);
+        }
+        for relaxed in LEVELS {
+            for &p in &order {
+                if let Some(index) = self.draw(rules, p, now, relaxed) {
+                    let shown = if p.jingle || p.order == Order::Sequential {
+                        Relaxed::Nothing
+                    } else {
+                        relaxed
+                    };
+                    return Some(self.take(
+                        p,
+                        index,
+                        Source::Rotation { playlist: p.id },
+                        shown,
+                        now,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn current(&self) -> Option<Source> {
+        self.current
+    }
+}

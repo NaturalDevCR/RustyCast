@@ -1,0 +1,130 @@
+use std::sync::Arc;
+
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+
+use crate::Window;
+
+/// Everything that determines the program of one station.
+#[derive(Clone, Debug)]
+pub struct Rules {
+    pub timezone: TimeZone,
+    /// Closing hours, during which the station is silent.
+    pub closed: Vec<Window>,
+    pub separation: Separation,
+    pub playlists: Vec<Playlist>,
+    pub clockwheels: Vec<Clockwheel>,
+    /// When requests are played. Empty means always.
+    pub request_windows: Vec<Window>,
+    /// Songs that must pass between two requests.
+    pub songs_between_requests: u32,
+}
+
+/// Minutes that must pass before something is heard again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct Separation {
+    #[schema(maximum = 10080)]
+    pub track_minutes: u32,
+    #[schema(maximum = 10080)]
+    pub artist_minutes: u32,
+    #[schema(maximum = 10080)]
+    pub title_minutes: u32,
+}
+
+impl Separation {
+    /// One week.
+    pub const MAX_MINUTES: u32 = 7 * 24 * 60;
+}
+
+impl Default for Separation {
+    fn default() -> Self {
+        Self { track_minutes: 120, artist_minutes: 30, title_minutes: 60 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlaylistKind {
+    /// The general rotation. A playlist with weight 4 plays twice as often as one with weight 2.
+    Rotation { weight: u32 },
+    /// Takes over completely during its windows.
+    Scheduled,
+    /// One track after this many songs.
+    EverySongs { songs: u32 },
+    /// One track after this many minutes.
+    EveryMinutes { minutes: u32 },
+    /// One track per hour, at this minute.
+    Hourly { minute: u8 },
+    /// Never plays by itself: only by hand, in clockwheels or through requests.
+    #[default]
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// Every track once in random order, then again.
+    #[default]
+    Shuffled,
+    /// Independent draws that respect the weight of each track.
+    Weighted,
+    /// Exactly as listed. Anti-repetition does not apply.
+    Sequential,
+}
+
+#[derive(Clone, Debug)]
+pub struct Playlist {
+    pub id: i64,
+    pub kind: PlaylistKind,
+    pub order: Order,
+    /// Empty means always.
+    pub windows: Vec<Window>,
+    /// The higher one wins when several are scheduled at the same time.
+    pub priority: i32,
+    /// Do not wait for the end of the current track.
+    pub interrupt: bool,
+    /// Jingles and announcements: no anti-repetition, and not counted as songs.
+    pub jingle: bool,
+    pub tracks: Arc<[Candidate]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub id: i64,
+    /// See [`crate::artist_key`]. Empty when unknown.
+    pub artist: Arc<str>,
+    /// See [`crate::title_key`].
+    pub title: Arc<str>,
+    pub weight: u32,
+    pub seconds: f32,
+}
+
+/// A fixed sequence of steps that repeats.
+#[derive(Clone, Debug)]
+pub struct Clockwheel {
+    pub id: i64,
+    pub windows: Vec<Window>,
+    pub priority: i32,
+    pub interrupt: bool,
+    pub steps: Vec<ClockwheelStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct ClockwheelStep {
+    #[serde(flatten)]
+    pub content: StepContent,
+    /// Number of tracks.
+    #[schema(minimum = 1, maximum = 100)]
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StepContent {
+    Playlist {
+        playlist: i64,
+    },
+    /// Plays pending requests, and is left out when there are none.
+    Requests,
+}

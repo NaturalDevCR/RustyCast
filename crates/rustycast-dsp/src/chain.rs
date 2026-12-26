@@ -15,7 +15,7 @@ const CHUNK: usize = 240 * 2;
 /// 24 dB over full scale. Real audio stays far below; a corrupt sample must not blind the AGC.
 const INPUT_LIMIT: f32 = 16.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Meters {
     pub input_peak_db: f32,
     pub output_peak_db: f32,

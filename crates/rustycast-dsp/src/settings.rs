@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const EQ_BANDS: usize = 10;
 pub const COMP_BANDS: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EqKind {
     Bell,
@@ -14,7 +14,7 @@ pub enum EqKind {
     Notch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EqBand {
     pub enabled: bool,
@@ -24,7 +24,7 @@ pub struct EqBand {
     pub q: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct HighPassSettings {
     pub enabled: bool,
@@ -32,7 +32,7 @@ pub struct HighPassSettings {
 }
 
 /// Slow automatic gain that keeps loudness close to a target.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgcSettings {
     pub enabled: bool,
@@ -44,14 +44,14 @@ pub struct AgcSettings {
     pub speed_db_per_sec: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct EqSettings {
     pub enabled: bool,
     pub bands: [EqBand; EQ_BANDS],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompBand {
     pub threshold_db: f32,
@@ -61,7 +61,7 @@ pub struct CompBand {
     pub makeup_db: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct MultibandSettings {
     pub enabled: bool,
@@ -69,7 +69,7 @@ pub struct MultibandSettings {
     pub bands: [CompBand; COMP_BANDS],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct StereoSettings {
     pub enabled: bool,
@@ -80,7 +80,7 @@ pub struct StereoSettings {
 }
 
 /// The limiter has no switch: it also protects the bypassed signal.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimiterSettings {
     pub drive_db: f32,
@@ -88,7 +88,7 @@ pub struct LimiterSettings {
     pub release_ms: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DspSettings {
     /// A/B comparison: when true only the limiter is applied.
@@ -101,7 +101,7 @@ pub struct DspSettings {
     pub limiter: LimiterSettings,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     Neutral,

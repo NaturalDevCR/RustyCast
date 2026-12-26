@@ -24,7 +24,7 @@ const MAX_LAG: Duration = Duration::from_secs(2);
 const BLOCKS_PER_METER: u32 = 5;
 const SILENCE_ALERT_BLOCKS: u32 = 50 * 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(tag = "format", rename_all = "snake_case")]
 pub enum Format {
     Mp3 { bitrate: u32 },
@@ -50,7 +50,7 @@ impl Format {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct OutputConfig {
     /// Last part of the address.
     pub id: String,
@@ -72,7 +72,7 @@ pub struct StationConfig {
     pub volume: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StationState {
     #[default]

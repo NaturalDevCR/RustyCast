@@ -1,0 +1,367 @@
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use rustycast_dsp::DspSettings;
+use rustycast_scheduler::State;
+
+use crate::db::{Json, Result, found, unique};
+use crate::library::PLAYABLE;
+use crate::*;
+
+fn station(r: &Row) -> rusqlite::Result<Station> {
+    Ok(Station {
+        id: r.get("id")?,
+        slug: r.get("slug")?,
+        name: r.get("name")?,
+        description: r.get("description")?,
+        enabled: r.get("enabled")?,
+        paused: r.get("paused")?,
+        volume: r.get("volume")?,
+        settings: r.get::<_, Json<_>>("settings")?.0,
+        dsp: r.get::<_, Json<_>>("dsp")?.0,
+        access: r.get::<_, Json<_>>("access")?.0,
+    })
+}
+
+/// Tracks of playlist `?1`, whether listed or found through a folder.
+pub(crate) const MEMBERS: &str = "
+    SELECT track AS id, position, weight FROM playlist_track WHERE playlist = ?1
+    UNION ALL
+    SELECT t.id, 1 << 40, 5 FROM track t WHERE EXISTS (
+        SELECT 1 FROM playlist_folder f WHERE f.playlist = ?1
+        AND (f.folder = '' OR t.folder = f.folder OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/'))
+    AND t.id NOT IN (SELECT track FROM playlist_track WHERE playlist = ?1)";
+
+fn playlist(c: &Connection, r: &Row) -> Result<Playlist> {
+    let id: i64 = r.get("id")?;
+    let folders = c
+        .prepare_cached("SELECT folder FROM playlist_folder WHERE playlist = ?1 ORDER BY folder")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (tracks, seconds) = c
+        .prepare_cached(&format!(
+            "SELECT count(*), coalesce(sum(coalesce(t.cue_out, t.auto_cue_out, t.duration)
+             - coalesce(t.cue_in, t.auto_cue_in, 0)), 0.0)
+             FROM ({MEMBERS}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}"
+        ))?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(Playlist {
+        id,
+        station: r.get("station")?,
+        name: r.get("name")?,
+        enabled: r.get("enabled")?,
+        settings: r.get::<_, Json<_>>("settings")?.0,
+        folders,
+        tracks,
+        seconds,
+    })
+}
+
+fn clockwheel(r: &Row) -> rusqlite::Result<Clockwheel> {
+    Ok(Clockwheel {
+        id: r.get("id")?,
+        station: r.get("station")?,
+        name: r.get("name")?,
+        enabled: r.get("enabled")?,
+        settings: r.get::<_, Json<_>>("settings")?.0,
+    })
+}
+
+impl Store {
+    pub fn stations(&self) -> Result<Vec<Station>> {
+        self.read(|c| {
+            let mut s =
+                c.prepare_cached("SELECT * FROM station ORDER BY name COLLATE NOCASE, id")?;
+            Ok(s.query_map([], station)?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn station(&self, id: i64) -> Result<Station> {
+        self.read(|c| {
+            let s = c.query_row("SELECT * FROM station WHERE id = ?1", [id], station).optional()?;
+            s.ok_or(StoreError::NotFound)
+        })
+    }
+
+    pub fn create_station(&self, slug: &str, name: &str) -> Result<Station> {
+        let id = self.write(|t| {
+            t.execute(
+                "INSERT INTO station (slug, name, settings, dsp, access, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    slug,
+                    name,
+                    Json(StationSettings::default()),
+                    Json(DspSettings::default()),
+                    Json(StationAccess::default()),
+                    now()
+                ],
+            )
+            .map_err(unique("this address"))?;
+            Ok(t.last_insert_rowid())
+        })?;
+        self.station(id)
+    }
+
+    /// Saves everything except `dsp`, `access` and the playback state.
+    pub fn update_station(&self, s: &Station) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE station SET slug = ?2, name = ?3, description = ?4, enabled = ?5, settings = ?6
+                 WHERE id = ?1",
+                params![s.id, s.slug, s.name, s.description, s.enabled, Json(&s.settings)],
+            )
+            .map_err(unique("this address"))
+            .and_then(found)
+        })
+    }
+
+    pub fn delete_station(&self, id: i64) -> Result<()> {
+        self.write(|t| found(t.execute("DELETE FROM station WHERE id = ?1", [id])?))
+    }
+
+    pub fn set_station_dsp(&self, id: i64, dsp: &DspSettings) -> Result<()> {
+        self.write(|t| {
+            found(t.execute("UPDATE station SET dsp = ?2 WHERE id = ?1", params![id, Json(dsp)])?)
+        })
+    }
+
+    pub fn set_station_access(&self, id: i64, access: &StationAccess) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE station SET access = ?2 WHERE id = ?1",
+                params![id, Json(access)],
+            )?)
+        })
+    }
+
+    pub fn set_station_volume(&self, id: i64, volume: f32) -> Result<()> {
+        self.write(|t| {
+            found(t.execute("UPDATE station SET volume = ?2 WHERE id = ?1", params![id, volume])?)
+        })
+    }
+
+    pub fn set_station_paused(&self, id: i64, paused: bool) -> Result<()> {
+        self.write(|t| {
+            found(t.execute("UPDATE station SET paused = ?2 WHERE id = ?1", params![id, paused])?)
+        })
+    }
+
+    pub fn planner_state(&self, station: i64) -> Result<Option<State>> {
+        self.read(|c| {
+            let json: Option<String> =
+                c.query_row("SELECT planner FROM station WHERE id = ?1", [station], |r| r.get(0))?;
+            // A state from another version is no reason to stay silent.
+            Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+        })
+    }
+
+    pub fn set_planner_state(&self, station: i64, state: &State) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE station SET planner = ?2 WHERE id = ?1",
+                params![station, Json(state)],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn playlists(&self, station: i64) -> Result<Vec<Playlist>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT * FROM playlist WHERE station = ?1 ORDER BY name COLLATE NOCASE, id",
+            )?;
+            let mut rows = s.query([station])?;
+            let mut result = Vec::new();
+            while let Some(row) = rows.next()? {
+                result.push(playlist(c, row)?);
+            }
+            Ok(result)
+        })
+    }
+
+    pub fn playlist(&self, id: i64) -> Result<Playlist> {
+        self.read(|c| {
+            let mut s = c.prepare_cached("SELECT * FROM playlist WHERE id = ?1")?;
+            let mut rows = s.query([id])?;
+            rows.next()?.map(|r| playlist(c, r)).ok_or(StoreError::NotFound)?
+        })
+    }
+
+    pub fn create_playlist(
+        &self,
+        station: i64,
+        name: &str,
+        settings: &PlaylistSettings,
+    ) -> Result<Playlist> {
+        let id = self.write(|t| {
+            t.execute(
+                "INSERT INTO playlist (station, name, settings) VALUES (?1, ?2, ?3)",
+                params![station, name, Json(settings)],
+            )?;
+            Ok(t.last_insert_rowid())
+        })?;
+        self.playlist(id)
+    }
+
+    pub fn update_playlist(
+        &self,
+        id: i64,
+        name: &str,
+        enabled: bool,
+        settings: &PlaylistSettings,
+    ) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE playlist SET name = ?2, enabled = ?3, settings = ?4 WHERE id = ?1",
+                params![id, name, enabled, Json(settings)],
+            )?)
+        })
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        self.write(|t| found(t.execute("DELETE FROM playlist WHERE id = ?1", [id])?))
+    }
+
+    pub fn set_playlist_folders(&self, id: i64, folders: &[String]) -> Result<()> {
+        self.write(|t| {
+            t.execute("DELETE FROM playlist_folder WHERE playlist = ?1", [id])?;
+            for folder in folders {
+                t.execute(
+                    "INSERT OR IGNORE INTO playlist_folder VALUES (?1, ?2)",
+                    params![id, folder],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds tracks at the end. Those already listed stay where they are.
+    pub fn add_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut insert = t.prepare(
+                "INSERT OR IGNORE INTO playlist_track (playlist, track, position)
+                 SELECT ?1, id, 1 + coalesce((SELECT max(position) FROM playlist_track WHERE playlist = ?1), 0)
+                 FROM track WHERE id = ?2",
+            )?;
+            for track in tracks {
+                insert.execute([id, *track])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn remove_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        self.write(|t| {
+            let mut delete =
+                t.prepare("DELETE FROM playlist_track WHERE playlist = ?1 AND track = ?2")?;
+            for track in tracks {
+                delete.execute([id, *track])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Sets a new order. Listed tracks that are not mentioned follow in their old order.
+    pub fn order_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE playlist_track SET position = position + ?2 WHERE playlist = ?1",
+                params![id, tracks.len() as i64 + 1],
+            )?;
+            let mut update = t.prepare(
+                "UPDATE playlist_track SET position = ?3 WHERE playlist = ?1 AND track = ?2",
+            )?;
+            for (i, track) in tracks.iter().enumerate() {
+                update.execute([id, *track, i as i64 + 1])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_playlist_track_weight(&self, id: i64, track: i64, weight: u32) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE playlist_track SET weight = ?3 WHERE playlist = ?1 AND track = ?2",
+                params![id, track, weight],
+            )?)
+        })
+    }
+
+    pub fn clockwheels(&self, station: i64) -> Result<Vec<Clockwheel>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT * FROM clockwheel WHERE station = ?1 ORDER BY name COLLATE NOCASE, id",
+            )?;
+            Ok(s.query_map([station], clockwheel)?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub fn clockwheel(&self, id: i64) -> Result<Clockwheel> {
+        self.read(|c| {
+            let w = c
+                .query_row("SELECT * FROM clockwheel WHERE id = ?1", [id], clockwheel)
+                .optional()?;
+            w.ok_or(StoreError::NotFound)
+        })
+    }
+
+    pub fn create_clockwheel(
+        &self,
+        station: i64,
+        name: &str,
+        settings: &ClockwheelSettings,
+    ) -> Result<Clockwheel> {
+        let id = self.write(|t| {
+            t.execute(
+                "INSERT INTO clockwheel (station, name, settings) VALUES (?1, ?2, ?3)",
+                params![station, name, Json(settings)],
+            )?;
+            Ok(t.last_insert_rowid())
+        })?;
+        self.clockwheel(id)
+    }
+
+    pub fn update_clockwheel(
+        &self,
+        id: i64,
+        name: &str,
+        enabled: bool,
+        s: &ClockwheelSettings,
+    ) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE clockwheel SET name = ?2, enabled = ?3, settings = ?4 WHERE id = ?1",
+                params![id, name, enabled, Json(s)],
+            )?)
+        })
+    }
+
+    pub fn delete_clockwheel(&self, id: i64) -> Result<()> {
+        self.write(|t| found(t.execute("DELETE FROM clockwheel WHERE id = ?1", [id])?))
+    }
+
+    pub fn presets(&self) -> Result<Vec<(i64, String, DspSettings)>> {
+        self.read(|c| {
+            let mut s =
+                c.prepare_cached("SELECT id, name, dsp FROM preset ORDER BY name COLLATE NOCASE")?;
+            let rows =
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Json<_>>(2)?.0)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Creates a preset, or replaces the one with the same name.
+    pub fn save_preset(&self, name: &str, dsp: &DspSettings) -> Result<i64> {
+        self.write(|t| {
+            Ok(t.query_row(
+                "INSERT INTO preset (name, dsp) VALUES (?1, ?2)
+                 ON CONFLICT (name) DO UPDATE SET name = excluded.name, dsp = excluded.dsp RETURNING id",
+                params![name, Json(dsp)],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
+    pub fn delete_preset(&self, id: i64) -> Result<()> {
+        self.write(|t| found(t.execute("DELETE FROM preset WHERE id = ?1", [id])?))
+    }
+}
