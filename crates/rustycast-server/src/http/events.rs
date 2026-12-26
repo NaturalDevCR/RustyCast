@@ -20,6 +20,8 @@ use crate::error::ApiResult;
 pub struct Options {
     /// Also send level meters of this station, ten times per second.
     meters: Option<i64>,
+    /// Also send the spectrum of this station, about 17 times per second.
+    spectrum: Option<i64>,
 }
 
 /// Other websites can open a WebSocket with the cookies of a visitor. The browser tells who asks.
@@ -40,7 +42,10 @@ pub async fn connect(
     upgrade: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     let auth = authenticate(&app, &client, &headers, same_origin(&app, &client, &headers)).await?;
-    let options = Options { meters: options.meters.filter(|id| auth.sees(*id)) };
+    let options = Options {
+        meters: options.meters.filter(|id| auth.sees(*id)),
+        spectrum: options.spectrum.filter(|id| auth.sees(*id)),
+    };
     // Clients have nothing to say.
     let upgrade = upgrade.max_message_size(4096);
     Ok(upgrade.on_upgrade(move |socket| async move {
@@ -54,7 +59,8 @@ fn visible(auth: &Auth, event: &Event) -> bool {
         Event::StationRemoved { station }
         | Event::Queue { station }
         | Event::Requests { station }
-        | Event::Meters { station, .. } => auth.sees(*station),
+        | Event::Meters { station, .. }
+        | Event::Spectrum { station, .. } => auth.sees(*station),
         Event::Hello { .. } | Event::Library { .. } | Event::Alerts { .. } => true,
     }
 }
@@ -92,6 +98,9 @@ async fn run(
     }
     let mut meter_timer = tokio::time::interval(Duration::from_millis(100));
     meter_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut spectrum_timer = tokio::time::interval(Duration::from_millis(50));
+    spectrum_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut spectrum = None;
     let mut check = tokio::time::interval(Duration::from_secs(20));
     check.tick().await;
     loop {
@@ -109,6 +118,23 @@ async fn run(
                 let Some(engine) = app.live(id).and_then(|l| l.engine()) else { continue };
                 let meters = *engine.meters().borrow();
                 Event::Meters { station: id, meters }
+            }
+            _ = spectrum_timer.tick(), if options.spectrum.is_some() => {
+                let Some(id) = options.spectrum else { continue };
+                let Some(engine) = app.live(id).and_then(|l| l.engine()) else {
+                    spectrum = None;
+                    continue;
+                };
+                // Settings of a station can replace its engine.
+                let new = engine.spectrum();
+                let receiver = match &mut spectrum {
+                    Some(old) if new.same_channel(old) => old,
+                    other => other.insert(new),
+                };
+                if !receiver.has_changed().unwrap_or(false) {
+                    continue;
+                }
+                Event::Spectrum { station: id, spectrum: receiver.borrow_and_update().clone() }
             }
             _ = check.tick() => {
                 // Accounts and rules can change while a page stays open for days.

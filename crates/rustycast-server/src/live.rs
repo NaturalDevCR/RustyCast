@@ -40,8 +40,10 @@ pub struct StationStatus {
     /// Silent because of its closing hours.
     pub closed: bool,
     pub volume: f32,
-    /// Name of the sound preset in use, if it has not been modified.
+    /// Name of the sound preset of the station, if it has not been modified.
     pub preset: Option<String>,
+    /// Takes the place of the sound of the station while a playlist with its own preset plays.
+    pub playlist_sound: Option<PlaylistSound>,
     pub listeners: u32,
     pub now: Option<NowPlaying>,
     /// Playlist that somebody switched to.
@@ -51,6 +53,17 @@ pub struct StationStatus {
     pub hls: Option<String>,
     /// Address of the public player.
     pub page: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct PlaylistSound {
+    pub playlist: i64,
+    /// Name of the playlist.
+    pub name: String,
+    /// Name of the preset.
+    pub preset: String,
+    #[serde(skip)]
+    pub dsp: DspSettings,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -302,10 +315,14 @@ pub struct Live {
     pub listeners: Listeners,
     /// Last number of listeners that was announced.
     announced: AtomicU32,
-    /// Sound in use, which can come from the schedule.
+    /// Sound of the station, which can come from the schedule.
     sound: Mutex<(DspSettings, Option<String>)>,
+    playlist_sound: Mutex<Option<PlaylistSound>>,
     slot: Mutex<Option<usize>>,
 }
+
+/// For changes that do not come with a new track.
+const SOUND_FADE_SECS: f32 = 2.0;
 
 pub fn preset_id(preset: Preset) -> String {
     serde_json::to_value(preset)
@@ -428,6 +445,7 @@ impl Live {
             listeners: Listeners::default(),
             announced: AtomicU32::new(0),
             sound: Mutex::new(sound),
+            playlist_sound: Mutex::default(),
             slot: Mutex::default(),
         });
         app.add_live(live.clone());
@@ -472,7 +490,7 @@ impl Live {
             hls: station.settings.hls,
             pcm: station.access.pcm.enabled,
             crossfade_secs: station.settings.crossfade_secs,
-            dsp: lock(&self.sound).0,
+            dsp: self.heard(),
             volume: station.volume,
         };
         let engine = engine::Station::start(config, Box::new(ProgramSource(self.clone())))
@@ -625,6 +643,7 @@ impl Live {
             closed: self.closed.load(Ordering::Acquire),
             volume: station.volume,
             preset: lock(&self.sound).1.clone(),
+            playlist_sound: lock(&self.playlist_sound).clone(),
             listeners: self.listeners.count(),
             now: if state == StationState::Playing { now } else { None },
             manual: lock(&self.manual).clone(),
@@ -683,8 +702,27 @@ impl Live {
         lock(&self.sound).0
     }
 
-    /// Changes the sound immediately. With `save` it also becomes the permanent setting.
+    /// What is heard: the sound of the playlist on air, or else that of the station.
+    fn heard(&self) -> DspSettings {
+        let playlist = lock(&self.playlist_sound).as_ref().map(|p| p.dsp);
+        playlist.unwrap_or_else(|| self.dsp())
+    }
+
+    /// Changes the sound of the station immediately. With `save` it also becomes the permanent
+    /// setting. Whoever does that wants to hear it: a playlist with its own sound gets it back
+    /// with its next track.
     pub fn set_dsp(&self, dsp: DspSettings, save: bool) -> ApiResult<()> {
+        self.change_sound(dsp, save)?;
+        if let Some(engine) = self.engine() {
+            engine.set_dsp(dsp);
+        }
+        if lock(&self.playlist_sound).take().is_some() {
+            self.announce();
+        }
+        Ok(())
+    }
+
+    fn change_sound(&self, dsp: DspSettings, save: bool) -> ApiResult<()> {
         let app = self.app().ok_or_else(ApiError::not_found)?;
         dsp.validate().map_err(|e| ApiError::invalid(e.to_string()))?;
         if save {
@@ -698,13 +736,41 @@ impl Live {
             *sound = (dsp, name);
             renamed
         };
-        if let Some(engine) = self.engine() {
-            engine.set_dsp(dsp);
-        }
         if renamed {
             self.announce();
         }
         Ok(())
+    }
+
+    /// Uses the preset of a playlist, or the sound of the station if there is none.
+    fn use_playlist_sound(&self, app: &App, playlist: Option<i64>, fade_secs: f32) {
+        let wanted = playlist.and_then(|id| {
+            let playlist = app.store.playlist(id).ok()?;
+            let (preset, dsp) = find_preset(&app.store, &playlist.settings.preset?).ok()??;
+            Some(PlaylistSound { playlist: id, name: playlist.name, preset, dsp })
+        });
+        let changed = {
+            let mut sound = lock(&self.playlist_sound);
+            let changed = *sound != wanted;
+            *sound = wanted;
+            changed
+        };
+        if changed {
+            if let Some(engine) = self.engine() {
+                engine.fade_dsp(self.heard(), fade_secs);
+            }
+            self.announce();
+        }
+    }
+
+    /// The settings of a playlist or a preset have changed.
+    pub fn refresh_sound(&self) {
+        let playlist = lock(&self.playlist_sound).as_ref().map(|p| p.playlist);
+        let on_air = lock(&self.current).as_ref().filter(|c| !c.now.jingle).map(|c| c.now.source);
+        if let Some(app) = self.app() {
+            let playlist = on_air.and_then(|s| s.playlist()).or(playlist);
+            self.use_playlist_sound(&app, playlist, SOUND_FADE_SECS);
+        }
     }
 
     /// Plays one playlist until `until`, or indefinitely. `None` returns to the program.
@@ -872,7 +938,10 @@ impl Live {
                 Some(Ok(Some((_, dsp)))) => dsp,
                 _ => station.dsp,
             };
-            let _ = self.set_dsp(dsp, false);
+            let _ = self.change_sound(dsp, false);
+            if let Some(engine) = self.engine() {
+                engine.fade_dsp(self.heard(), SOUND_FADE_SECS);
+            }
         }
 
         let expired =
@@ -1011,6 +1080,15 @@ impl Live {
             );
         }
         *lock(&self.current) = Some(Current { now, instance });
+        let playlist = d.source.playlist();
+        let own = playlist
+            .and_then(|p| app.store.playlist(p).ok())
+            .is_some_and(|p| p.settings.preset.is_some());
+        // A short announcement between two songs is no reason to change the sound twice.
+        if own || !d.jingle {
+            let secs = self.station().settings.crossfade_secs as f32;
+            self.use_playlist_sound(app, playlist, secs.clamp(0.3, 12.0));
+        }
         self.announce();
         app.emit(Event::Queue { station: self.id });
         if matches!(d.source, Source::Request { .. }) {

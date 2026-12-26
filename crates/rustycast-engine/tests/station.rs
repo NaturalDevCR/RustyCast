@@ -95,6 +95,40 @@ async fn a_station_plays_reacts_and_stops() {
     assert!(skipped);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sound_changes_gradually() {
+    let music = folder_with_music();
+    let mut plain = DspSettings::default();
+    plain.agc.enabled = false;
+    let config = StationConfig { dsp: plain, ..config() };
+    let station = Station::start(config, Box::new(FolderSource::new(music.path()))).unwrap();
+    station.now().wait_for(|n| n.state == StationState::Playing).await.unwrap();
+    let mut spectrum = station.spectrum();
+    spectrum.changed().await.unwrap();
+    assert_eq!(spectrum.borrow().output.len(), rustycast_dsp::SPECTRUM_BANDS);
+
+    let mut pcm = station.pcm().unwrap().subscribe();
+    let mut quiet = plain;
+    quiet.limiter.drive_db = -12.0;
+    station.fade_dsp(quiet, 1.0);
+    let mut levels = Vec::new();
+    while levels.len() < 16 {
+        let mut block = Vec::new();
+        while block.len() < 9_600 {
+            let data = pcm.live.recv().await.unwrap().data;
+            block.extend(data.chunks_exact(4).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64));
+        }
+        let mean = block.iter().map(|x| x * x).sum::<f64>() / block.len() as f64;
+        levels.push(10.0 * mean.log10());
+    }
+    let (first, last) = (levels[0], levels[15]);
+    assert!((first - last - 11.0).abs() < 1.8, "{levels:?}");
+    // No step is large, unlike with an immediate change.
+    assert!(levels.windows(2).all(|w| w[1] - w[0] < 0.3 && w[0] - w[1] < 5.0), "{levels:?}");
+    assert!(levels[2] < first - 0.5 && levels[2] > last + 3.0, "{levels:?}");
+    station.stop();
+}
+
 struct Crashing(u32);
 
 impl TrackSource for Crashing {

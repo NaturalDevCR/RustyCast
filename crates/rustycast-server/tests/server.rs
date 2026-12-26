@@ -539,7 +539,7 @@ fn events_arrive_over_the_websocket() {
     let admin = s.admin();
     let id = s.station(&admin);
     let connect = |origin: Option<&str>, meters: bool| {
-        let query = if meters { format!("?meters={id}") } else { String::new() };
+        let query = if meters { format!("?meters={id}&spectrum={id}") } else { String::new() };
         let mut request =
             format!("ws://{}/api/v1/events{query}", s.address).into_client_request().unwrap();
         request.headers_mut().insert("cookie", admin.headers[0].1.parse().unwrap());
@@ -569,6 +569,15 @@ fn events_arrive_over_the_websocket() {
     };
     assert_eq!(next("hello")["stations"][0]["name"], "Lobby");
     assert!(next("meters")["meters"]["output"].is_object() || next("meters")["meters"].is_object());
+    let mut loudest = -100.0;
+    s.wait("spectrum", || {
+        let spectrum = next("spectrum")["spectrum"].clone();
+        let levels = spectrum["output"].as_array().unwrap().iter();
+        assert_eq!(levels.len(), spectrum["input"].as_array().unwrap().len());
+        loudest = levels.map(|l| l.as_f64().unwrap()).fold(-100.0, f64::max);
+        loudest > -40.0
+    });
+    assert!(loudest < 3.0, "{loudest} dB");
     s.api(&admin, "PUT", &format!("/stations/{id}/volume"), json!({ "volume": 0.25 })).ok();
     let mut volume = next("station")["station"]["volume"].clone();
     while volume != 0.25 {
@@ -588,6 +597,65 @@ fn events_arrive_over_the_websocket() {
     });
     let history = s.api(&admin, "GET", &format!("/stations/{id}/history"), Value::Null).ok();
     assert_eq!((&history[0]["track"], &history[1]["ending"]), (&track, &json!("skipped")));
+    s.shut_down();
+}
+
+#[test]
+fn playlists_can_have_their_own_sound() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let heard = || s.app.live(id).unwrap().engine().unwrap().dsp();
+    let station_sound = heard();
+    let mut settings = station_sound;
+    settings.eq.bands[2].gain_db = -7.0;
+    settings.eq.bands[2].dynamic.enabled = true;
+    let preset = json!({ "name": "Evening", "settings": settings });
+    let preset = s.api(&admin, "POST", "/presets", preset);
+    assert_eq!(preset.status, 201);
+    let preset = preset.json()["id"].to_string();
+
+    let path = format!("/stations/{id}/playlists");
+    let all = s.api(&admin, "GET", &path, Value::Null).ok()[0].clone();
+    let path = format!("{path}/{}", all["id"]);
+    let put = |preset: Value| {
+        let mut body = all.clone();
+        body["settings"]["preset"] = preset;
+        s.api(&admin, "PUT", &path, body)
+    };
+    assert_eq!(put(json!("999")).status, 422);
+    // The song on air already belongs to the playlist.
+    put(json!(preset)).ok();
+    assert_eq!(heard(), settings);
+    let sound = s.status(&admin, id)["playlist_sound"].clone();
+    assert_eq!((&sound["name"], &sound["preset"]), (&json!("All"), &json!("Evening")));
+    assert_eq!(s.api(&admin, "DELETE", &format!("/presets/{preset}"), Value::Null).status, 409);
+
+    // Whoever works on the sound of the station hears it, until the next song.
+    let mut other = station_sound;
+    other.limiter.drive_db = 1.0;
+    let body = json!({ "settings": other, "save": true });
+    s.api(&admin, "PUT", &format!("/stations/{id}/dsp"), body).ok();
+    assert_eq!(heard(), other);
+    assert_eq!(s.status(&admin, id)["playlist_sound"], Value::Null);
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("the preset of the playlist", || heard() == settings);
+
+    // A song that somebody chose does not come from the playlist.
+    let track = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0]["id"].clone();
+    s.api(&admin, "POST", &format!("/stations/{id}/queue"), json!({ "track": track })).ok();
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("the sound of the station", || heard() == other);
+
+    put(Value::Null).ok();
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("another song", || s.status(&admin, id)["now"]["playlist"] == "All");
+    assert_eq!(heard(), other);
+    assert_eq!(
+        s.api(&admin, "DELETE", &format!("/presets/{preset}"), Value::Null).status,
+        204,
+        "nobody uses it any more"
+    );
     s.shut_down();
 }
 

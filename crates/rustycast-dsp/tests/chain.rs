@@ -64,7 +64,14 @@ fn eq_bands_hit_their_gain() {
     for kind in [EqKind::Bell, EqKind::LowShelf, EqKind::HighShelf] {
         let mut s = flat();
         s.eq.enabled = true;
-        s.eq.bands[4] = EqBand { enabled: true, kind, freq: 1_000.0, gain_db: 6.0, q: 1.0 };
+        s.eq.bands[4] = EqBand {
+            enabled: true,
+            kind,
+            freq: 1_000.0,
+            gain_db: 6.0,
+            q: 1.0,
+            dynamic: EqDynamics::default(),
+        };
         let (at, untouched) = match kind {
             EqKind::LowShelf => (40.0, 15_000.0),
             EqKind::HighShelf => (18_000.0, 60.0),
@@ -79,7 +86,14 @@ fn eq_bands_hit_their_gain() {
 fn notch_removes_its_frequency() {
     let mut s = flat();
     s.eq.enabled = true;
-    s.eq.bands[0] = EqBand { enabled: true, kind: EqKind::Notch, freq: 60.0, gain_db: 0.0, q: 5.0 };
+    s.eq.bands[0] = EqBand {
+        enabled: true,
+        kind: EqKind::Notch,
+        freq: 60.0,
+        gain_db: 0.0,
+        q: 5.0,
+        dynamic: EqDynamics::default(),
+    };
     assert!(gain_at(s, 60.0) < -30.0);
     assert_close(gain_at(s, 1_000.0), 0.0, 0.1, "far away");
 }
@@ -301,4 +315,116 @@ fn validation_names_the_problem() {
     let mut s = DspSettings::default();
     s.multiband.crossovers = [1_000.0, 500.0, 5_000.0];
     assert_eq!(s.validate().unwrap_err().name, "multiband.crossovers[1]");
+}
+
+fn dynamic(range_db: f32, threshold_db: f32) -> DspSettings {
+    let mut s = flat();
+    s.eq.enabled = true;
+    let band = &mut s.eq.bands[5];
+    (band.freq, band.q) = (1_000.0, 1.0);
+    band.dynamic =
+        EqDynamics { enabled: true, range_db, threshold_db, attack_ms: 5.0, release_ms: 100.0 };
+    s
+}
+
+/// Change of the level of a tone after everything has settled.
+fn change_at(settings: DspSettings, freq: f32, amp: f32) -> f32 {
+    let audio = sine(freq, amp, 2.0);
+    let mut out = audio.clone();
+    Chain::new(settings).process(&mut out);
+    let half = audio.len() / 2;
+    rms_db(&out[half..]) - rms_db(&audio[half..])
+}
+
+#[test]
+fn dynamic_bands_only_move_when_it_is_loud() {
+    let cut = dynamic(-9.0, -30.0);
+    assert_close(change_at(cut, 1_000.0, 0.01), 0.0, 0.1, "below the threshold");
+    assert_close(change_at(cut, 1_000.0, 0.5), -8.0, 1.0, "far above the threshold");
+    let slightly = change_at(cut, 1_000.0, 0.05);
+    assert!((-4.5..-1.0).contains(&slightly), "slightly above: {slightly}");
+    // Something loud elsewhere is not the business of this band.
+    assert_close(change_at(cut, 60.0, 0.2), 0.0, 0.2, "a loud bass");
+    assert_close(change_at(dynamic(6.0, -30.0), 1_000.0, 0.2), 5.2, 0.3, "upwards");
+    // The gain of the band and its movement add up.
+    let mut both = cut;
+    both.eq.bands[5].gain_db = 4.0;
+    assert_close(change_at(both, 1_000.0, 0.01), 4.0, 0.1, "gain without movement");
+    assert_close(change_at(both, 1_000.0, 0.4), -4.0, 1.0, "gain with movement");
+}
+
+#[test]
+fn dynamic_bands_show_what_they_do() {
+    let mut chain = Chain::new(dynamic(-9.0, -30.0));
+    chain.process(&mut sine(1_000.0, 0.5, 1.0));
+    let change = chain.take_meters().eq_change_db;
+    assert_close(change[5], -8.0, 1.0, "the band moves");
+    assert!(change.iter().enumerate().all(|(i, c)| i == 5 || *c == 0.0), "{change:?}");
+    // It comes back after its release time.
+    chain.process(&mut vec![0.0; 48_000 * 2]);
+    assert_close(chain.take_meters().eq_change_db[5], 0.0, 0.1, "after the loud part");
+}
+
+#[test]
+fn moving_bands_do_not_click() {
+    // Second differences of a clean sine stay tiny. A click would stand out.
+    let audio = sine(200.0, 0.3, 3.0);
+    let mut out = audio.clone();
+    let mut s = dynamic(-12.0, -40.0);
+    s.eq.bands[5].freq = 200.0;
+    let mut chain = Chain::new(s);
+    let kinds = [EqKind::Bell, EqKind::LowShelf, EqKind::HighShelf, EqKind::Notch];
+    for (i, block) in out.chunks_mut(960 * 2).enumerate() {
+        if i % 7 == 6 {
+            let band = &mut s.eq.bands[5];
+            band.freq = if i % 2 == 0 { 200.0 } else { 700.0 };
+            band.gain_db = (i % 5) as f32 * 3.0 - 6.0;
+            band.kind = kinds[i / 7 % 4];
+            band.dynamic.enabled = i % 3 != 0;
+            chain.apply(s);
+        }
+        chain.process(block);
+    }
+    let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+    let worst =
+        left.windows(3).skip(4_800).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0, f32::max);
+    // The sine itself, with all the gain that is possible here, reaches 0.0005.
+    assert!(worst < 0.0015, "{worst}");
+}
+
+#[test]
+fn spectrum_shows_tones_at_their_level() {
+    let at = |freq: f32| ((freq / 20.0).ln() / 1000f32.ln() * (SPECTRUM_BANDS - 1) as f32).round();
+    for freq in [40.0, 100.0, 1_000.0, 8_000.0] {
+        let mut chain = Chain::new(flat());
+        assert_eq!(chain.spectrum(), None);
+        chain.analyze(true);
+        chain.process(&mut sine(freq, 0.1, 1.0));
+        let spectrum = chain.spectrum().unwrap();
+        assert_eq!(spectrum.input.len(), SPECTRUM_BANDS);
+        let (peak, level) =
+            spectrum.input.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        assert!((peak as f32 - at(freq)).abs() <= 3.0, "{freq} Hz is at point {peak}");
+        assert_close(*level, -20.0, 1.0, "level of the tone");
+        assert_close(spectrum.output[peak], *level, 0.2, "nothing changes it");
+    }
+    // Before and after the equalizer
+    let mut s = flat();
+    s.eq.enabled = true;
+    (s.eq.bands[5].freq, s.eq.bands[5].gain_db) = (1_000.0, -12.0);
+    let mut chain = Chain::new(s);
+    chain.analyze(true);
+    chain.process(&mut sine(1_000.0, 0.1, 1.0));
+    let spectrum = chain.spectrum().unwrap();
+    let i = at(1_000.0) as usize;
+    assert_close(spectrum.output[i] - spectrum.input[i], -12.0, 0.2, "the equalizer");
+}
+
+#[test]
+fn settings_from_before_dynamics_still_load() {
+    let mut json = serde_json::to_value(DspSettings::default()).unwrap();
+    for band in json["eq"]["bands"].as_array_mut().unwrap() {
+        band.as_object_mut().unwrap().remove("dynamic").unwrap();
+    }
+    assert_eq!(serde_json::from_value::<DspSettings>(json).unwrap(), DspSettings::default());
 }

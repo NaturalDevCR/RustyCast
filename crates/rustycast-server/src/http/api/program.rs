@@ -20,7 +20,7 @@ use crate::app::{App, Event};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::{Auth, valid_name};
 use crate::library::clean_path;
-use crate::live::{UpcomingTrack, timezone};
+use crate::live::{UpcomingTrack, find_preset, timezone};
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
@@ -87,6 +87,16 @@ fn check_playlist(s: &PlaylistSettings) -> ApiResult<()> {
     check_windows(&s.windows)
 }
 
+/// Needs the database, unlike [`check_playlist`].
+fn check_preset(app: &App, s: &PlaylistSettings) -> ApiResult<()> {
+    match &s.preset {
+        Some(id) if find_preset(&app.store, id)?.is_none() => {
+            Err(ApiError::invalid("there is no such sound preset"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Finds a playlist and checks that it belongs to the station in the address.
 fn playlist_of(app: &App, station: i64, id: i64) -> ApiResult<Playlist> {
     let playlist = app.store.playlist(id)?;
@@ -118,6 +128,7 @@ async fn create_playlist(
     let playlist = app
         .blocking(move |a| -> ApiResult<_> {
             let live = live(a, id)?;
+            check_preset(a, &body.settings)?;
             if let Some(source) = body.source {
                 auth.station(Role::Manager, a.store.playlist(source)?.station)?;
             }
@@ -155,6 +166,7 @@ async fn change_playlist(
         } else {
             a.library_changed();
         }
+        live(a, station)?.refresh_sound();
         Ok::<_, ApiError>(Json(playlist))
     })
     .await
@@ -202,6 +214,7 @@ async fn update_playlist(
     let name = valid_name(&body.name)?.to_owned();
     check_playlist(&body.settings)?;
     change_playlist(app, auth, ids, "playlist.update", move |a| {
+        check_preset(a, &body.settings)?;
         Ok(a.store.update_playlist(ids.1, &name, body.enabled, &body.settings)?)
     })
     .await
