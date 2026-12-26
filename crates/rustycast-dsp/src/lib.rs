@@ -14,7 +14,7 @@ mod settings;
 mod stereo;
 
 pub use chain::{Chain, Meters};
-pub use loudness::LoudnessMeter;
+pub use loudness::{KWeighting, LoudnessMeter, energy_to_lufs};
 pub use settings::*;
 
 pub const SAMPLE_RATE_HZ: u32 = 48_000;

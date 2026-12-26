@@ -11,8 +11,11 @@ rustycast-dsp.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+blake3 = "1"
+ebur128.workspace = true
 lofty = "0.26"
 rubato = "5.1"
+rusty-chromaprint = "0.3"
 symphonia = { version = "0.6", features = ["aac", "alac", "aiff", "caf", "isomp4", "mpa"] }
 symphonia-adapter-libopus = "0.3"
 

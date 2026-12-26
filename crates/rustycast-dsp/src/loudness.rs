@@ -9,9 +9,15 @@ pub(crate) const SILENCE_LUFS: f32 = -100.0;
 
 /// The K-weighting filter, using the 48 kHz coefficients published in ITU-R BS.1770.
 #[derive(Clone, Debug)]
-pub(crate) struct KWeighting {
+pub struct KWeighting {
     shelf: Biquad,
     high_pass: Biquad,
+}
+
+impl Default for KWeighting {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl KWeighting {
@@ -48,7 +54,8 @@ impl KWeighting {
     }
 }
 
-pub(crate) fn energy_to_lufs(energy: f64) -> f32 {
+/// Loudness of the mean energy reported by [`KWeighting::energy`].
+pub fn energy_to_lufs(energy: f64) -> f32 {
     if energy <= 1e-10 { SILENCE_LUFS } else { (-0.691 + 10.0 * energy.log10()) as f32 }
 }
 

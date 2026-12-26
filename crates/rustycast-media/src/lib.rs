@@ -1,12 +1,16 @@
 //! Everything that deals with audio files: decoding, tags and analysis.
 
+mod analyze;
 mod decode;
 mod ffmpeg;
+mod fingerprint;
 mod resample;
 mod tags;
 
+pub use analyze::{Analysis, AnalysisError, WAVEFORM_POINTS, analyze, content_hash};
 pub use decode::{AbortHandle, DecodeError, Decoder};
 pub use ffmpeg::ffmpeg_available;
+pub use fingerprint::{FingerprintIndex, similarity};
 pub use tags::{Artwork, TagEdit, TagError, Tags};
 
 use std::path::Path;
