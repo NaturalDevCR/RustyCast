@@ -181,11 +181,11 @@ test('a playlist is shared with another station', async () => {
   await button('Share: Garden').click()
   await dialog.getByRole('link', { name: 'Day' }).click()
   await expect(page.getByText('Plays the tracks of “Day” from Lobby')).toBeVisible()
-  await expect(page.getByText('Concert pitch')).toBeVisible()
+  await expect(page.getByRole('main').getByText('Concert pitch')).toBeVisible()
   await expect(button('Add tracks')).toHaveCount(0)
   await button('Make an independent copy').click()
   await expect(button('Add tracks')).toBeVisible()
-  await expect(page.getByText('Concert pitch')).toBeVisible()
+  await expect(page.getByRole('main').getByText('Concert pitch')).toBeVisible()
   await page.getByRole('link', { name: /^Lobby/ }).click()
 })
 
