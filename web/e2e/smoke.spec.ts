@@ -194,7 +194,7 @@ test('the public page can be designed', async ({ browser }) => {
   await expect(guest.getByRole('heading', { name: 'Lobby' })).toBeVisible()
   await expect(guest.getByText('Good morning')).toHaveCount(0)
   await button('Save').click()
-  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(page.getByText('There are unsaved changes')).toHaveCount(0)
   await guest.reload()
   await expect(guest.getByText('Good morning')).toHaveCSS('color', 'rgb(1, 2, 3)')
   await expect(guest).toHaveTitle('Lobby!')
