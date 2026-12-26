@@ -105,9 +105,7 @@ impl<'a> Cookie<'a> {
         let flag = |text: &str| matches!(text, "TRUE" | "FALSE");
         let mut fields = line.split('\t');
         let mut next = || fields.next().filter(|f| !f.chars().any(char::is_control));
-        // Anything else can mean another thing to yt-dlp, like a second mark or a comment.
-        let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
-        let domain = next().filter(|d| d.bytes().all(plain))?;
+        let domain = next().filter(|d| !misleading(d))?;
         // Whether subdomains are included is written again from the domain.
         next().filter(|f| flag(f))?;
         let path = next()?;
@@ -144,6 +142,15 @@ impl<'a> Cookie<'a> {
             "{http_only}{domain}\t{subdomains}\t{path}\t{secure}\t{expires}\t{name}\t{value}\n"
         ));
     }
+}
+
+/// Whether a domain seems to be of a known site, but holds what can mean another thing to yt-dlp,
+/// like a second mark or a comment. Odd domains of other sites do no harm: their lines are left out,
+/// and a whole browser has some.
+fn misleading(domain: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    let lower = domain.to_ascii_lowercase();
+    !domain.bytes().all(plain) && Site::ALL.iter().any(|site| lower.ends_with(site.domain()))
 }
 
 /// A time in a file. Some programs write decimals, and nothing or -1 for a cookie that does not
@@ -639,13 +646,27 @@ mod tests {
             "$x.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
             " .youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
             "x/.youtube.com\tTRUE\t/\tTRUE\t0\tn\tsecret",
-            "bücher.example\tFALSE\t/\tTRUE\t0\tn\tsecret",
+            "bücher.YouTube.com\tFALSE\t/\tTRUE\t0\tn\tsecret",
+            "[::1].soundcloud.com\tFALSE\t/\tTRUE\t0\tn\tsecret",
         ] {
             let e = c.save(&format!("{FILE}{bad}\n")).unwrap_err();
             assert!(matches!(e, CookieFailure::Invalid(CookieError::Format)), "{bad:?}");
             assert!(!format!("{e} {e:?}").contains("secret"), "{e:?}");
         }
         assert_eq!(names(dir.path()), [""; 0]);
+    }
+
+    #[test]
+    fn odd_domains_of_other_sites_are_left_out() {
+        let (dir, c) = store();
+        // A whole browser has such cookies.
+        let odd = ["[::1]", "müller.example", "#HttpOnly_#x.google.com", "a b"];
+        let text: String = odd.iter().map(|d| line(d, "0", "n", "foreign")).collect();
+        c.save(&(text.clone() + FILE)).unwrap();
+        assert!(!stored(&dir).contains("foreign"));
+        assert_eq!(c.sites().len(), 2);
+        let e = c.save(&text).unwrap_err();
+        assert!(matches!(e, CookieFailure::Invalid(CookieError::Empty)));
     }
 
     #[test]
