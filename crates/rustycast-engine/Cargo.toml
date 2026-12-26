@@ -1,11 +1,26 @@
 [package]
 name = "rustycast-engine"
+description = "Playback, mixing, encoding and distribution for RustyCast stations"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rustycast-dsp.workspace = true
+rustycast-media.workspace = true
+bytes.workspace = true
+flacenc = { version = "0.5", default-features = false }
+mp3lame-encoder = "0.3"
+ogg = "0.9"
+opus = "0.4"
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

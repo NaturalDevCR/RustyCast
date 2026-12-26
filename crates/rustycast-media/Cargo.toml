@@ -1,11 +1,23 @@
 [package]
 name = "rustycast-media"
+description = "Audio file decoding, tags and analysis for RustyCast"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rustycast-dsp.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+lofty = "0.26"
+rubato = "5.1"
+symphonia = { version = "0.6", features = ["aac", "alac", "aiff", "caf", "isomp4", "mpa"] }
+symphonia-adapter-libopus = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
