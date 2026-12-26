@@ -55,6 +55,7 @@ impl From<process::ProcessError> for ToolError {
         match e {
             P::Start(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Self::NotExecutable,
             P::Start(e) => Self::Io(e),
+            P::Wait(e) => Self::Io(e),
             P::Cancelled => Self::Cancelled,
             e => Self::Test(e.to_string()),
         }

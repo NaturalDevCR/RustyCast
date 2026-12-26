@@ -1,15 +1,20 @@
-//! Runs programs with limits, so that they can never hold up or outlive the server.
+//! Runs programs with limits, so that they cannot hold up the server or fill its memory. Each one
+//! runs in its own process group, which ends with `run`. A program that leaves the group on purpose
+//! is not followed, and nothing here runs if the server itself is killed.
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group, setpriority_process};
+use rustix::process::{Pid, Signal, kill_process_group, setpriority_pgrp};
 
 const STEP: Duration = Duration::from_millis(100);
+/// How long the rest of the output may take after the end of the program.
+const GRACE: Duration = Duration::from_secs(2);
+const CHUNK: usize = 64 << 10;
 const MAX_STDOUT: usize = 64 << 20;
 const MAX_STDERR: usize = 64 << 10;
 
@@ -37,6 +42,10 @@ pub enum ProcessError {
     TimedOut,
     #[error("cancelled")]
     Cancelled,
+    #[error("it wrote too much")]
+    TooMuch,
+    #[error("cannot wait for it: {0}")]
+    Wait(std::io::Error),
 }
 
 fn last_line(text: &str) -> &str {
@@ -59,11 +68,15 @@ pub fn command(program: &Path, home: &Path) -> Command {
 }
 
 /// Ends the program and everything that it started.
-struct Group(Child);
+struct Group {
+    child: Child,
+    /// Once reaped, its number may be given to another program.
+    reaped: bool,
+}
 
 impl Group {
     fn pid(&self) -> Option<Pid> {
-        i32::try_from(self.0.id()).ok().and_then(Pid::from_raw)
+        i32::try_from(self.child.id()).ok().and_then(Pid::from_raw)
     }
 
     fn end(&self) {
@@ -72,40 +85,113 @@ impl Group {
         }
     }
 
+    fn try_wait(&mut self) -> Result<Option<ExitStatus>, ProcessError> {
+        let status = self.child.try_wait().map_err(ProcessError::Wait)?;
+        if status.is_some() {
+            self.reaped = true;
+            // At once, while the number is still fresh: what it left running holds the output open.
+            self.end();
+        }
+        Ok(status)
+    }
+
     /// Music comes first. Failures do not matter: some containers forbid it.
     fn step_back(&self) {
-        let _ = setpriority_process(self.pid(), 19);
+        // Without a number, the priority of the server itself would change.
+        let Some(pid) = self.pid() else { return };
+        let _ = setpriority_pgrp(Some(pid), 19);
         #[cfg(target_os = "linux")]
-        let _ = std::fs::write(format!("/proc/{}/oom_score_adj", self.0.id()), "1000");
+        let _ = std::fs::write(format!("/proc/{pid}/oom_score_adj"), "1000");
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        // After the end, the number may already belong to another program.
-        if matches!(self.0.try_wait(), Ok(None)) {
+        // Not reaped, even if it has ended: the number is still its own, so the group is too.
+        if !self.reaped {
             self.end();
-            let _ = self.0.wait();
+            // In case it moved to another group, or the wait would never return.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
     }
 }
 
-enum Line {
-    Out(String),
-    Err(String),
+enum Chunk {
+    Out(Vec<u8>),
+    Err(Vec<u8>),
 }
 
-fn read(from: impl Read + Send + 'static, to: SyncSender<Line>, wrap: fn(String) -> Line) {
+/// Sends what arrives as it arrives, with or without ends of lines.
+fn read(mut from: impl Read + Send + 'static, to: SyncSender<Chunk>, wrap: fn(Vec<u8>) -> Chunk) {
     std::thread::spawn(move || {
-        let mut from = BufReader::new(from);
-        let mut line = Vec::new();
-        while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-            if to.send(wrap(String::from_utf8_lossy(&line).into_owned())).is_err() {
-                return;
+        let mut buffer = vec![0; CHUNK];
+        loop {
+            match from.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(n) => {
+                    if to.send(wrap(buffer[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
             }
-            line.clear();
         }
     });
+}
+
+#[derive(Default)]
+struct Stdout {
+    bytes: Vec<u8>,
+    /// Where the line that is not complete yet starts.
+    line: usize,
+}
+
+impl Stdout {
+    fn add(&mut self, chunk: &[u8], on_line: &mut dyn FnMut(&str)) -> Result<(), ProcessError> {
+        if self.bytes.len() + chunk.len() > MAX_STDOUT {
+            return Err(ProcessError::TooMuch);
+        }
+        // Only the new bytes are searched, so that one very long line costs no more than many.
+        let mut from = self.bytes.len();
+        self.bytes.extend_from_slice(chunk);
+        while let Some(i) = self.bytes[from..].iter().position(|b| matches!(b, b'\n' | b'\r')) {
+            let end = from + i;
+            // The "\n" of "\r\n" ends nothing new, even if it came in a later chunk.
+            if !(self.bytes[end] == b'\n' && self.bytes[..end].ends_with(b"\r")) {
+                on_line(&String::from_utf8_lossy(&self.bytes[self.line..end]));
+            }
+            from = end + 1;
+            self.line = from;
+        }
+        Ok(())
+    }
+
+    /// Delivers a last line without an end, and gives the whole text.
+    fn finish(self, on_line: &mut dyn FnMut(&str)) -> String {
+        if self.line < self.bytes.len() {
+            on_line(&String::from_utf8_lossy(&self.bytes[self.line..]));
+        }
+        text(self.bytes)
+    }
+}
+
+fn keep_end(kept: &mut Vec<u8>, chunk: &[u8]) {
+    kept.extend_from_slice(chunk);
+    if kept.len() > MAX_STDERR {
+        let mut cut = kept.len() - MAX_STDERR;
+        // Not in the middle of a character: these bytes only continue one.
+        while kept.get(cut).is_some_and(|b| b & 0xC0 == 0x80) {
+            cut += 1;
+        }
+        kept.drain(..cut);
+    }
+}
+
+/// Copies only if something is not UTF-8.
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
@@ -129,38 +215,29 @@ pub fn run(
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Output, ProcessError> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let mut group = Group(spawn(&mut command)?);
+    let mut group = Group { child: spawn(&mut command)?, reaped: false };
     group.step_back();
-    let (to, lines) = sync_channel(256);
-    read(group.0.stdout.take().expect("piped"), to.clone(), Line::Out);
-    read(group.0.stderr.take().expect("piped"), to, Line::Err);
+    // Small, so that a program that writes fast waits instead of filling the memory.
+    let (to, chunks) = sync_channel(16);
+    read(group.child.stdout.take().expect("piped"), to.clone(), Chunk::Out);
+    read(group.child.stderr.take().expect("piped"), to, Chunk::Err);
 
     let start = Instant::now();
     let mut heard = start;
-    let mut output = Output::default();
-    let mut status = None;
+    let mut stdout = Stdout::default();
+    let mut stderr = Vec::new();
+    // The result of the program, and when it was seen.
+    let mut ended = None;
     let mut open = true;
     loop {
         if open {
-            match lines.recv_timeout(STEP) {
-                Ok(line) => {
-                    heard = Instant::now();
-                    match line {
-                        Line::Out(l) => {
-                            on_line(l.trim_end_matches(['\r', '\n']));
-                            if output.stdout.len() + l.len() <= MAX_STDOUT {
-                                output.stdout.push_str(&l);
-                            }
-                        }
-                        Line::Err(l) => {
-                            output.stderr.push_str(&l);
-                            while output.stderr.len() > MAX_STDERR {
-                                let end =
-                                    output.stderr.find('\n').map_or(output.stderr.len(), |i| i + 1);
-                                output.stderr.drain(..end);
-                            }
-                        }
+            match chunks.recv_timeout(STEP) {
+                Ok(chunk) => {
+                    match chunk {
+                        Chunk::Out(bytes) => stdout.add(&bytes, on_line)?,
+                        Chunk::Err(bytes) => keep_end(&mut stderr, &bytes),
                     }
+                    heard = Instant::now();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => open = false,
@@ -168,26 +245,27 @@ pub fn run(
         } else {
             std::thread::sleep(STEP);
         }
-        if status.is_none() {
-            status = group.0.try_wait().map_err(ProcessError::Start)?;
-            if status.is_some() {
-                // Whatever it left running would keep the output open.
-                group.end();
-            }
+        if ended.is_none() {
+            ended = group.try_wait()?.map(|status| (status, Instant::now()));
         }
-        match status {
-            Some(s) if !open => {
-                return if s.success() {
-                    Ok(output)
+        match ended {
+            // A program that left the group can keep the output open for ever.
+            Some((status, at)) if !open || at.elapsed() > GRACE => {
+                let stdout = stdout.finish(on_line);
+                let stderr = text(stderr);
+                return if status.success() {
+                    Ok(Output { stdout, stderr })
                 } else {
-                    Err(ProcessError::Failed { code: s.code(), stderr: output.stderr })
+                    Err(ProcessError::Failed { code: status.code(), stderr })
                 };
             }
-            _ if cancelled() => return Err(ProcessError::Cancelled),
-            _ if start.elapsed() > limits.total || heard.elapsed() > limits.silence => {
+            // It has ended: its result counts, whatever the limits say now.
+            Some(_) => {}
+            None if cancelled() => return Err(ProcessError::Cancelled),
+            None if start.elapsed() > limits.total || heard.elapsed() > limits.silence => {
                 return Err(ProcessError::TimedOut);
             }
-            _ => {}
+            None => {}
         }
     }
 }
@@ -195,15 +273,49 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::{kill_process, test_kill_process};
+    use std::panic::AssertUnwindSafe;
 
     const LIMITS: Limits =
         Limits { total: Duration::from_secs(20), silence: Duration::from_secs(20) };
 
     fn sh(script: &str) -> Command {
-        let mut c = command(Path::new("/bin/sh"), &std::env::temp_dir());
+        sh_in(&std::env::temp_dir(), script)
+    }
+
+    fn sh_in(folder: &Path, script: &str) -> Command {
+        let mut c = command(Path::new("/bin/sh"), folder);
         c.args(["-c", script]);
         c
     }
+
+    /// The number of a process that a script wrote to a file, once it is complete.
+    fn number(file: &Path) -> Option<Pid> {
+        let text = std::fs::read_to_string(file).ok()?;
+        text.strip_suffix('\n')?.parse().ok().and_then(Pid::from_raw)
+    }
+
+    fn running(pid: Pid) -> bool {
+        // In a container nobody may collect an ended process. It stays as a zombie.
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()));
+        let zombie =
+            stat.is_ok_and(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')));
+        !zombie && test_kill_process(pid).is_ok()
+    }
+
+    fn assert_gone(file: &Path) {
+        let pid = number(file).expect("the script wrote the number");
+        let start = Instant::now();
+        while running(pid) {
+            if start.elapsed() > Duration::from_secs(20) {
+                let _ = kill_process(pid, Signal::KILL);
+                panic!("the background process is still there");
+            }
+            std::thread::sleep(STEP);
+        }
+    }
+
+    const LEAVE_ONE: &str = "sleep 60 >/dev/null 2>&1 & echo $! > pid";
 
     #[test]
     fn lines_arrive_and_output_is_kept() {
@@ -257,5 +369,107 @@ mod tests {
         let out = run(sh("env"), LIMITS, &|| false, &mut |_| {}).unwrap().stdout;
         assert!(!out.contains("CARGO"), "{out}");
         assert!(out.contains("HOME="));
+    }
+
+    #[test]
+    fn cancelling_ends_background_processes() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = folder.path().join("pid");
+        let script = format!("{LEAVE_ONE}; sleep 60");
+        let e = run(sh_in(folder.path(), &script), LIMITS, &|| number(&pid).is_some(), &mut |_| {});
+        assert!(matches!(e, Err(ProcessError::Cancelled)));
+        assert_gone(&pid);
+    }
+
+    #[test]
+    fn nothing_stays_if_the_program_ends_just_before_cancelling() {
+        let folder = tempfile::tempdir().unwrap();
+        let (go, pid) = (folder.path().join("go"), folder.path().join("pid"));
+        let script = format!("while [ ! -e go ]; do sleep 0.05; done; {LEAVE_ONE}");
+        // The program is still there when `run` looks, and ends while `cancelled` answers.
+        let cancelled = || {
+            std::fs::write(&go, "").unwrap();
+            while number(&pid).is_none() {
+                std::thread::sleep(STEP);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            true
+        };
+        let e = run(sh_in(folder.path(), &script), LIMITS, &cancelled, &mut |_| {});
+        assert!(matches!(e, Err(ProcessError::Cancelled)));
+        assert_gone(&pid);
+    }
+
+    #[test]
+    fn nothing_stays_after_a_panic() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = format!("{LEAVE_ONE}; echo ready");
+        let program = sh_in(folder.path(), &script);
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            run(program, LIMITS, &|| false, &mut |_| {
+                std::thread::sleep(Duration::from_secs(1));
+                panic!("on purpose");
+            })
+        }));
+        assert!(result.is_err());
+        assert_gone(&folder.path().join("pid"));
+    }
+
+    #[test]
+    fn progress_without_new_lines_is_not_silence() {
+        let limits = Limits { total: Duration::from_secs(60), silence: Duration::from_secs(3) };
+        let script = "i=0; while [ $i -lt 25 ]; do printf 'p\\r'; sleep 0.2; i=$((i+1)); done";
+        let mut lines = 0;
+        run(sh(script), limits, &|| false, &mut |l| {
+            assert_eq!(l, "p");
+            lines += 1;
+        })
+        .unwrap();
+        assert_eq!(lines, 25);
+    }
+
+    #[test]
+    fn every_kind_of_end_of_line_counts() {
+        // The pauses put a border between chunks inside "\r\n" and inside a character.
+        let script = r"printf 'a\r'; sleep 0.5; printf '\nb\rc\303'; sleep 0.5; printf '\251\n\nd'";
+        let mut lines = Vec::new();
+        let out = run(sh(script), LIMITS, &|| false, &mut |l| lines.push(l.to_owned())).unwrap();
+        assert_eq!(lines, ["a", "b", "cé", "", "d"]);
+        assert_eq!(out.stdout, "a\r\nb\rcé\n\nd");
+    }
+
+    #[test]
+    fn too_much_output_ends_the_program() {
+        let limits = Limits { total: Duration::from_secs(60), silence: Duration::from_secs(30) };
+        let start = Instant::now();
+        let script = "head -c 80000000 /dev/zero; sleep 60";
+        let e = run(sh(script), limits, &|| false, &mut |_| {}).map(|o| o.stdout.len());
+        assert!(matches!(e, Err(ProcessError::TooMuch)), "{e:?}");
+        assert!(start.elapsed() < Duration::from_secs(50));
+    }
+
+    #[test]
+    fn a_long_last_line_of_errors_keeps_its_end() {
+        // Characters of two bytes, placed so that the cut falls inside one.
+        let script = r#"echo first >&2; perl -e 'print STDERR "\xc3\xa9" x 50000, "\n"'; exit 1"#;
+        let e = run(sh(script), LIMITS, &|| false, &mut |_| {}).unwrap_err();
+        let ProcessError::Failed { stderr, .. } = e else { panic!("{e:?}") };
+        assert!(stderr.len() > 60_000 && stderr.len() <= MAX_STDERR, "{}", stderr.len());
+        assert!(stderr.starts_with('é') && stderr.ends_with("é\n"));
+    }
+
+    #[test]
+    fn a_program_that_left_the_group_does_not_hide_success() {
+        // Perl is on macOS and on Debian and Ubuntu; macOS has no `setsid` command.
+        let script = r#"perl -MPOSIX -e 'POSIX::setsid(); open F, ">pid"; print F "$$\n"; close F;
+            sleep 60' &
+            while [ ! -s pid ]; do sleep 0.05; done; echo done"#;
+        let folder = tempfile::tempdir().unwrap();
+        let limits = Limits { total: Duration::from_secs(30), silence: Duration::from_secs(30) };
+        let result = run(sh_in(folder.path(), script), limits, &|| false, &mut |_| {});
+        if let Some(pid) = number(&folder.path().join("pid")) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+        assert_eq!(result.unwrap().stdout, "done\n");
     }
 }
