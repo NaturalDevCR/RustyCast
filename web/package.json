@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "vitest run",
+    "test": "vitest run src",
     "format": "prettier --write .",
     "lint": "prettier --check .",
     "api": "cargo run -q -p rustycast-server -- openapi > openapi.json && openapi-typescript openapi.json -o src/lib/schema.d.ts",
@@ -15,8 +15,7 @@
   },
   "packageManager": "pnpm@12.6.0",
   "devDependencies": {
-    "@fontsource/barlow": "^5.3.1",
-    "@fontsource/barlow-semi-condensed": "^5.3.1",
+    "@fontsource-variable/geist": "^5.3.1",
     "@lucide/svelte": "^1.96.0",
     "@playwright/test": "^1.66.1",
     "@sveltejs/vite-plugin-svelte": "^7.4.0",

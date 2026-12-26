@@ -1,0 +1,34 @@
+# Works of others in RustyCast
+
+RustyCast itself is under the [MIT license](LICENSE). The executable also contains the works below.
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt) has the complete list with all license texts.
+
+| Work | License | Use |
+| --- | --- | --- |
+| [LAME](https://lame.sourceforge.io) with its bindings `mp3lame-sys` and `mp3lame-encoder` | LGPL-2.0-or-later, bindings LGPL-3.0 | MP3 encoder |
+| [Opus](https://opus-codec.org) | BSD-3-Clause | Opus encoder and decoder |
+| [Symphonia](https://github.com/pdeljanov/Symphonia) | MPL-2.0 | Decoders and containers |
+| [SQLite](https://sqlite.org) | Public domain | Database |
+| [Svelte](https://svelte.dev), [Tailwind CSS](https://tailwindcss.com) | MIT | Interface |
+| [Lucide](https://lucide.dev) | ISC | Icons |
+| [Barlow](https://github.com/jpt/barlow) | OFL-1.1 | Typeface |
+
+None of them has been modified.
+
+## LAME
+
+LAME is linked statically. You have the right to use another version of it: replace the source of
+`mp3lame-sys` with a [`[patch]` section](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html)
+in `Cargo.toml` and build RustyCast again as described in
+[Development](docs/development.md). The source code of all libraries is on
+[crates.io](https://crates.io) in the versions named in `Cargo.lock`.
+
+## FFmpeg
+
+FFmpeg is not part of RustyCast. If it is installed, RustyCast runs it as a separate program for
+rare formats. The images `latest-ffmpeg` contain the package from Debian, under the GPL.
+
+## Country database
+
+The database for access rules by country is downloaded only when you ask for it. It is
+[DB-IP Lite](https://db-ip.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

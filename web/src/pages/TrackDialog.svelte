@@ -124,6 +124,7 @@
     <div class="grid content-start gap-2">
       <Cover
         src={track.has_artwork ? `/api/v1/tracks/${track.id}/artwork?${cover}` : null}
+        seed={track.artist || track.title}
         size="size-40"
       />
       {#if manager}

@@ -9,18 +9,20 @@
   import ColorPick from '../ui/ColorPick.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Field from '../ui/Field.svelte'
+  import Range from '../ui/Range.svelte'
   import Windows from '../ui/Windows.svelte'
 
   let {
     station,
     playlist,
-    scheduled = false,
+    start,
     onclose,
     onsaved,
   }: {
     station: number
     playlist?: S['Playlist']
-    scheduled?: boolean
+    /** Hours for a new scheduled playlist. */
+    start?: S['Window']
     onclose: () => void
     onsaved: (playlist: S['Playlist'] | null) => void
   } = $props()
@@ -39,14 +41,12 @@
   let enabled = $state(untrack(() => playlist?.enabled ?? true))
   let s = $state(
     untrack(() => {
-      const start = draft($state.snapshot(playlist?.settings) ?? fresh)
-      if (scheduled && !playlist) {
-        start.kind = { type: 'scheduled' }
-        start.windows = [
-          { from: '08:00', to: '12:00', days: [], first_date: null, last_date: null },
-        ]
+      const settings = draft($state.snapshot(playlist?.settings) ?? fresh)
+      if (start && !playlist) {
+        settings.kind = { type: 'scheduled' }
+        settings.windows = [{ first_date: null, last_date: null, ...start, days: start.days ?? [] }]
       }
-      return start
+      return settings
     }),
   )
 
@@ -121,7 +121,7 @@
     </Field>
     {#if s.kind.type === 'rotation'}
       <Field label="{t('playlist.weight')}: {s.kind.weight}" hint={t('playlist.weight_hint')}>
-        <input type="range" min="1" max="25" bind:value={s.kind.weight} />
+        <Range min={1} max={25} bind:value={s.kind.weight} />
       </Field>
     {:else if s.kind.type === 'every_songs'}
       <Field label={t('kind.songs')}>

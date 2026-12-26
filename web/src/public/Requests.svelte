@@ -72,13 +72,13 @@
     <ul>
       {#each tracks as track (track.id)}
         <li class="flex items-center gap-3 border-t border-line py-2">
-          <Cover src={track.artwork} size="size-11" />
+          <Cover src={track.artwork} seed={track.artist || track.title} />
           <span class="min-w-0 grow">
             <span class="block truncate font-medium">{track.title}</span>
             <span class="hint block truncate">{track.artist}</span>
           </span>
           <button
-            class="btn"
+            class="btn rounded-full!"
             disabled={busy}
             onclick={() => request(track)}
             aria-label="{t('public.ask')}: {track.title}"

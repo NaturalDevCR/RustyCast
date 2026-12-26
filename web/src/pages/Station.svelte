@@ -19,12 +19,13 @@
   import { presetName, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
+  import Ambient from '../ui/Ambient.svelte'
   import Copy from '../ui/Copy.svelte'
   import Cover from '../ui/Cover.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
-  import { sourceText } from '../ui/state'
-  import StateDot from '../ui/StateDot.svelte'
+  import Range from '../ui/Range.svelte'
+  import { sourceText, stateText } from '../ui/state'
   import Strip from '../ui/Strip.svelte'
   import TrackPicker from '../ui/TrackPicker.svelte'
 
@@ -114,57 +115,99 @@
   }
 
   const at = $derived(live.position(id))
+  const seed = $derived(s.now ? s.now.artist || s.now.title : s.name)
 </script>
 
-<header class="flex flex-wrap items-center gap-x-4 gap-y-1">
-  <h1>{s.name}</h1>
-  <StateDot station={s} text />
-  <a href="/s/{id}/access" class="num flex items-center gap-1.5 text-sm text-soft hover:text-ink">
-    <Headphones size={16} aria-hidden="true" />{t('listeners.n', { n: s.listeners })}
-  </a>
-</header>
-
-<Strip station={s} {upcoming} timeZone={zone} />
-
-<div class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_21rem]">
-  <div class="grid min-w-0 gap-5">
-    <section class="flex flex-wrap items-center gap-4" aria-label={t('now_playing')}>
-      <Cover src={s.now?.artwork} size="size-20" />
-      <div class="min-w-0 grow basis-52">
-        <div class="font-head text-2xl leading-tight font-semibold text-balance">
-          {s.now?.title ?? '–'}
+<section class="panel overflow-hidden" aria-label={t('now_playing')}>
+  <Ambient src={s.now?.artwork} {seed} class="grid gap-6 p-5 sm:p-7">
+    <div class="flex flex-wrap items-center gap-x-7 gap-y-5">
+      <Cover
+        src={s.now?.artwork}
+        {seed}
+        size="size-28 sm:size-44"
+        round="rounded-xl shadow-[0_14px_36px_-10px_rgb(0_0_0/0.5)]"
+      />
+      <div class="grid min-w-0 grow basis-72 gap-4">
+        <div class="min-w-0">
+          {#if s.now}
+            <span class="text-sm font-medium text-soft">
+              {sourceText(s.now.source, s.now.playlist)}
+            </span>
+          {/if}
+          <h1 class="line-clamp-2 pb-0.5 text-3xl! sm:text-4xl!">
+            {s.now?.title ?? stateText(s)}
+          </h1>
+          <p class="truncate text-lg text-soft">{s.now?.artist}</p>
         </div>
-        <div class="text-soft">{s.now?.artist}</div>
-        {#if s.now}
-          <div class="num mt-1 flex flex-wrap items-center gap-2 text-sm text-soft">
-            {clock(at)} / {clock(s.now.duration)}
-            <span class="tag">{sourceText(s.now.source, s.now.playlist)}</span>
+        <div>
+          <div class="h-1.5 overflow-hidden rounded-full bg-ink/12">
+            <div
+              class="h-full rounded-full bg-ink"
+              style:width="{s.now?.duration ? (at / s.now.duration) * 100 : 0}%"
+            ></div>
           </div>
-        {/if}
-      </div>
-      <div class="flex gap-2">
-        <button
-          class="btn"
-          onclick={() => monitor.toggleStation(s)}
-          disabled={!s.enabled}
-          aria-pressed={monitor.station === id}
-        >
-          {#if monitor.station === id}<Square size={18} />{:else}<Headphones size={18} />{/if}
-          {t('listen')}
-        </button>
-        {#if operator}
-          <button class="btn" onclick={pause} disabled={!s.enabled}>
-            {#if s.paused}<Play size={18} />{t('resume')}{:else}<Pause size={18} />{t('pause')}{/if}
+          <div class="num mt-1.5 flex justify-between text-sm text-soft">
+            <span>{s.now ? clock(at) : '–'}</span><span>{clock(s.now?.duration)}</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          {#if operator}
+            <button
+              class="play-btn size-12"
+              onclick={pause}
+              disabled={!s.enabled}
+              title={t(s.paused ? 'resume' : 'pause')}
+              aria-label={t(s.paused ? 'resume' : 'pause')}
+            >
+              {#if s.paused}<Play size={22} fill="currentColor" />{:else}<Pause
+                  size={22}
+                  fill="currentColor"
+                />{/if}
+            </button>
+            <button
+              class="icon-btn size-11! rounded-full! text-ink"
+              onclick={skip}
+              disabled={s.state !== 'playing'}
+              title={t('skip')}
+              aria-label={t('skip')}
+            >
+              <SkipForward size={22} fill="currentColor" />
+            </button>
+          {/if}
+          <button
+            class="btn rounded-full! bg-panel/70!"
+            onclick={() => monitor.toggleStation(s)}
+            disabled={!s.enabled}
+            aria-pressed={monitor.station === id}
+          >
+            {#if monitor.station === id}
+              <Square size={14} fill="currentColor" />{t('listen.stop')}
+            {:else}<Headphones size={16} />{t('listen')}{/if}
           </button>
-          <button class="btn btn-primary" onclick={skip} disabled={s.state !== 'playing'}>
-            <SkipForward size={18} />{t('skip')}
-          </button>
-        {/if}
+          <label class="ml-auto flex w-52 items-center gap-2.5" title={t('volume')}>
+            <Volume2 size={18} class="shrink-0 text-soft" aria-hidden="true" />
+            <span class="sr-only">{t('volume')}</span>
+            <Range
+              step={0.01}
+              value={s.volume}
+              disabled={!operator}
+              onchange={(e) => setVolume(e.currentTarget.valueAsNumber)}
+            />
+            <span class="num w-11 shrink-0 text-right text-sm whitespace-nowrap text-soft">
+              {Math.round(s.volume * 100)} %
+            </span>
+          </label>
+        </div>
       </div>
-    </section>
+    </div>
+  </Ambient>
+  <Strip station={s} {upcoming} timeZone={zone} />
+</section>
 
+<div class="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_21rem]">
+  <div class="grid min-w-0 gap-6">
     <section class="panel">
-      <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+      <div class="flex items-center justify-between gap-3 px-5 py-3">
         <h2>{t('queue')}</h2>
         {#if operator}
           <button class="btn" onclick={() => (picking = true)}>
@@ -174,8 +217,9 @@
       </div>
       <ol>
         {#each upcoming as u, i (`${i}-${u.track}`)}
-          <li class="flex items-center gap-3 border-t border-line px-4 py-1.5">
-            <span class="num w-12 shrink-0 text-sm text-soft">{time(u.at, zone)}</span>
+          <li class="group flex items-center gap-3 border-t border-line px-5 py-2">
+            <span class="num w-11 shrink-0 text-sm text-soft">{time(u.at, zone)}</span>
+            <Cover src={u.artwork} seed={u.artist || u.title} size="size-10" />
             <div class="min-w-0 grow">
               <span class="block truncate font-medium">{u.title}</span>
               <span class="hint block truncate">{u.artist || (u.jingle ? t('jingle') : '')}</span>
@@ -214,23 +258,7 @@
   </div>
 
   <div class="grid gap-5">
-    <section class="panel grid gap-4 p-4">
-      <div class="grid gap-1">
-        <label class="label flex items-center gap-2" for="volume">
-          <Volume2 size={16} />{t('volume')}
-          <span class="num ml-auto">{Math.round(s.volume * 100)} %</span>
-        </label>
-        <input
-          id="volume"
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value={s.volume}
-          disabled={!operator}
-          onchange={(e) => setVolume(e.currentTarget.valueAsNumber)}
-        />
-      </div>
+    <section class="panel grid gap-4 p-5">
       <label class="grid gap-1">
         <span class="label">{t('nav.sound')}</span>
         <select
@@ -270,7 +298,7 @@
       </div>
     </section>
 
-    <section class="panel grid gap-3 p-4">
+    <section class="panel grid gap-3 p-5">
       <h2>{t('addresses')}</h2>
       {#each s.streams as stream (stream.output)}
         <div class="grid gap-1">
@@ -305,7 +333,7 @@
 {#if qr && s.page}
   {const url = $derived(absolute(s.page))}
   <Dialog title={t('address.page')} onclose={() => (qr = false)}>
-    <div class="mx-auto w-full max-w-72 rounded-lg bg-white p-2">
+    <div class="mx-auto w-full max-w-72 rounded-xl bg-white p-2">
       {@html renderSVG(url)}
     </div>
     <Copy value={url} label={t('address.page')} />

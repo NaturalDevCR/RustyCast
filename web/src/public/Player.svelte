@@ -3,8 +3,10 @@
   import { api, ApiError, ok, type S } from '../lib/api'
   import { clock, song, time } from '../lib/format'
   import { errorText, lang, t } from '../lib/i18n.svelte'
+  import Ambient from '../ui/Ambient.svelte'
   import Cover from '../ui/Cover.svelte'
   import Overlays from '../ui/Overlays.svelte'
+  import Range from '../ui/Range.svelte'
   import Requests from './Requests.svelte'
 
   const slug = decodeURIComponent(location.pathname.split('/')[2] ?? '')
@@ -17,6 +19,7 @@
   let playing = $state(false)
   let waiting = $state(false)
   let volume = $state(Number(localStorage.getItem('volume') ?? 1))
+  const seed = $derived(s?.now ? s.now.artist || s.now.title : (s?.name ?? ''))
   const audio = new Audio()
   const query = token ? `?token=${encodeURIComponent(token)}` : ''
 
@@ -103,88 +106,98 @@
   }
 </script>
 
-<main class="mx-auto grid min-h-dvh w-full max-w-xl content-start gap-8 px-5 py-8">
-  {#if s}
-    <header class="flex items-start justify-between gap-4">
-      <div>
-        <h1 class="text-3xl">{s.name}</h1>
-        {#if s.description}<p class="text-soft">{s.description}</p>{/if}
-      </div>
-      <button
-        class="btn btn-quiet px-2! text-soft!"
-        onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
-        aria-label={lang.code === 'es' ? 'English' : 'Español'}
-      >
-        {lang.code === 'es' ? 'EN' : 'ES'}
-      </button>
-    </header>
-
-    <section class="grid justify-items-center gap-5 text-center" aria-label={t('now_playing')}>
-      <Cover src={s.now?.artwork} size="size-60" />
-      <div class="min-h-20 w-full" aria-live="polite">
-        <div class="font-head text-2xl leading-tight font-semibold text-balance">
-          {s.now?.title ?? t(s.state === 'paused' ? 'public.paused' : 'public.silent')}
+{#snippet page()}
+  <main class="mx-auto grid min-h-dvh w-full max-w-xl content-start gap-9 px-5 py-8">
+    {#if s}
+      <header class="flex items-start justify-between gap-4">
+        <div>
+          <h1>{s.name}</h1>
+          {#if s.description}<p class="text-soft">{s.description}</p>{/if}
         </div>
-        <div class="text-lg text-soft">{s.now?.artist}</div>
-      </div>
-      {#if s.now?.duration}
-        <div class="grid w-full gap-1">
-          <div class="h-1 overflow-hidden rounded-full bg-line">
-            <div class="h-full bg-accent" style:width="{(position / s.now.duration) * 100}%"></div>
-          </div>
-          <div class="num flex justify-between text-sm text-soft">
-            <span>{clock(position)}</span><span>{clock(s.now.duration)}</span>
-          </div>
-        </div>
-      {/if}
-      <div class="flex w-full items-center justify-center gap-5">
         <button
-          class="grid size-18 shrink-0 place-items-center rounded-full bg-accent text-on-accent active:translate-y-px"
-          onclick={() => (playing ? stop() : start())}
-          aria-label={t(playing ? 'listen.stop' : 'listen')}
+          class="btn btn-quiet px-2! text-soft!"
+          onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
+          aria-label={lang.code === 'es' ? 'English' : 'Español'}
         >
-          {#if waiting}<LoaderCircle size={30} class="animate-spin" />
-          {:else if playing}<Square size={26} fill="currentColor" />
-          {:else}<Play size={30} fill="currentColor" />{/if}
+          {lang.code === 'es' ? 'EN' : 'ES'}
         </button>
-        <label class="flex w-36 items-center gap-2 text-soft">
-          <Volume2 size={18} aria-hidden="true" />
-          <span class="sr-only">{t('volume')}</span>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value={volume}
-            oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
-          />
-        </label>
-      </div>
-    </section>
+      </header>
 
-    {#if s.requests}<Requests {slug} {token} open={s.requests_open} />{/if}
-
-    {#if s.recent.length}
-      <section class="grid gap-2">
-        <h2>{t('public.recent')}</h2>
-        <ul>
-          {#each s.recent as r (r.at)}
-            <li class="flex gap-4 border-t border-line py-2">
-              <span class="num text-soft">{time(r.at)}</span>
-              <span class="min-w-0">
-                <span class="block truncate font-medium">{r.title}</span>
-                <span class="hint block truncate">{r.artist}</span>
-              </span>
-            </li>
-          {/each}
-        </ul>
+      <section class="grid justify-items-center gap-5 text-center" aria-label={t('now_playing')}>
+        <Cover
+          src={s.now?.artwork}
+          {seed}
+          size="size-64 sm:size-80"
+          round="rounded-2xl shadow-[0_24px_60px_-16px_rgb(0_0_0/0.55)]"
+        />
+        <div class="min-h-20 w-full" aria-live="polite">
+          <div class=" text-3xl leading-tight font-semibold tracking-tight text-balance">
+            {s.now?.title ?? t(s.state === 'paused' ? 'public.paused' : 'public.silent')}
+          </div>
+          <div class="text-lg text-soft">{s.now?.artist}</div>
+        </div>
+        {#if s.now?.duration}
+          <div class="grid w-full gap-1">
+            <div class="h-1.5 overflow-hidden rounded-full bg-ink/12">
+              <div
+                class="h-full rounded-full bg-ink"
+                style:width="{(position / s.now.duration) * 100}%"
+              ></div>
+            </div>
+            <div class="num flex justify-between text-sm text-soft">
+              <span>{clock(position)}</span><span>{clock(s.now.duration)}</span>
+            </div>
+          </div>
+        {/if}
+        <div class="flex w-full items-center justify-center gap-5">
+          <button
+            class="play-btn size-18"
+            onclick={() => (playing ? stop() : start())}
+            aria-label={t(playing ? 'listen.stop' : 'listen')}
+          >
+            {#if waiting}<LoaderCircle size={30} class="animate-spin" />
+            {:else if playing}<Square size={26} fill="currentColor" />
+            {:else}<Play size={30} fill="currentColor" />{/if}
+          </button>
+          <label class="flex w-36 items-center gap-2 text-soft">
+            <Volume2 size={18} aria-hidden="true" />
+            <span class="sr-only">{t('volume')}</span>
+            <Range
+              step={0.01}
+              value={volume}
+              oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
+            />
+          </label>
+        </div>
       </section>
+
+      {#if s.requests}<Requests {slug} {token} open={s.requests_open} />{/if}
+
+      {#if s.recent.length}
+        <section class="grid gap-2">
+          <h2>{t('public.recent')}</h2>
+          <ul>
+            {#each s.recent as r (r.at)}
+              <li class="flex gap-4 border-t border-line py-2">
+                <span class="num text-soft">{time(r.at)}</span>
+                <span class="min-w-0">
+                  <span class="block truncate font-medium">{r.title}</span>
+                  <span class="hint block truncate">{r.artist}</span>
+                </span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+      <p class="hint text-center">
+        <a class="underline" href="/listen/{slug}.m3u{query}">{t('public.other')}</a>
+      </p>
+    {:else if error}
+      <p class="self-center text-center text-lg" role="alert">{error}</p>
     {/if}
-    <p class="hint text-center">
-      <a class="underline" href="/listen/{slug}.m3u{query}">{t('public.other')}</a>
-    </p>
-  {:else if error}
-    <p class="self-center text-center text-lg" role="alert">{error}</p>
-  {/if}
-</main>
+  </main>
+{/snippet}
+{#if s}
+  <Ambient src={s.now?.artwork} {seed} page class="min-h-dvh">{@render page()}</Ambient>
+{:else}{@render page()}{/if}
 <Overlays />

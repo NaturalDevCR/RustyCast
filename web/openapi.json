@@ -7297,6 +7297,12 @@
           "artist": {
             "type": "string"
           },
+          "artwork": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "at": {
             "type": "integer",
             "format": "int64",

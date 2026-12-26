@@ -1,4 +1,6 @@
 <script lang="ts">
+  import Range from './Range.svelte'
+
   /** A range with its value, optionally with a logarithmic scale. */
   let {
     label,
@@ -32,8 +34,7 @@
   <span class="flex justify-between gap-2 text-sm">
     <span class="text-soft">{label}</span><span class="num font-medium">{text}</span>
   </span>
-  <input
-    type="range"
+  <Range
     min={log ? 0 : min}
     max={log ? 1 : max}
     step={log ? 0.001 : step}

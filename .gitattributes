@@ -1,0 +1,4 @@
+THIRD-PARTY-LICENSES.txt linguist-generated -diff
+web/src/lib/schema.d.ts linguist-generated
+web/openapi.json linguist-generated
+*.sh text eol=lf

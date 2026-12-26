@@ -25,12 +25,12 @@
   {onclose}
   onclick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
   aria-label={title}
-  class="m-auto max-h-[92dvh] w-[calc(100vw-1.5rem)] rounded-xl border border-line bg-panel p-0 text-ink {wide
+  class="m-auto max-h-[92dvh] w-[calc(100vw-1.5rem)] rounded-2xl border border-line bg-panel p-0 text-ink {wide
     ? 'max-w-4xl'
     : 'max-w-lg'}"
 >
   <div class="flex max-h-[92dvh] flex-col">
-    <header class="flex items-center justify-between gap-3 border-b border-line py-2 pr-2 pl-5">
+    <header class="flex items-center justify-between gap-3 border-b border-line py-2.5 pr-3 pl-5">
       <h2>{title}</h2>
       <button
         class="icon-btn"

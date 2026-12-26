@@ -69,12 +69,14 @@ test('a station plays the folder of a playlist', async () => {
   await page.getByLabel('Add folder').selectOption({ label: 'Main folder' })
   await expect(page.getByText('Concert pitch')).toBeVisible()
   await go('On air')
-  await expect(page.locator('main header').getByText('On air')).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('main').getByText('On air', { exact: true })).toHaveCount(2, {
+    timeout: 20_000,
+  })
   await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible()
 
   await button('Listen').click()
   await expect(page.getByText('1 listening')).toBeVisible({ timeout: 15_000 })
-  await button('Stop listening').click()
+  await button('Stop listening').first().click()
   await expect(page.getByText('0 listening')).toBeVisible({ timeout: 15_000 })
 
   await button('Add track').click()
@@ -115,13 +117,22 @@ test('programs and clockwheels appear in the week', async () => {
   await dialog.getByLabel('Name').fill('Breakfast')
   await button('Save').click()
   await go('Schedule')
-  await expect(button(/^Breakfast/)).toHaveCount(7)
+  const line = (name: string) => page.getByRole('group', { name })
+  await expect(line('Breakfast').getByTitle(/08:00–12:00/)).toHaveCount(7)
+  // It is empty, so the rotation goes on.
+  await expect(line('Breakfast')).toContainText('no tracks')
+  await expect(line('What is heard').getByTitle(/^Breakfast/)).toHaveCount(0)
   await button('New clockwheel').click()
   await dialog.getByLabel('Name').fill('Evening')
   await button('Add step').click()
   await button('Add hours').click()
   await button('Save').click()
-  await expect(button(/^Evening/)).toHaveCount(7)
+  await expect(line('Evening').getByRole('button')).toHaveCount(8)
+
+  // Everything keeps its own line, and the first one tells who wins.
+  await page.getByRole('button', { name: 'Day', exact: true }).click()
+  await expect(line('What is heard').getByText('Evening')).toBeVisible()
+  await expect(line('Day').getByTitle(/another program is heard here/)).toBeVisible()
 })
 
 test('guests request songs on the public page', async ({ browser }) => {
@@ -146,7 +157,7 @@ test('guests request songs on the public page', async ({ browser }) => {
   await go('Requests')
   await button('Approve').click()
   await expect(page.getByText('Waiting', { exact: true }).last()).toBeVisible()
-  await go('Listeners and access')
+  await go('Listeners')
   await expect(page.getByRole('cell', { name: '127.0.0.1', exact: true })).toBeVisible({
     timeout: 15_000,
   })
@@ -154,7 +165,7 @@ test('guests request songs on the public page', async ({ browser }) => {
 })
 
 test('all pages open, in both languages', async () => {
-  for (const name of ['History', 'Listeners and access', 'Settings', 'Administration']) {
+  for (const name of ['History', 'Listeners', 'Settings', 'Administration']) {
     await go(name)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(name)
   }

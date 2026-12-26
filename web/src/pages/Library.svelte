@@ -241,7 +241,7 @@
       <nav class="max-lg:hidden" aria-label={t('folders')}>
         <button
           class="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left {folder === null
-            ? 'bg-accent-soft font-medium'
+            ? 'bg-ink/8 font-medium'
             : 'hover:bg-panel'}"
           onclick={() => show(null)}
         >
@@ -251,7 +251,7 @@
           <button
             class="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left {folder ===
             f.path
-              ? 'bg-accent-soft font-medium'
+              ? 'bg-ink/8 font-medium'
               : 'hover:bg-panel'}"
             style:padding-left="{0.5 + (f.path ? f.path.split('/').length - 1 : 0)}rem"
             onclick={() => show(f.path)}
@@ -367,7 +367,7 @@
           </thead>
           <tbody>
             {#each tracks ?? [] as track (track.id)}
-              <tr class={chosen.has(track.id) ? 'bg-accent-soft' : ''}>
+              <tr class={chosen.has(track.id) ? 'bg-ink/8' : ''}>
                 {#if manager}
                   <td>
                     <input
@@ -388,6 +388,7 @@
                   >
                     <Cover
                       src={track.has_artwork ? `/api/v1/tracks/${track.id}/artwork` : null}
+                      seed={track.artist || track.title}
                       size="size-10"
                     />
                     <span class="min-w-0">

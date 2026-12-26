@@ -1,25 +1,17 @@
 <script lang="ts">
   import {
-    CalendarDays,
-    Hand,
     Headphones,
-    History,
-    LayoutList,
+    LayoutGrid,
     Library,
-    ListMusic,
     LogOut,
     Menu,
     Moon,
     Plus,
-    RadioTower,
-    Settings,
-    ShieldCheck,
-    SlidersVertical,
+    Settings2,
     Square,
     Sun,
     SunMoon,
     TriangleAlert,
-    Wrench,
   } from '@lucide/svelte'
   import type { Component } from 'svelte'
   import { api, ok } from '../lib/api'
@@ -30,6 +22,9 @@
   import { route } from '../lib/route.svelte'
   import { theme } from '../lib/theme.svelte'
   import { attempt } from '../lib/toast.svelte'
+  import Bars from '../ui/Bars.svelte'
+  import Cover from '../ui/Cover.svelte'
+  import { stateText } from '../ui/state'
   import StateDot from '../ui/StateDot.svelte'
   import Access from './Access.svelte'
   import Admin from './Admin.svelte'
@@ -49,18 +44,16 @@
   let menu = $state(false)
   let creating = $state(false)
 
-  const pages: Record<
-    string,
-    [Component<{ id: number }>, Key, typeof Menu, 'viewer' | 'operator' | 'manager' | 'admin']
-  > = {
-    '': [Station, 'nav.live', RadioTower, 'viewer'],
-    playlists: [Playlists, 'nav.playlists', ListMusic, 'viewer'],
-    schedule: [Schedule, 'nav.schedule', CalendarDays, 'viewer'],
-    sound: [Sound, 'nav.sound', SlidersVertical, 'viewer'],
-    requests: [Requests, 'nav.requests', Hand, 'operator'],
-    history: [HistoryPage, 'nav.history', History, 'viewer'],
-    access: [Access, 'nav.access', ShieldCheck, 'operator'],
-    settings: [StationSettings, 'nav.settings', Settings, 'manager'],
+  type Role = 'viewer' | 'operator' | 'manager' | 'admin'
+  const pages: Record<string, [Component<{ id: number }>, Key, Role]> = {
+    '': [Station, 'nav.live', 'viewer'],
+    playlists: [Playlists, 'nav.playlists', 'viewer'],
+    schedule: [Schedule, 'nav.schedule', 'viewer'],
+    sound: [Sound, 'nav.sound', 'viewer'],
+    requests: [Requests, 'nav.requests', 'operator'],
+    history: [HistoryPage, 'nav.history', 'viewer'],
+    access: [Access, 'nav.access', 'operator'],
+    settings: [StationSettings, 'nav.settings', 'manager'],
   }
 
   const where = $derived.by(() => {
@@ -92,23 +85,23 @@
   const listening = $derived(monitor.station ? live.stations.get(monitor.station) : undefined)
 </script>
 
-{#snippet link(href: string, label: string, Icon: typeof Menu, inner = false)}
-  {const here = $derived(route.path === href)}
+{#snippet link(href: string, label: string, Icon: typeof Menu)}
+  {const here = $derived(route.path === href || (href !== '/' && route.path.startsWith(href)))}
   <a
     {href}
     aria-current={here ? 'page' : undefined}
-    class="flex min-h-10 items-center gap-3 rounded-md px-3 {inner ? 'ml-4' : ''} {here
-      ? 'bg-accent-soft font-medium text-ink'
-      : 'text-soft hover:text-ink'}"
+    class="flex min-h-9 items-center gap-3 rounded-lg px-2.5 text-sm font-medium max-lg:min-h-11 {here
+      ? 'bg-ink/8 text-ink'
+      : 'text-soft hover:bg-ink/5 hover:text-ink'}"
   >
     <Icon size={18} aria-hidden="true" />
-    <span class="grow">{label}</span>
+    {label}
   </a>
 {/snippet}
 
-<div class="lg:grid lg:min-h-dvh lg:grid-cols-[16rem_minmax(0,1fr)]">
+<div class="lg:grid lg:min-h-dvh lg:grid-cols-[16.5rem_minmax(0,1fr)]">
   <header
-    class="sticky top-0 z-20 flex items-center gap-2 border-b border-line bg-panel px-2 py-1 lg:hidden"
+    class="sticky top-0 z-20 flex items-center gap-1 border-b border-line bg-bg/85 px-2 py-1 backdrop-blur-md lg:hidden"
   >
     <button
       class="icon-btn"
@@ -118,10 +111,9 @@
     >
       <Menu />
     </button>
-    <span class="truncate font-head text-lg font-semibold">
-      {station?.name ?? live.status?.name}
+    <span class="truncate text-base font-semibold tracking-tight">
+      {live.status?.name}
     </span>
-    {#if station}<StateDot {station} />{/if}
   </header>
 
   {#if menu}
@@ -133,55 +125,65 @@
   {/if}
   <nav
     aria-label={t('menu')}
-    class="z-30 flex w-64 flex-col gap-1 overflow-y-auto border-r border-line bg-panel p-3 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 lg:sticky lg:top-0 lg:h-dvh {menu
+    class="z-30 flex w-[16.5rem] flex-col gap-0.5 overflow-y-auto border-r border-line bg-bg p-3 max-lg:fixed max-lg:inset-y-0 max-lg:left-0 lg:sticky lg:top-0 lg:h-dvh {menu
       ? ''
       : 'max-lg:hidden'}"
   >
-    <a href="/" class="mb-3 flex items-center gap-3 px-2 pt-1">
-      <img src="/icon.svg" alt="" class="size-9" />
-      <span class="font-head text-xl font-semibold">{live.status?.name}</span>
+    <a href="/" class="mb-4 flex items-center gap-2.5 px-2 pt-2">
+      <img src="/icon.svg" alt="" class="size-8" />
+      <span class="truncate text-lg font-semibold tracking-tight">{live.status?.name}</span>
     </a>
-    {@render link('/', t('nav.overview'), LayoutList)}
+    {@render link('/', t('nav.overview'), LayoutGrid)}
+    {@render link('/library', t('nav.library'), Library)}
+    {#if live.can('admin')}{@render link('/admin', t('nav.admin'), Settings2)}{/if}
+
+    <div class="mt-5 mb-1 flex items-center justify-between pr-1 pl-2.5">
+      <h2 class="label text-xs! tracking-normal!">{t('nav.stations')}</h2>
+      {#if live.can('admin')}
+        <button
+          class="icon-btn size-7!"
+          onclick={() => (creating = true)}
+          aria-label={t('station.new')}
+          title={t('station.new')}
+        >
+          <Plus size={16} />
+        </button>
+      {/if}
+    </div>
     {#each live.list as s (s.id)}
       <a
         href="/s/{s.id}"
-        class="flex min-h-10 items-center gap-3 rounded-md px-3 text-ink {where?.id === s.id
-          ? 'font-semibold'
-          : ''}"
+        aria-current={where?.id === s.id ? 'true' : undefined}
+        aria-label="{s.name}, {stateText(s)}"
+        class="flex items-center gap-2.5 rounded-lg p-1.5 {where?.id === s.id
+          ? 'bg-ink/8'
+          : 'hover:bg-ink/5'}"
       >
-        <span class="grid w-[18px] place-items-center"><StateDot station={s} /></span>
-        <span class="grow truncate">{s.name}</span>
-        {#if s.listeners}
-          <span class="num flex items-center gap-1 text-sm text-soft">
-            <Headphones size={14} aria-hidden="true" />{s.listeners}<span class="sr-only">
-              {t('listeners')}
-            </span>
+        <Cover
+          src={s.now?.artwork}
+          seed={s.now ? s.now.artist || s.now.title : s.name}
+          size="size-9"
+        />
+        <span class="min-w-0 grow">
+          <span class="block truncate text-sm font-medium">{s.name}</span>
+          <span class="block truncate text-xs text-soft">
+            {s.state === 'playing' && s.now ? s.now.title : stateText(s)}
           </span>
-        {/if}
+        </span>
+        {#if s.state === 'playing'}<Bars class="mr-1.5 text-accent" />{/if}
       </a>
-      {#if where?.id === s.id}
-        {#each Object.entries(pages) as [path, [, label, Icon, role]] (path)}
-          {#if live.can(role)}
-            {@render link(`/s/${s.id}${path ? '/' + path : ''}`, t(label), Icon, true)}
-          {/if}
-        {/each}
-      {/if}
     {/each}
-    {#if live.can('admin')}
-      <button
-        class="flex min-h-10 items-center gap-3 rounded-md px-3 text-soft hover:text-ink"
-        onclick={() => (creating = true)}
+
+    <div class="mt-auto flex items-center gap-0.5 border-t border-line pt-3">
+      <span
+        class="mr-1 grid size-7 shrink-0 place-items-center rounded-full bg-ink/10 text-xs font-semibold uppercase"
+        aria-hidden="true"
       >
-        <Plus size={18} />{t('station.new')}
-      </button>
-    {/if}
-    <hr class="my-2 border-line" />
-    {@render link('/library', t('nav.library'), Library)}
-    {#if live.can('admin')}{@render link('/admin', t('nav.admin'), Wrench)}{/if}
-    <div class="mt-auto flex items-center gap-1 pt-4">
-      <span class="grow truncate px-2 text-sm text-soft">{live.account?.name}</span>
+        {live.account?.name.slice(0, 1)}
+      </span>
+      <span class="grow truncate text-sm">{live.account?.name}</span>
       <button
-        class="icon-btn w-auto! px-2 text-sm font-medium"
+        class="icon-btn text-xs font-semibold"
         onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
         aria-label={lang.code === 'es' ? 'English' : 'Español'}
       >
@@ -194,19 +196,51 @@
         aria-label={t('theme')}
         title="{t('theme')}: {t(`theme.${theme.choice}`)}"
       >
-        <ThemeIcon size={18} />
+        <ThemeIcon size={17} />
       </button>
       <button class="icon-btn" onclick={logout} aria-label={t('logout')} title={t('logout')}>
-        <LogOut size={18} />
+        <LogOut size={17} />
       </button>
     </div>
   </nav>
 
-  <main class="mx-auto grid w-full max-w-7xl content-start gap-5 p-4 pb-24 sm:p-6 lg:px-8">
+  <main
+    class="mx-auto grid w-full max-w-[84rem] content-start gap-6 px-4 pt-5 pb-28 sm:px-6 lg:px-8"
+  >
     {#if !live.connected}
-      <p class="flex items-center gap-2 rounded-md bg-warn-soft px-4 py-2" role="status">
+      <p class="flex items-center gap-2 rounded-lg bg-warn-soft px-4 py-2 text-sm" role="status">
         <TriangleAlert size={18} />{t('reconnecting')}
       </p>
+    {/if}
+    {#if where && station}
+      <div class="grid min-w-0 gap-1">
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span class="text-base font-semibold tracking-tight">{station.name}</span>
+          <StateDot {station} text />
+          <a
+            href="/s/{station.id}/access"
+            class="num flex items-center gap-1.5 text-sm text-soft hover:text-ink"
+          >
+            <Headphones size={15} aria-hidden="true" />{t('listeners.n', { n: station.listeners })}
+          </a>
+        </div>
+        <nav class="tabs" aria-label={station.name}>
+          {#each Object.entries(pages) as [path, [, label, role]] (path)}
+            {#if live.can(role)}
+              <a
+                href="/s/{station.id}{path ? '/' + path : ''}"
+                aria-current={where.page === path ? 'page' : undefined}
+                {@attach (node) => {
+                  if (where.page === path)
+                    node.scrollIntoView({ block: 'nearest', inline: 'center' })
+                }}
+              >
+                {t(label)}
+              </a>
+            {/if}
+          {/each}
+        </nav>
+      </div>
     {/if}
     {#if route.path === '/'}
       <Alerts />
@@ -227,17 +261,27 @@
 </div>
 
 {#if listening || monitor.track}
+  {const now = $derived(listening?.now)}
   <div
-    class="fixed right-4 bottom-4 z-10 flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-line bg-raised py-1.5 pr-1.5 pl-4 shadow-lg"
+    class="fixed inset-x-3 bottom-3 z-10 mx-auto flex max-w-md items-center gap-3 rounded-2xl bg-panel p-2 pr-3 shadow-float lg:left-[16.5rem]"
     role="status"
   >
-    <Headphones size={18} class="shrink-0 text-accent" aria-hidden="true" />
-    <span class="min-w-0 truncate">
-      {#if listening}<strong>{listening.name}</strong>
-        {listening.now ? song(listening.now) : ''}{:else}{monitor.track?.label}{/if}
+    {#if listening}
+      <Cover src={now?.artwork} seed={now?.artist || now?.title || listening.name} />
+    {:else}
+      <Cover src={null} seed={monitor.track?.label} />
+    {/if}
+    <span class="min-w-0 grow text-sm">
+      {#if listening}
+        <span class="block truncate font-medium">{now?.title ?? listening.name}</span>
+        <span class="block truncate text-soft">{listening.name}</span>
+      {:else}
+        <span class="block truncate font-medium">{monitor.track?.label}</span>
+      {/if}
     </span>
-    <button class="icon-btn" onclick={() => monitor.stop()} aria-label={t('listen.stop')}>
-      <Square size={18} />
+    <Bars still={monitor.waiting} class="text-accent" />
+    <button class="play-btn size-9" onclick={() => monitor.stop()} aria-label={t('listen.stop')}>
+      <Square size={14} fill="currentColor" />
     </button>
   </div>
 {/if}

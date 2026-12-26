@@ -25,9 +25,9 @@
 </script>
 
 <main class="grid min-h-dvh place-items-center p-4">
-  <form class="panel grid w-full max-w-sm gap-4 p-6" onsubmit={submit}>
-    <div class="flex items-center gap-3">
-      <img src="/icon.svg" alt="" class="size-11" />
+  <form class="panel grid w-full max-w-sm gap-4 p-7 shadow-float!" onsubmit={submit}>
+    <div class="mb-1 grid gap-4">
+      <img src="/icon.svg" alt="" class="size-12" />
       <h1>{live.status?.name}</h1>
     </div>
     {#if setup}
@@ -49,7 +49,9 @@
         autocomplete={setup ? 'new-password' : 'current-password'}
       />
     </Field>
-    <button class="btn btn-primary" disabled={busy}>{t(setup ? 'setup.submit' : 'login')}</button>
+    <button class="btn btn-primary min-h-11!" disabled={busy}>
+      {t(setup ? 'setup.submit' : 'login')}
+    </button>
     <button
       type="button"
       class="justify-self-center text-sm text-soft underline"

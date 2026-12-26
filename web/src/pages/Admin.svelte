@@ -24,17 +24,9 @@
 </script>
 
 <h1>{t('nav.admin')}</h1>
-<nav class="flex flex-wrap gap-1 border-b border-line pb-2" aria-label={t('nav.admin')}>
+<nav class="tabs" aria-label={t('nav.admin')}>
   {#each Object.keys(tabs) as Tab[] as x (x)}
-    <a
-      href="/admin/{x}"
-      aria-current={tab === x ? 'page' : undefined}
-      class="grid min-h-10 items-center rounded-md px-3 {tab === x
-        ? 'bg-accent-soft font-medium'
-        : 'text-soft hover:text-ink'}"
-    >
-      {t(`admin.${x}`)}
-    </a>
+    <a href="/admin/{x}" aria-current={tab === x ? 'page' : undefined}>{t(`admin.${x}`)}</a>
   {/each}
 </nav>
 {#if Page}<Page />{/if}

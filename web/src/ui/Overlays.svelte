@@ -15,7 +15,7 @@
     {@attach open}
     onclose={() => q.answer(false)}
     aria-label={q.action}
-    class="m-auto w-[calc(100vw-1.5rem)] max-w-md rounded-xl border border-line bg-panel p-5 text-ink"
+    class="m-auto w-[calc(100vw-1.5rem)] max-w-md rounded-2xl border border-line bg-panel p-5 text-ink"
   >
     <p class="mb-5">{q.text}</p>
     <div class="flex justify-end gap-2">
@@ -35,9 +35,9 @@
     >
       {#each toasts.list as toast (toast.id)}
         <div
-          class="flex items-center gap-3 rounded-lg border py-1.5 pr-1 pl-4 shadow-lg {toast.bad
-            ? 'border-bad bg-bad-soft text-ink'
-            : 'border-line bg-raised text-ink'}"
+          class="flex items-center gap-3 rounded-xl py-1.5 pr-1.5 pl-4 text-sm font-medium shadow-float {toast.bad
+            ? 'bg-bad-soft text-ink'
+            : 'bg-ink text-bg'}"
         >
           <span class="grow break-words">{toast.text}</span>
           <button class="icon-btn" aria-label={t('close')} onclick={() => toasts.close(toast.id)}>

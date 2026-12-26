@@ -101,6 +101,7 @@ pub struct UpcomingTrack {
     pub track: i64,
     pub title: String,
     pub artist: String,
+    pub artwork: Option<String>,
     pub seconds: f64,
     pub source: Source,
     pub playlist: String,
@@ -832,6 +833,7 @@ impl Live {
                 track: d.track,
                 title: track.title,
                 artist: track.artist,
+                artwork: track.has_artwork.then(|| artwork_url(d.track)),
                 seconds: (d.seconds as f64 * 10.0).round() / 10.0,
                 source: d.source,
                 playlist: d
@@ -992,7 +994,7 @@ impl Live {
             title: play.track.title,
             artist: play.track.artist,
             album: play.track.album,
-            artwork: play.track.has_artwork.then(|| format!("/api/v1/tracks/{}/artwork", d.track)),
+            artwork: play.track.has_artwork.then(|| artwork_url(d.track)),
             position: play.track.manual.cue_in.or(play.track.auto.cue_in).unwrap_or(0.0),
             duration: play.track.duration,
             started_at: now(),
@@ -1054,6 +1056,10 @@ impl Live {
             Ok(Some((instance, play)))
         })
     }
+}
+
+fn artwork_url(track: i64) -> String {
+    format!("/api/v1/tracks/{track}/artwork")
 }
 
 fn inputs(store: &Store, station: i64) -> Inputs {

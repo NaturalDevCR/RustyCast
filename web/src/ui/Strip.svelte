@@ -3,6 +3,7 @@
   import { time } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
+  import { invented } from '../lib/tint'
   import { outline, wave, type Wave } from './waves'
 
   /** The program as a strip that moves past the present moment. */
@@ -102,14 +103,14 @@
 </script>
 
 <div
-  class="panel relative h-44 overflow-hidden select-none"
+  class="relative h-36 overflow-hidden border-t border-line bg-bg/50 select-none"
   bind:clientWidth={width}
   role="img"
   aria-label={t('strip.label')}
 >
   {#each ticks as tick (tick)}
     <span
-      class="num absolute top-0 border-l border-line pt-1 pl-1.5 text-xs text-soft"
+      class="num absolute top-0 border-l border-line pt-1.5 pl-1.5 text-[0.6875rem] leading-none text-soft"
       style:left="{left(tick)}%"
     >
       {time(tick, timeZone)}
@@ -118,26 +119,23 @@
   {#each blocks as b (b.key)}
     {const played = $derived(b.current ? ((now - b.at) / b.length) * 100 : 0)}
     {const path = $derived(shape(b))}
+    {const color = $derived(invented(b.artist || b.title))}
     <div
-      class="absolute top-8 bottom-3 overflow-hidden rounded-md border bg-raised {b.current
-        ? 'border-accent'
-        : 'border-line'}"
+      class="absolute top-6 bottom-3 overflow-hidden rounded-lg"
+      style:background="color-mix(in oklab, {color}
+      {b.current ? 24 : 13}%, var(--panel))"
       style:left="{left(b.at)}%"
       style:width="calc({(b.length / seconds) * 100}% - 2px)"
     >
       <svg
         viewBox="0 0 160 100"
         preserveAspectRatio="none"
-        class="absolute inset-x-0 top-11 bottom-1 h-[calc(100%-3rem)] w-full"
+        class="absolute inset-x-0 top-10 bottom-1.5 h-[calc(100%-2.9rem)] w-full"
         aria-hidden="true"
       >
-        <path d={path} fill="var(--soft)" opacity=".55" />
+        <path d={path} fill={color} opacity={b.current ? 0.45 : 0.75} />
         {#if b.current}
-          <path
-            d={path}
-            fill="var(--accent)"
-            style:clip-path="inset(0 {Math.max(0, 100 - played)}% 0 0)"
-          />
+          <path d={path} fill={color} style:clip-path="inset(0 {Math.max(0, 100 - played)}% 0 0)" />
         {/if}
       </svg>
       <div class="relative py-1 pr-2 whitespace-nowrap" style:padding-left="{indent(b)}px">
@@ -155,7 +153,9 @@
     </p>
   {/if}
   <div
-    class="absolute top-0 bottom-0 w-0.5 {station.state === 'playing' ? 'bg-accent' : 'bg-soft'}"
+    class="absolute top-0 bottom-0 w-0.5 rounded-full {station.state === 'playing'
+      ? 'bg-accent'
+      : 'bg-soft'}"
     style:left="{HEAD * 100}%"
     aria-hidden="true"
   ></div>

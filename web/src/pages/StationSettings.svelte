@@ -9,6 +9,7 @@
   import { ask } from '../ui/ask.svelte'
   import Check from '../ui/Check.svelte'
   import Field from '../ui/Field.svelte'
+  import Range from '../ui/Range.svelte'
   import SaveBar from '../ui/SaveBar.svelte'
   import Windows from '../ui/Windows.svelte'
 
@@ -166,10 +167,10 @@
     <section class="panel grid gap-4 p-4 sm:grid-cols-2">
       <h2 class="sm:col-span-2">{t('settings.playback')}</h2>
       <Field label="{t('crossfade')}: {s.crossfade_secs} s">
-        <input type="range" min="0" max="12" step="0.5" bind:value={s.crossfade_secs} />
+        <Range min={0} max={12} step="0.5" bind:value={s.crossfade_secs} />
       </Field>
       <Field label="{t('loudness')}: {s.target_lufs} LUFS" hint={t('loudness.hint')}>
-        <input type="range" min="-30" max="-8" step="0.5" bind:value={s.target_lufs} />
+        <Range min={-30} max={-8} step="0.5" bind:value={s.target_lufs} />
       </Field>
       <h3 class="sm:col-span-2">{t('separation')}</h3>
       <p class="hint -mt-3 sm:col-span-2">{t('separation.hint')}</p>

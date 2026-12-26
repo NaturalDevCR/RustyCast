@@ -2903,6 +2903,7 @@ export interface components {
         /** @description An entry of the upcoming queue. */
         UpcomingTrack: {
             artist: string;
+            artwork?: string | null;
             /**
              * Format: int64
              * @description Expected start, in seconds since 1970.

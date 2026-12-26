@@ -161,6 +161,7 @@
       <li class="flex items-center gap-3 border-b border-line px-4 py-1.5 last:border-0">
         <Cover
           src={track.has_artwork ? `/api/v1/tracks/${track.id}/artwork` : null}
+          seed={track.artist || track.title}
           size="size-10"
         />
         <div class="min-w-0 grow">
