@@ -170,7 +170,8 @@ create_lxc() {
 
   say "Looking for the template of Debian $debian"
   pveam update >/dev/null || true
-  template=$(pveam available -section system | awk -v d="debian-$debian-standard" 'index($2, d) == 1 { print $2 }' |
+  # Proxmox lists templates for ARM as well.
+  template=$(pveam available -section system | awk -v d="debian-$debian-standard" 'index($2, d) == 1 && /_amd64\./ { print $2 }' |
     sort -V | tail -n 1)
   [ -n "$template" ] || fail "Proxmox offers no template for Debian $debian, check the Internet connection"
   if ! pveam list "$RC_TEMPLATES" | grep -qF "vztmpl/$template"; then
