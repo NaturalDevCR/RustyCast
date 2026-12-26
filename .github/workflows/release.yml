@@ -1,0 +1,136 @@
+# Publishes a version when a tag like v0.1.0 is pushed: packages for Linux and Docker images.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/naturaldevcr/rustycast
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          [ "$GITHUB_REF_NAME" = "v$version" ]
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile && pnpm run build
+        working-directory: web
+      # Debian 12 has the oldest C library that is supported.
+      - name: Build
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rust:1-bookworm sh -c '
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake >/dev/null &&
+            cargo build --release --locked -p rustycast-server'
+          mkdir -p dist image
+          sudo install -m 755 target/release/rustycast image/rustycast
+          sh deploy/package.sh image/rustycast ${{ matrix.arch }} dist
+      - name: Try the package
+        run: |
+          sudo sh deploy/linux/install.sh --file dist/rustycast-linux-${{ matrix.arch }}.tar.gz
+          curl -fsS http://localhost:8000/api/v1/status
+          sudo sh deploy/linux/install.sh --uninstall
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The images contain the executable from above instead of building it again.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: plain
+        with:
+          context: .
+          build-contexts: build=image
+          labels: &labels |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.description=Multi-station radio for hotels, bars and similar places
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: ffmpeg
+        with:
+          context: .
+          build-contexts: build=image
+          build-args: FFMPEG=1
+          labels: *labels
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Remember the images
+        run: |
+          mkdir -p dist/digests
+          echo "${{ steps.plain.outputs.digest }}" > "dist/digests/plain-${{ matrix.arch }}"
+          echo "${{ steps.ffmpeg.outputs.digest }}" > "dist/digests/ffmpeg-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Images for both processors
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          join() { # kind, tags
+            kind=$1; shift
+            args=()
+            for tag in "$@"; do args+=(-t "$IMAGE:$tag"); done
+            docker buildx imagetools create "${args[@]}" \
+              "$IMAGE@$(cat "dist/digests/$kind-x86_64")" "$IMAGE@$(cat "dist/digests/$kind-aarch64")"
+          }
+          case "$version" in
+            *-*) join plain "$version"; join ffmpeg "$version-ffmpeg" ;;
+            *) join plain "$version" latest; join ffmpeg "$version-ffmpeg" latest-ffmpeg ;;
+          esac
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum rustycast-linux-*.tar.gz > SHA256SUMS
+          case "$GITHUB_REF_NAME" in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag $kind \
+            --title "RustyCast $GITHUB_REF_NAME" --generate-notes SHA256SUMS rustycast-linux-*.tar.gz
