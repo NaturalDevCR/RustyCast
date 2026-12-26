@@ -6,7 +6,7 @@
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/NaturalDevCR/RustyCast/main/deploy/proxmox/rustycast.sh)"
 ```
 
-- **Container (LXC), recommended:** Debian without privileges, 2 cores, 512 MB of memory, 16 GB of disk. Enter with `pct enter <ID>`.
+- **Container (LXC), recommended:** Debian without privileges, 2 cores, 512 MB of memory, 16 GB of disk. Its console in Proxmox opens without a password. To ask for one, set it with `passwd` and delete `/etc/systemd/system/container-getty@.service.d/autologin.conf`.
 - **Virtual machine:** Debian 13, 2 cores, 1 GB of memory, 16 GB of disk. It has no password. Set one with `qm guest passwd <ID> debian`, or give the installer a file with SSH keys.
 
 Choose "Choose everything" to change these values, the storage, the VLAN or the address. The same values can be given as variables, without questions; the [beginning of the script](../deploy/proxmox/rustycast.sh) lists them.
