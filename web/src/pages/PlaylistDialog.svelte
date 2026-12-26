@@ -38,6 +38,7 @@
     requestable: true,
     color: '',
     preset: null,
+    moods: [],
   }
   let name = $state(untrack(() => playlist?.name ?? ''))
   let enabled = $state(untrack(() => playlist?.enabled ?? true))
@@ -50,6 +51,20 @@
       }
       return settings
     }),
+  )
+
+  let moods = $state(untrack(() => (playlist?.settings.moods ?? []).join(', ')))
+  const chosen = $derived(
+    moods
+      .split(',')
+      .map((m) => m.trim())
+      .filter(Boolean),
+  )
+  /** Moods of other playlists that can be added with a click. */
+  const known = $derived(
+    (live.stations.get(station)?.moods ?? []).filter(
+      (m) => !chosen.some((c) => c.toLowerCase() === m.toLowerCase()),
+    ),
   )
 
   let presets = $state.raw<S['PresetInfo'][]>([])
@@ -98,7 +113,8 @@
 
   async function save(e: SubmitEvent) {
     e.preventDefault()
-    const body = { name, enabled, settings: $state.snapshot(s) as S['PlaylistSettings'] }
+    const settings = { ...$state.snapshot(s), moods: chosen } as S['PlaylistSettings']
+    const body = { name, enabled, settings }
     await attempt(async () => {
       const path = '/api/v1/stations/{station}/playlists' as const
       const saved = playlist
@@ -188,6 +204,25 @@
         {#each presets as p (p.id)}<option value={p.id}>{presetName(p.name)}</option>{/each}
       </select>
     </Field>
+    <div class="grid gap-1.5">
+      <Field label={t('moods')} hint={t('playlist.moods_hint')}>
+        <input class="input" bind:value={moods} />
+      </Field>
+      {#if known.length}
+        <div class="flex flex-wrap gap-1">
+          {#each known as mood (mood)}
+            <button
+              type="button"
+              class="tag hover:text-ink"
+              onclick={() => (moods = [...chosen, mood].join(', '))}
+              aria-label={t('playlist.moods_add', { name: mood })}
+            >
+              + {mood}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
     {#if s.kind.type !== 'manual'}
       <fieldset class="grid gap-1">
         <legend class="label mb-1">{t('playlist.when')}</legend>

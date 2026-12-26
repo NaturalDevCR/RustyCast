@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -1954,6 +1954,76 @@
         }
       }
     },
+    "/api/v1/stations/{station}/mood": {
+      "put": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Leave out the playlists of other moods. Heard from the next track on.",
+        "operationId": "control_set_mood",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Mood"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Use the playlists of all moods.",
+        "operationId": "control_end_mood",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stations/{station}/page": {
       "get": {
         "tags": [
@@ -2345,6 +2415,56 @@
         ],
         "responses": {
           "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/enabled": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Turn a playlist on or off, and leave everything else as it is.",
+        "operationId": "playlists_set_enabled",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Enabled"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -5041,6 +5161,17 @@
           }
         }
       },
+      "Enabled": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "Enqueue": {
         "type": "object",
         "required": [
@@ -5318,6 +5449,7 @@
             "required": [
               "version",
               "server",
+              "name",
               "stations",
               "alerts",
               "type"
@@ -5328,6 +5460,10 @@
                 "items": {
                   "$ref": "#/components/schemas/Alert"
                 }
+              },
+              "name": {
+                "type": "string",
+                "description": "Name of the server."
               },
               "server": {
                 "type": "string"
@@ -5403,6 +5539,60 @@
                 "type": "string",
                 "enum": [
                   "queue"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The playlists of a station may have changed.",
+            "required": [
+              "station",
+              "type"
+            ],
+            "properties": {
+              "station": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "playlists"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A sound preset was saved or deleted.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "presets"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The settings of the server have changed.",
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "server"
                 ]
               }
             }
@@ -6024,6 +6214,18 @@
           "short_term_lufs": {
             "type": "number",
             "format": "float"
+          }
+        }
+      },
+      "Mood": {
+        "type": "object",
+        "required": [
+          "mood"
+        ],
+        "properties": {
+          "mood": {
+            "type": "string",
+            "description": "One of the `moods` of the station."
           }
         }
       },
@@ -6908,6 +7110,14 @@
               "type": "rotation",
               "weight": 5
             }
+          },
+          "moods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "While the station is in another mood, the playlist is left out. Empty means that it fits\nall moods.",
+            "default": []
           },
           "order": {
             "$ref": "#/components/schemas/Order",
@@ -7925,6 +8135,7 @@
           "closed",
           "volume",
           "listeners",
+          "moods",
           "streams"
         ],
         "properties": {
@@ -7964,6 +8175,20 @@
                 "type": "null"
               }
             ]
+          },
+          "mood": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only playlists of this mood, and those without any, are used. `null` means all."
+          },
+          "moods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Moods that can be chosen, from the playlists of the station."
           },
           "name": {
             "type": "string"

@@ -13,7 +13,7 @@ use rustycast_engine::{
     TrackRequest, TrackSource,
 };
 use rustycast_scheduler::{
-    Decision, Inputs, Planner, Played, Relaxed, Rules, Source, State, TrackFacts,
+    Decision, Inputs, Planner, Played, Relaxed, Rules, Source, State, TrackFacts, same_mood,
 };
 use rustycast_store::{
     NewHistory, Station, StationAccess, Store, StoreError, Track, WebhookEvent, now,
@@ -48,6 +48,10 @@ pub struct StationStatus {
     pub now: Option<NowPlaying>,
     /// Playlist that somebody switched to.
     pub manual: Option<ManualPlaylist>,
+    /// Only playlists of this mood, and those without any, are used. `null` means all.
+    pub mood: Option<String>,
+    /// Moods that can be chosen, from the playlists of the station.
+    pub moods: Vec<String>,
     pub streams: Vec<StreamInfo>,
     /// Address of the HLS playlist.
     pub hls: Option<String>,
@@ -315,6 +319,9 @@ pub struct Live {
     pub listeners: Listeners,
     /// Last number of listeners that was announced.
     announced: AtomicU32,
+    mood: Mutex<Option<String>>,
+    /// All that the playlists have.
+    moods: Mutex<Vec<String>>,
     /// Sound of the station, which can come from the schedule.
     sound: Mutex<(DspSettings, Option<String>)>,
     playlist_sound: Mutex<Option<PlaylistSound>>,
@@ -368,6 +375,7 @@ fn load_rules(
             priority: p.settings.priority,
             interrupt: p.settings.interrupt,
             jingle: p.settings.jingle,
+            moods: p.settings.moods,
             tracks: store.candidates(p.id)?.into(),
         });
     }
@@ -429,6 +437,8 @@ impl Live {
         let station = app.store.station(id)?;
         let access = LiveAccess::new(station.access.clone()).map_err(ApiError::internal)?;
         let sound = (station.dsp, preset_name(&app.store, &station.dsp));
+        let mood = app.store.planner_state(id)?.and_then(|s| s.mood);
+        let moods = app.store.moods(id)?;
         let live = Arc::new(Self {
             id,
             app: Arc::downgrade(app),
@@ -441,6 +451,8 @@ impl Live {
             instance: AtomicU64::new(1),
             current: Mutex::default(),
             manual: Mutex::default(),
+            mood: Mutex::new(mood),
+            moods: Mutex::new(moods),
             closed: AtomicBool::new(false),
             listeners: Listeners::default(),
             announced: AtomicU32::new(0),
@@ -565,7 +577,31 @@ impl Live {
     /// The program has changed: decide again what comes next.
     pub fn invalidate(&self) {
         self.dirty.store(true, Ordering::Release);
+        self.check_moods();
         self.refresh();
+        if let Some(app) = self.app() {
+            app.emit(Event::Playlists { station: self.id });
+        }
+    }
+
+    /// The playlists decide which moods there are.
+    fn check_moods(&self) {
+        let Some(moods) = self.app().and_then(|a| a.store.moods(self.id).ok()) else { return };
+        let changed = std::mem::replace(&mut *lock(&self.moods), moods.clone()) != moods;
+        // A mood that nobody can choose any more would only hide playlists.
+        let had = lock(&self.mood).is_some();
+        let gone = had && self.mood().is_none();
+        if gone && let Err(e) = self.set_mood(None) {
+            tracing::error!(station = self.id, "ending a mood: {}", e.message);
+        } else if changed && !gone {
+            self.announce();
+        }
+    }
+
+    /// The current mood, spelled as in the list.
+    fn mood(&self) -> Option<String> {
+        let mood = lock(&self.mood).clone()?;
+        lock(&self.moods).iter().find(|m| same_mood(m, &mood)).cloned()
     }
 
     /// The queue or the requests have changed.
@@ -647,6 +683,8 @@ impl Live {
             listeners: self.listeners.count(),
             now: if state == StationState::Playing { now } else { None },
             manual: lock(&self.manual).clone(),
+            mood: self.mood(),
+            moods: lock(&self.moods).clone(),
             streams: streams.collect(),
             hls: (station.settings.hls && has_mp3)
                 .then(|| format!("{base}/hls/{slug}/live.m3u8{token}")),
@@ -785,6 +823,26 @@ impl Live {
         })?;
         *lock(&self.manual) =
             choice.map(|(playlist, name, until)| ManualPlaylist { playlist, name, until });
+        self.refresh();
+        self.announce();
+        Ok(())
+    }
+
+    /// Uses only the playlists of a mood and those without any. `None` uses all.
+    pub fn set_mood(&self, mood: Option<&str>) -> ApiResult<()> {
+        let app = self.app().ok_or_else(ApiError::not_found)?;
+        let mood = match mood {
+            Some(mood) => {
+                let known = lock(&self.moods).iter().find(|m| same_mood(m, mood)).cloned();
+                Some(known.ok_or_else(|| ApiError::invalid("no playlist has this mood"))?)
+            }
+            None => None,
+        };
+        self.with_program(&app, |p| {
+            p.change(|planner| planner.state.mood.clone_from(&mood));
+            Ok(app.store.set_planner_state(self.id, &p.planner.state)?)
+        })?;
+        *lock(&self.mood) = mood;
         self.refresh();
         self.announce();
         Ok(())

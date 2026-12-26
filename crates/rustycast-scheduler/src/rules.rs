@@ -86,7 +86,14 @@ pub struct Playlist {
     pub interrupt: bool,
     /// Jingles and announcements: no anti-repetition, and not counted as songs.
     pub jingle: bool,
+    /// While a station is in another mood, the playlist is left out. Empty means always.
+    pub moods: Vec<String>,
     pub tracks: Arc<[Candidate]>,
+}
+
+/// Names of moods are the same regardless of upper and lower case.
+pub fn same_mood(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -121,6 +121,11 @@ export const messages: Record<string, string> = {
   'this port is already in use': 'Este puerto ya está en uso',
   'the token may only contain letters and digits': 'El token solo puede contener letras y números',
 
+  // Moods
+  'no playlist has this mood': 'Ninguna lista tiene este ambiente',
+  'a playlist has up to 20 moods of up to 40 characters':
+    'Una lista tiene hasta 20 ambientes de hasta 40 caracteres',
+
   // Administration
   'a trusted proxy cannot be the whole internet: anybody could forge an address':
     'Un proxy de confianza no puede ser todo Internet: cualquiera podría falsificar una dirección',

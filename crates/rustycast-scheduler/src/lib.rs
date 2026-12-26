@@ -15,6 +15,6 @@ pub use planner::{
 };
 pub use rules::{
     Candidate, Clockwheel, ClockwheelStep, Order, Playlist, PlaylistKind, Rules, Separation,
-    StepContent,
+    StepContent, same_mood,
 };
 pub use time::{TimeOfDay, Window, is_active};

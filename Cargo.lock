@@ -2030,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-dsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ebur128",
  "rustfft",
@@ -2042,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "flacenc",
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "ebur128",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-scheduler"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jiff",
  "serde",
@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "rustycast-dsp",
