@@ -2,7 +2,8 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -11,6 +12,10 @@ use crate::ToolError;
 use crate::process::Cancelled;
 
 const MAX_SIZE: u64 = 400 << 20;
+/// Longest time without data.
+const SILENCE: Duration = Duration::from_secs(60);
+/// How often a download asks whether it is cancelled.
+const STEP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
 pub struct Asset {
@@ -110,19 +115,31 @@ fn parse(origin: &str, text: &str) -> Result<Release, ToolError> {
 }
 
 /// Downloads a file and compares it with its checksum. `to` appears only when both agree; until
-/// then the content is in a file beside it. Leaves nothing behind if that fails.
+/// then the content is in a file beside it. Leaves nothing behind if that fails. Gives up when
+/// nothing arrives for a minute.
 pub fn fetch(
     asset: &Asset,
     to: &Path,
     cancelled: Cancelled,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), ToolError> {
+    fetch_within(asset, to, cancelled, progress, SILENCE)
+}
+
+/// `fetch` that gives up after `silence` without data.
+fn fetch_within(
+    asset: &Asset,
+    to: &Path,
+    cancelled: Cancelled,
+    progress: &mut dyn FnMut(u64, u64),
+    silence: Duration,
+) -> Result<(), ToolError> {
     // What an earlier attempt left must not be taken for the result of this one.
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
     let _ = std::fs::remove_file(to);
-    let result = fetch_inner(asset, &part, cancelled, progress)
+    let result = fetch_inner(asset, &part, cancelled, progress, silence)
         .and_then(|()| Ok(std::fs::rename(&part, to)?));
     if result.is_err() {
         let _ = std::fs::remove_file(&part);
@@ -130,11 +147,32 @@ pub fn fetch(
     result
 }
 
+/// Asks for the file and sends it in blocks, the last one empty. Runs on a thread of its own, since
+/// reading blocks for as long as the server is silent. The thread ends when nobody listens any more,
+/// or at the latest with the time limit of the request.
+fn receive(url: String, limit: u64, blocks: SyncSender<Result<Vec<u8>, ToolError>>) {
+    let result = (|| {
+        let mut response = agent(&url, 3600).get(&url).call().map_err(failed)?;
+        let mut body = response.body_mut().as_reader().take(limit);
+        let mut buffer = vec![0; 64 << 10];
+        loop {
+            let n = body.read(&mut buffer).map_err(failed)?;
+            if blocks.send(Ok(buffer[..n].to_vec())).is_err() || n == 0 {
+                return Ok(());
+            }
+        }
+    })();
+    if let Err(e) = result {
+        let _ = blocks.send(Err(e));
+    }
+}
+
 fn fetch_inner(
     asset: &Asset,
     to: &Path,
     cancelled: Cancelled,
     progress: &mut dyn FnMut(u64, u64),
+    silence: Duration,
 ) -> Result<(), ToolError> {
     if asset.size > MAX_SIZE {
         return Err(failed("the file is too large"));
@@ -142,26 +180,37 @@ fn fetch_inner(
     if cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let mut response = agent(&asset.url, 3600).get(&asset.url).call().map_err(failed)?;
-    // One byte more than announced shows that something is wrong.
-    let mut body = response.body_mut().as_reader().take(asset.size + 1);
     let mut file = std::fs::File::create(to)?;
-    let (mut hash, mut done, mut buffer) = (Sha256::new(), 0, vec![0; 64 << 10]);
+    let (blocks, arriving) = sync_channel(4);
+    // One byte more than announced shows that something is wrong.
+    let (url, limit) = (asset.url.clone(), asset.size + 1);
+    std::thread::Builder::new().spawn(move || receive(url, limit, blocks))?;
+    let (mut hash, mut done, mut last) = (Sha256::new(), 0, Instant::now());
     loop {
         if cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let n = body.read(&mut buffer).map_err(failed)?;
-        if n == 0 {
+        let block = match arriving.recv_timeout(STEP) {
+            Ok(block) => block?,
+            Err(RecvTimeoutError::Timeout) if last.elapsed() < silence => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                let seconds = silence.as_secs();
+                return Err(failed(format!("nothing arrived for {seconds} seconds")));
+            }
+            Err(RecvTimeoutError::Disconnected) => return Err(failed("it stopped unexpectedly")),
+        };
+        if block.is_empty() {
             break;
         }
-        done += n as u64;
+        done += block.len() as u64;
         if done > asset.size {
             return Err(ToolError::Checksum);
         }
-        file.write_all(&buffer[..n])?;
-        hash.update(&buffer[..n]);
+        file.write_all(&block)?;
+        hash.update(&block);
         progress(done, asset.size);
+        // Only the time of waiting counts, not that of writing.
+        last = Instant::now();
     }
     file.sync_all()?;
     let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -170,7 +219,111 @@ fn fetch_inner(
 
 #[cfg(test)]
 mod tests {
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::channel;
+
     use super::*;
+
+    const CONTENT: &[u8] = b"0123456789";
+
+    /// Serves one request with `answer` and gives the address of a file there.
+    fn server(answer: impl FnOnce(&mut TcpStream) + Send + 'static) -> Asset {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            answer(&mut stream);
+            // Keeps the connection open until the client goes away.
+            let _ = stream.read(&mut [0]);
+        });
+        let sha256 = Sha256::digest(CONTENT).iter().map(|b| format!("{b:02x}")).collect();
+        Asset { name: "f".into(), size: CONTENT.len() as u64, sha256, url }
+    }
+
+    fn headers(stream: &mut TcpStream) {
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", CONTENT.len());
+        stream.write_all(head.as_bytes()).unwrap();
+    }
+
+    fn half(stream: &mut TcpStream) {
+        headers(stream);
+        stream.write_all(&CONTENT[..CONTENT.len() / 2]).unwrap();
+    }
+
+    /// Downloads on another thread, so that a download that hangs fails the test and does not
+    /// stop it. `cancel_after` cancels that long after the start. Nothing may be left behind.
+    fn end_of(
+        asset: Asset,
+        cancel_after: Option<Duration>,
+        silence: Duration,
+    ) -> (Result<(), ToolError>, Duration) {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let start = Instant::now();
+            let cancelled = AtomicBool::new(false);
+            let result = fetch_within(
+                &asset,
+                &dir.path().join("f"),
+                &|| {
+                    let now = cancel_after.is_some_and(|after| start.elapsed() >= after);
+                    cancelled.fetch_or(now, Ordering::SeqCst) || now
+                },
+                &mut |_, _| {},
+                silence,
+            );
+            let taken = start.elapsed();
+            let left = std::fs::read_dir(dir.path()).unwrap().count();
+            tx.send((result, taken, left)).unwrap();
+        });
+        let (result, taken, left) =
+            rx.recv_timeout(Duration::from_secs(5)).expect("the download did not end");
+        assert_eq!(left, usize::from(result.is_ok()));
+        (result, taken)
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
+    const SOON: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn a_stalled_download_can_be_cancelled() {
+        for answer in [half, |_: &mut TcpStream| {}] {
+            let (result, taken) = end_of(server(answer), Some(SOON), LONG);
+            assert!(matches!(result, Err(ToolError::Cancelled)), "{result:?}");
+            assert!(taken < SOON + Duration::from_secs(1), "{taken:?}");
+        }
+    }
+
+    #[test]
+    fn a_stalled_download_ends_by_itself() {
+        for answer in [half, |_: &mut TcpStream| {}] {
+            let (result, taken) = end_of(server(answer), None, SOON);
+            let Err(ToolError::Download(why)) = result else { panic!("{result:?}") };
+            assert!(why.starts_with("nothing arrived for "), "{why}");
+            assert!(taken >= SOON, "{taken:?}");
+        }
+    }
+
+    #[test]
+    fn a_slow_download_is_not_a_stalled_one() {
+        let asset = server(|stream| {
+            headers(stream);
+            for byte in CONTENT {
+                std::thread::sleep(Duration::from_millis(100));
+                stream.write_all(&[*byte]).unwrap();
+            }
+        });
+        let (result, taken) = end_of(asset, None, Duration::from_millis(600));
+        result.unwrap();
+        assert!(taken >= Duration::from_secs(1), "{taken:?}");
+    }
 
     fn release(files: &[(&str, Option<&str>, &str)]) -> String {
         let assets: Vec<_> = files

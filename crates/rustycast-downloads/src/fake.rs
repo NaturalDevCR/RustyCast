@@ -67,6 +67,7 @@ impl Fake {
         self.url.clone()
     }
 
+    /// Set how yt-dlp behaves before its release is read: a later change gives another checksum.
     pub fn set(&self, change: impl FnOnce(&mut Behavior)) {
         change(&mut self.state.behavior.lock().unwrap());
     }
