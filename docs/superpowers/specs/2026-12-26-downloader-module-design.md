@@ -372,10 +372,13 @@ Cada fase tiene su propio plan y termina con algo utilizable.
 | FFmpeg y ffprobe (etiqueta `latest`) | N-130785-g19653953bc-20261225 | Convierte un tono a Opus, MP3, AAC, Vorbis y FLAC |
 | QuickJS (quickjs-ng) | 0.19.0 | Ejecuta un script y resuelve los retos de YouTube |
 
-- Con un video de prueba y `--simulate`, yt-dlp tardó **8 segundos** en total, con los retos de JavaScript incluidos, y eligió el formato 251 (Opus, 106 kbps). No hubo avisos ni errores, y YouTube no pidió confirmar que no es un robot.
-- La unidad usó 5,0 s de CPU y llegó a un máximo de 349,5 MB de memoria en toda la prueba (versiones, conversiones y consulta). No es la medida de memoria de la fase 2.
+- Con un video de prueba y `--simulate`, yt-dlp tardó **8 segundos** en total, con los retos de JavaScript incluidos, y eligió el formato 251 (Opus, 106 kbps). No hubo avisos ni errores. Tras varias consultas seguidas desde la misma red, una de ellas recibió «confirm you’re not a bot»; no se intentó evitarlo.
+- La unidad usó 5,1 s de CPU y llegó a un máximo de 348,8 MB de memoria en toda la prueba (versiones, conversiones y consulta). No es la medida de memoria de la fase 2.
 - Dentro del contenedor las restricciones sí se aplican: en una unidad igual se comprobó `NoNewPrivs`, filtro de llamadas al sistema activo, solo `CAP_NET_BIND_SERVICE`, memoria de escritura y ejecución denegada, `unshare` denegado, `/usr` de solo lectura y `/home` y `/root` inaccesibles.
 - **`releases/latest` de `yt-dlp/FFmpeg-Builds` no sirve.** Ese día devolvía una release fechada (`autobuild-2026-12-26-18-48`) con otros nombres de archivo, y la descarga daba 404. Los nombres de la sección 4 están en la etiqueta `latest`: hay que pedir `releases/tags/latest` (API) o `releases/download/latest/…`. El plan de la fase 1 ya lo tiene en cuenta.
+
+- El modo `youtube` solo termina bien si yt-dlp dice que QuickJS resolvió los retos. Con un motor roto, yt-dlp avisa, elige igualmente el formato 251 y sale con 0.
+- La etiqueta `latest` de FFmpeg se vuelve a subir en cada compilación diaria. Durante ese rato (ese día, sobre las 19:00 UTC, más de un minuto) la descarga da 404.
 
 **Sin verificar:**
 
