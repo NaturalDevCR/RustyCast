@@ -1339,11 +1339,11 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     const FILE: &str = "# Netscape HTTP Cookie File\n\
-        .youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\tsecret-yt\n\
+        .youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\tsecret-yt\n\
         #HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t0\tYSC\tsession\n\
-        .google.com\tTRUE\t/\tTRUE\t1900000000\tSID\tsecret-google\n\
-        .notyoutube.com\tTRUE\t/\tTRUE\t1900000000\tA\tother\n\
-        soundcloud.com\tFALSE\t/\tTRUE\t1800000000\toauth_token\tsecret-sc\n";
+        .google.com\tTRUE\t/\tTRUE\t4000000000\tSID\tsecret-google\n\
+        .notyoutube.com\tTRUE\t/\tTRUE\t4000000000\tA\tother\n\
+        soundcloud.com\tFALSE\t/\tTRUE\t4000000000\toauth_token\tsecret-sc\n";
 
     fn store() -> (tempfile::TempDir, Cookies) {
         let dir = tempfile::tempdir().unwrap();
@@ -1357,7 +1357,7 @@ mod tests {
         let sites = c.save(&FILE.replace('\n', "\r\n")).unwrap();
         assert_eq!(sites.len(), 2);
         assert!(sites.iter().all(|s| s.logged_in));
-        assert_eq!(sites[0].expires_at, Some(1_900_000_000));
+        assert_eq!(sites[0].expires_at, Some(4_000_000_000));
         let path = dir.path().join("cookies.txt");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("secret-yt") && text.contains("#HttpOnly_.youtube.com"));
@@ -1418,9 +1418,9 @@ mod tests {
 
 ```rust
 /// Whether YouTube accepts the cookies: only somebody who is logged in has this list.
-pub fn youtube_login(tools: &Toolbox, cookies: &Path, cancelled: Cancelled) -> Result<(), ToolError> {
+pub fn youtube_login(tools: &Toolbox, cookies: &CookieCopy, cancelled: Cancelled) -> Result<(), ToolError> {
     let mut c = yt_dlp(tools);
-    c.arg("--cookies").arg(cookies);
+    c.arg("--cookies").arg(cookies.path());
     c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
     run(c, ONLINE, cancelled, &mut |_| {})?;
     Ok(())
@@ -1688,7 +1688,7 @@ fn the_download_module_is_installed_updated_and_removed() {
     for path in ["/check", "/cookies/test", "/tools/yt_dlp/update"] {
         assert_eq!(post(path).code(), (409, "module_not_installed".into()), "{path}");
     }
-    let cookies = ".youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\ttop-secret\n";
+    let cookies = ".youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\ttop-secret\n";
     let put = |text: &str| s.call(&admin, "PUT", &format!("/api/v1{M}/cookies"), text);
     assert_eq!(put(cookies).code(), (409, "module_not_installed".into()));
     assert_eq!(fake.requests(), 0);
@@ -1881,7 +1881,7 @@ test('the download module is installed, gets cookies and is removed', async () =
   await button('Save cookies').click()
   await expect(page.getByText('not a cookie file in Netscape format')).toBeVisible()
   problems.length = 0 // The browser reports the refused request.
-  const line = ['.youtube.com', 'TRUE', '/', 'TRUE', '1900000000', 'LOGIN_INFO', 'x'].join('\t')
+  const line = ['.youtube.com', 'TRUE', '/', 'TRUE', '4000000000', 'LOGIN_INFO', 'x'].join('\t')
   await page.getByLabel('Content of cookies.txt').fill(line)
   await button('Save cookies').click()
   await button('Test cookies').click()
