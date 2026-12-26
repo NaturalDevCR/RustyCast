@@ -4,6 +4,8 @@
 
 **Objetivo:** un administrador instala, actualiza, revierte y desinstala yt-dlp, FFmpeg y QuickJS desde el panel, y gestiona sus cookies.
 
+**Estado:** las revisiones cambiaron detalles del código de este documento. Vale el código del repositorio.
+
 **Arquitectura:** el crate nuevo `rustycast-downloads` ejecuta programas, baja y verifica releases, y guarda cookies, sin conocer HTTP ni la base de datos. En `rustycast-server`, `downloads::Module` guarda el estado y ejecuta un solo trabajo a la vez en un hilo. La API y el WebSocket lo exponen al panel.
 
 **Stack:** Rust 2024, ureq 3, zip 9, tar 0.4, lzma-rust2 0.27, rustix 1, sha2 0.11, axum 0.8, Svelte 5.
@@ -1412,6 +1414,9 @@ mod tests {
   - El archivo se escribe en `cookies.txt.new` con `create_new` y modo `0600`, `sync_all` y `rename`. Empieza por `# Netscape HTTP Cookie File`, que yt-dlp exige.
   - `Cookies` tiene un `Mutex<()>` que protege guardar y conservar. `CookieCopy` guarda el SHA-256 del archivo original. `keep` compara, reemplaza solo las líneas de ese sitio y devuelve `false` si el original cambió, si la copia ya no es válida o si perdió la sesión.
   - Las copias se llaman `cookies-<16 hex aleatorios>.txt`, con `create_new` y modo `0600`. Para el azar, leer 8 bytes de `/dev/urandom`. `Drop` borra la copia.
+  - Un dominio solo tiene letras, cifras, `.`, `-` y `_`. Con otros caracteres, la línea se rechaza si termina como un sitio conocido, y se ignora si no.
+  - `keep` exige que la copia empiece por la cabecera y termine en salto de línea, y solo se llama si yt-dlp terminó por sí mismo.
+  - Todo uso de yt-dlp con `--cookies` pasa sus errores por `check::failed_with_cookies`, que quita los mensajes que podrían citar una cookie.
   - Ningún error contiene texto del archivo. `Cookies` y `CookieCopy` no derivan `Debug`.
 
 - [ ] **Paso 3: probar cookies de YouTube**, en `check.rs`:
@@ -1422,7 +1427,7 @@ pub fn youtube_login(tools: &Toolbox, cookies: &CookieCopy, cancelled: Cancelled
     let mut c = yt_dlp(tools);
     c.arg("--cookies").arg(cookies.path());
     c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
-    run(c, ONLINE, cancelled, &mut |_| {})?;
+    run(c, ONLINE, cancelled, &mut |_| {}).map_err(failed_with_cookies)?;
     Ok(())
 }
 ```
