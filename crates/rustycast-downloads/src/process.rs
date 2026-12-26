@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, kill_process_group, setpriority_pgrp};
 
 const STEP: Duration = Duration::from_millis(100);
-/// How long the rest of the output may take after the end of the program.
+/// How long to wait for more output after the end of the program.
 const GRACE: Duration = Duration::from_secs(2);
 const CHUNK: usize = 64 << 10;
 const MAX_STDOUT: usize = 64 << 20;
@@ -249,8 +249,12 @@ pub fn run(
             ended = group.try_wait()?.map(|status| (status, Instant::now()));
         }
         match ended {
-            // A program that left the group can keep the output open for ever.
-            Some((status, at)) if !open || at.elapsed() > GRACE => {
+            // A program that left the group can keep the output open: give up when nothing has come
+            // for a while, counted after `on_line` so that a slow one loses nothing, or when the
+            // time is over, if it goes on writing.
+            Some((status, at))
+                if !open || at.max(heard).elapsed() > GRACE || start.elapsed() > limits.total =>
+            {
                 let stdout = stdout.finish(on_line);
                 let stderr = text(stderr);
                 return if status.success() {
@@ -259,7 +263,7 @@ pub fn run(
                     Err(ProcessError::Failed { code: status.code(), stderr })
                 };
             }
-            // It has ended: its result counts, whatever the limits say now.
+            // It has ended: its result counts, and it cannot be cancelled or time out any more.
             Some(_) => {}
             None if cancelled() => return Err(ProcessError::Cancelled),
             None if start.elapsed() > limits.total || heard.elapsed() > limits.silence => {
@@ -471,5 +475,38 @@ mod tests {
             let _ = kill_process(pid, Signal::KILL);
         }
         assert_eq!(result.unwrap().stdout, "done\n");
+    }
+
+    #[test]
+    fn a_slow_reader_loses_nothing() {
+        // The program ends while its lines wait. Handling them takes longer than the grace.
+        let script = "echo a; sleep 0.2; echo b; sleep 0.2; echo c";
+        let mut lines = Vec::new();
+        let out = run(sh(script), LIMITS, &|| false, &mut |l| {
+            std::thread::sleep(GRACE + STEP);
+            lines.push(l.to_owned());
+        })
+        .unwrap();
+        assert_eq!(lines, ["a", "b", "c"]);
+        assert_eq!(out.stdout, "a\nb\nc\n");
+    }
+
+    #[test]
+    fn a_program_that_left_the_group_cannot_write_for_ever() {
+        // It writes for 20 seconds, always sooner than the grace.
+        let script = r#"perl -MPOSIX -e 'POSIX::setsid(); $| = 1;
+            open F, ">pid"; print F "$$\n"; close F;
+            for (1..100) { print "x\n"; select undef, undef, undef, 0.2 }' &
+            while [ ! -s pid ]; do sleep 0.05; done; echo done"#;
+        let folder = tempfile::tempdir().unwrap();
+        let limits = Limits { total: Duration::from_secs(4), silence: Duration::from_secs(30) };
+        let start = Instant::now();
+        let result = run(sh_in(folder.path(), script), limits, &|| false, &mut |_| {});
+        let took = start.elapsed();
+        if let Some(pid) = number(&folder.path().join("pid")) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+        assert!(result.unwrap().stdout.contains("done\n"));
+        assert!(took < Duration::from_secs(15), "{took:?}");
     }
 }
