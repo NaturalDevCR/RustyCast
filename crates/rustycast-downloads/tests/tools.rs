@@ -765,3 +765,93 @@ fn youtube_needs_quickjs() {
     }
     check("2026.12.29", "[youtube] x: Some formats are missing for another reason").unwrap();
 }
+
+/// What a full disk does to the trash: it cannot be made. A file in its place has the same effect.
+fn block_trash(root: &Path) {
+    std::fs::write(root.join("trash"), "").unwrap();
+}
+
+#[test]
+fn versions_are_deleted_without_a_trash() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let root = dir.path().join("tools");
+    install(&t, Tool::YtDlp);
+    fake.set(|b| b.yt_dlp = "2026.12.20".into());
+    install(&t, Tool::YtDlp);
+    block_trash(&root);
+    t.keep(Tool::YtDlp, &["2026.12.20"]);
+    assert_eq!(inside(&root.join("yt_dlp")), ["2026.12.20"]);
+    install(&t, Tool::Quickjs);
+    block_trash(&root);
+    t.remove().unwrap();
+    assert!(!root.exists());
+}
+
+#[test]
+fn programs_go_first_when_deleting_in_place() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let root = dir.path().join("tools");
+    let yt_dlp = root.join("yt_dlp").join(install(&t, Tool::YtDlp).version);
+    let quickjs = root.join("quickjs").join(install(&t, Tool::Quickjs).version);
+    let ffmpeg = root.join("ffmpeg/2026-12-12");
+    std::fs::create_dir_all(ffmpeg.join("_internal")).unwrap();
+    for file in ["ffmpeg", "ffprobe", "_internal/x"] {
+        std::fs::write(ffmpeg.join(file), "").unwrap();
+    }
+    // Deleting stops at these folders, as it could stop anywhere.
+    lock(&yt_dlp);
+    lock(&ffmpeg);
+    block_trash(&root);
+    t.keep(Tool::Ffmpeg, &[]);
+    assert!(!ffmpeg.join("ffmpeg").exists() && !ffmpeg.join("ffprobe").exists());
+    block_trash(&root);
+    // It may fail, but it goes on with the other tools.
+    let _ = t.remove();
+    assert!(!yt_dlp.join(program()).exists());
+    assert!(!quickjs.exists());
+    unlock(dir.path());
+    t.remove().unwrap();
+    assert!(!root.exists());
+}
+
+#[test]
+fn nothing_is_deleted_through_a_link_without_a_trash() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(outside.join("version")).unwrap();
+    for file in [program(), "qjs", "version/qjs"] {
+        std::fs::write(outside.join(file), "").unwrap();
+    }
+    let root = dir.path().join("tools");
+    std::fs::create_dir_all(root.join("yt_dlp")).unwrap();
+    // A link among the versions, and a link instead of the folder of a tool.
+    symlink(&outside, root.join("yt_dlp/link")).unwrap();
+    symlink(&outside, root.join("quickjs")).unwrap();
+    block_trash(&root);
+    t.keep(Tool::YtDlp, &[]);
+    assert_eq!(inside(&root.join("yt_dlp")), [""; 0]);
+    block_trash(&root);
+    t.remove().unwrap();
+    assert!(!root.exists());
+    assert_eq!(inside(&outside), ["qjs", "version", program()]);
+    assert_eq!(inside(&outside.join("version")), ["qjs"]);
+}
+
+#[test]
+fn a_trash_that_cannot_be_emptied_does_not_stop_an_installation() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let version = dir.path().join("tools/yt_dlp").join(install(&t, Tool::YtDlp).version);
+    std::fs::remove_file(version.join(program())).unwrap();
+    lock(&version);
+    install(&t, Tool::YtDlp);
+    assert!(version.join(program()).is_file());
+    unlock(dir.path());
+}

@@ -130,12 +130,57 @@ fn lacks<'a>(tool: Tool, program: &'a str, version: &Path) -> Option<&'a str> {
     }
 }
 
-/// Deletes a folder with all in it, or a link but not where it leads. It may be gone already.
-fn clear(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+fn gone_already(done: std::io::Result<()>) -> std::io::Result<()> {
+    match done {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
     }
+}
+
+/// Whether this is a folder itself, not a file and not a link to a folder.
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+/// Deletes a folder with all in it, a file, or a link but not where it leads. It may be gone
+/// already.
+fn clear(path: &Path) -> std::io::Result<()> {
+    gone_already(if is_folder(path) {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    })
+}
+
+/// Deletes a version where it is, its programs first: whatever interrupts this, what is left does
+/// not count as installed.
+fn delete_version(tool: Tool, version: &Path) -> std::io::Result<()> {
+    // Nothing is looked for behind a link.
+    if is_folder(version) {
+        let programs = match tool {
+            Tool::Ffmpeg => [Some("ffmpeg"), Some("ffprobe")],
+            _ => [tool.asset().map(|(_, program)| program), None],
+        };
+        for program in programs.into_iter().flatten() {
+            gone_already(std::fs::remove_file(version.join(program)))?;
+        }
+    }
+    clear(version)
+}
+
+/// Deletes the folder of a tool where it is, version by version. Goes on after a failure and
+/// returns the first one.
+fn delete_tool(tool: Tool, folder: &Path) -> std::io::Result<()> {
+    if is_folder(folder) {
+        let mut first = Ok(());
+        // All names first: the folder changes while its entries go away.
+        let entries: Vec<_> = std::fs::read_dir(folder)?.collect();
+        for entry in entries {
+            first = first.and(entry.and_then(|e| delete_version(tool, &e.path())));
+        }
+        first?;
+    }
+    clear(folder)
 }
 
 fn is_program(path: &Path) -> bool {
@@ -219,8 +264,8 @@ impl Tools {
     ///
     /// A version that is there and complete is left as it is: all its programs, and for yt-dlp a
     /// folder `_internal` with something in it. Damage deeper inside that folder is not seen here.
-    /// Whoever finds that the check of a tool fails has to delete it with `keep(tool, &[])` before
-    /// installing again.
+    /// Whoever finds that the check of a version fails has to delete it, with `keep` with the
+    /// versions that still work, before installing it again.
     pub fn install(
         &self,
         tool: Tool,
@@ -245,7 +290,9 @@ impl Tools {
             return Ok(());
         }
         // Incomplete: something deleted a part of it.
-        self.discard(&target)?;
+        self.take_away(tool, &target)?;
+        // What stays in the trash takes space but disturbs nothing, and is tried again later.
+        let _ = clear(&self.root.join("trash"));
         // Beside the folders of the tools, so that renaming works and nothing is mistaken for one.
         let work = self.root.join("new");
         std::fs::create_dir_all(&work)?;
@@ -346,9 +393,10 @@ impl Tools {
         std::fs::rename(path, to)
     }
 
-    fn discard(&self, path: &Path) -> std::io::Result<()> {
-        self.move_to_trash(path)?;
-        clear(&self.root.join("trash"))
+    /// Gets a version out of the way: into the trash, or if that fails, as on a full disk, by
+    /// deleting it where it is.
+    fn take_away(&self, tool: Tool, version: &Path) -> std::io::Result<()> {
+        self.move_to_trash(version).or_else(|_| delete_version(tool, version))
     }
 
     fn clear_leftovers(&self) {
@@ -358,6 +406,9 @@ impl Tools {
     }
 
     /// Clears what an interrupted installation or deletion left. For the start of the server.
+    ///
+    /// Waits for a running installation, which can take many minutes: cancel it first, and do not
+    /// call this on an async worker.
     pub fn tidy(&self) {
         let _one = self.lock();
         self.clear_leftovers();
@@ -377,7 +428,10 @@ impl Tools {
         release::latest(&self.origin, tool.release(channel))
     }
 
-    /// Deletes all versions of a tool except these.
+    /// Deletes all versions of a tool except these. One that cannot be deleted stays.
+    ///
+    /// Waits for a running installation, which can take many minutes: cancel it first, and do not
+    /// call this on an async worker.
     pub fn keep(&self, tool: Tool, versions: &[&str]) {
         let _one = self.lock();
         if self.is_link(tool) {
@@ -388,19 +442,31 @@ impl Tools {
         let entries: Vec<_> = entries.flatten().collect();
         for entry in entries {
             if !versions.iter().any(|v| entry.file_name() == *v) {
-                let _ = self.discard(&entry.path());
+                let _ = self.take_away(tool, &entry.path());
             }
         }
+        let _ = clear(&self.root.join("trash"));
     }
 
-    /// Deletes all tools and the folder itself.
+    /// Deletes all tools and the folder itself. After a failure it deletes what it still can, and
+    /// returns the first error.
+    ///
+    /// Waits for a running installation, which can take many minutes: cancel it first, and do not
+    /// call this on an async worker.
     pub fn remove(&self) -> std::io::Result<()> {
         let _one = self.lock();
+        let mut first = Ok(());
         for tool in Tool::ALL {
-            self.move_to_trash(&self.root.join(tool.name()))?;
+            let folder = self.root.join(tool.name());
+            let gone = self.move_to_trash(&folder).or_else(|_| delete_tool(tool, &folder));
+            first = first.and(gone);
         }
-        // First the trash: if the folder itself is a link, deleting it leaves what is in it.
-        clear(&self.root.join("trash"))?;
+        // Before the folder itself: if that is a link, deleting it leaves what is in it.
+        for name in ["trash", "new", "home"] {
+            first = first.and(clear(&self.root.join(name)));
+        }
+        // Not after a failure: this deletes in any order, and could leave half a version.
+        first?;
         clear(&self.root)
     }
 }
