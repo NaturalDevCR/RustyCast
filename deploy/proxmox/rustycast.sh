@@ -208,6 +208,14 @@ create_lxc() {
     fail "the installation failed"
   }
   pct exec "$RC_ID" -- rm /root/install.sh
+  # The console of Proxmox opens without asking for a user. Whoever may use it can do so anyway with
+  # `pct enter`, and root has no password for other ways in.
+  # shellcheck disable=SC2016
+  "${inside[@]}" sh -c 'd=/etc/systemd/system/container-getty@.service.d
+    mkdir -p $d
+    printf "[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%%I 115200,38400,9600 \$TERM\n" >$d/autologin.conf
+    systemctl daemon-reload
+    systemctl restart container-getty@1 container-getty@2' || say "The console will ask for a user"
   ADDRESS=$(pct exec "$RC_ID" -- hostname -I | awk '{ print $1 }')
   CODE=$(pct exec "$RC_ID" -- cat /var/lib/rustycast/setup-code)
 }
