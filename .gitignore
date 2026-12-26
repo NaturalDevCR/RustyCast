@@ -1,0 +1,10 @@
+/target
+node_modules/
+/web/dist/
+/web/.svelte-kit/
+/data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.DS_Store
