@@ -1,0 +1,315 @@
+//! The tools on disk.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::ToolError;
+use crate::archive::unpack;
+use crate::process::{Cancelled, Limits, ProcessError, command, run};
+use crate::release::{self, Asset, Release, fetch, is_version};
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    YtDlp,
+    Ffmpeg,
+    Quickjs,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    #[default]
+    Stable,
+    Nightly,
+}
+
+pub struct Toolbox {
+    pub yt_dlp: PathBuf,
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    pub quickjs: PathBuf,
+    pub home: PathBuf,
+}
+
+pub struct Tools {
+    root: PathBuf,
+    origin: String,
+    system: Option<PathBuf>,
+    unpacker: Option<PathBuf>,
+    /// Installations share the folder that they work in.
+    installing: Mutex<()>,
+}
+
+/// Space that is left alone, like for uploads.
+const RESERVE: u64 = 500 << 20;
+/// How much larger tools become when they are unpacked, with room to spare.
+const GROWTH: u64 = 6;
+const UNPACK: Limits =
+    Limits { total: Duration::from_secs(900), silence: Duration::from_secs(900) };
+
+impl Tool {
+    pub const ALL: [Self; 3] = [Self::YtDlp, Self::Ffmpeg, Self::Quickjs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::YtDlp => "yt_dlp",
+            Self::Ffmpeg => "ffmpeg",
+            Self::Quickjs => "quickjs",
+        }
+    }
+
+    /// Where the newest release is.
+    fn release(self, channel: Channel) -> &'static str {
+        match (self, channel) {
+            (Self::YtDlp, Channel::Stable) => "yt-dlp/yt-dlp/releases/latest",
+            (Self::YtDlp, Channel::Nightly) => "yt-dlp/yt-dlp-nightly-builds/releases/latest",
+            // Its newest release can be a build with other file names. This tag always moves along.
+            (Self::Ffmpeg, _) => "yt-dlp/FFmpeg-Builds/releases/tags/latest",
+            (Self::Quickjs, _) => "quickjs-ng/quickjs/releases/latest",
+        }
+    }
+
+    /// Name of the file for this platform, and of the program inside.
+    fn asset(self) -> Option<(&'static str, &'static str)> {
+        Some(match (self, std::env::consts::OS, std::env::consts::ARCH) {
+            (Self::YtDlp, "linux", "x86_64") => ("yt-dlp_linux.zip", "yt-dlp_linux"),
+            (Self::YtDlp, "linux", "aarch64") => {
+                ("yt-dlp_linux_aarch64.zip", "yt-dlp_linux_aarch64")
+            }
+            (Self::YtDlp, "macos", _) => ("yt-dlp_macos.zip", "yt-dlp_macos"),
+            (Self::Ffmpeg, "linux", "x86_64") => {
+                ("ffmpeg-master-latest-linux64-gpl.tar.xz", "ffmpeg")
+            }
+            (Self::Ffmpeg, "linux", "aarch64") => {
+                ("ffmpeg-master-latest-linuxarm64-gpl.tar.xz", "ffmpeg")
+            }
+            (Self::Quickjs, "linux", "x86_64") => ("qjs-linux-x86_64", "qjs"),
+            (Self::Quickjs, "linux", "aarch64") => ("qjs-linux-aarch64", "qjs"),
+            (Self::Quickjs, "macos", "aarch64") => ("qjs-darwin-arm64", "qjs"),
+            (Self::Quickjs, "macos", "x86_64") => ("qjs-darwin-x86_64", "qjs"),
+            _ => return None,
+        })
+    }
+}
+
+fn is_program(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Programs run in other folders, where a relative path would lead somewhere else.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
+/// Why the unpacker did not succeed, from how it ended and what it wrote.
+fn unpacking_failed(e: ProcessError) -> ToolError {
+    match e {
+        ProcessError::Failed { code: None, .. } => {
+            ToolError::Archive("there is not enough memory to unpack it".into())
+        }
+        ProcessError::Failed { ref stderr, .. }
+            if stderr.contains(&ToolError::DiskFull.to_string()) =>
+        {
+            ToolError::DiskFull
+        }
+        ProcessError::Start(_) | ProcessError::Wait(_) | ProcessError::Cancelled => e.into(),
+        e => ToolError::Archive(e.to_string()),
+    }
+}
+
+/// FFmpeg and ffprobe in the same folder of the search path.
+fn find_ffmpeg(path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .find(|d| is_program(&d.join("ffmpeg")) && is_program(&d.join("ffprobe")))
+}
+
+impl Tools {
+    /// `path` replaces the search path of the system. `unpacker` is a program that understands
+    /// `unpack <archive> <folder>`; without it, archives are unpacked in this process.
+    pub fn new(
+        root: PathBuf,
+        origin: String,
+        path: Option<OsString>,
+        unpacker: Option<PathBuf>,
+    ) -> Self {
+        let path = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+        let (system, root) = (find_ffmpeg(&path), absolute(root));
+        let unpacker = unpacker.map(absolute);
+        Self { system, root, origin, unpacker, installing: Mutex::new(()) }
+    }
+
+    /// The folder of a version. A version is only ever one name, so this stays inside the folder of
+    /// its tool.
+    fn folder(&self, tool: Tool, version: &str) -> Result<PathBuf, ToolError> {
+        if !is_version(version) {
+            return Err(ToolError::Download("the version has an unusual name".into()));
+        }
+        Ok(self.root.join(tool.name()).join(version))
+    }
+
+    /// Whether the folder of a tool is somewhere else. Nothing is changed through such a link.
+    fn is_link(&self, tool: Tool) -> bool {
+        self.root.join(tool.name()).is_symlink()
+    }
+
+    /// The new version appears completely or not at all. The one in use is not touched.
+    pub fn install(
+        &self,
+        tool: Tool,
+        release: &Release,
+        cancelled: Cancelled,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), ToolError> {
+        let (name, program) = tool.asset().ok_or(ToolError::Unsupported)?;
+        let asset = release
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| ToolError::Download(format!("{name} is missing")))?;
+        let target = self.folder(tool, &release.version)?;
+        let _one = self.installing.lock().unwrap_or_else(PoisonError::into_inner);
+        // Beside the folders of the tools, so that renaming works and nothing is mistaken for one.
+        // What an interrupted installation left there goes first.
+        let work = self.root.join("new");
+        let _ = std::fs::remove_dir_all(&work);
+        if self.is_link(tool) {
+            return Err(std::io::Error::other("the folder of the tool is a link").into());
+        }
+        if target.join(program).is_file() {
+            return Ok(());
+        }
+        // Incomplete: something deleted a part of it.
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&work)?;
+        std::fs::create_dir_all(self.root.join(tool.name()))?;
+        let result = self.build(asset, program, &work, &target, cancelled, progress);
+        let _ = std::fs::remove_dir_all(&work);
+        result
+    }
+
+    fn build(
+        &self,
+        asset: &Asset,
+        program: &str,
+        work: &Path,
+        target: &Path,
+        cancelled: Cancelled,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), ToolError> {
+        let stat = rustix::fs::statvfs(work).map_err(std::io::Error::from)?;
+        let needed = asset.size.saturating_mul(GROWTH).saturating_add(RESERVE);
+        if stat.f_bavail.saturating_mul(stat.f_frsize) < needed {
+            return Err(ToolError::DiskFull);
+        }
+        let file = work.join(&asset.name);
+        fetch(asset, &file, cancelled, progress)?;
+        // Unpacking in this process cannot be interrupted, so it is asked before and after.
+        let go_on = || if cancelled() { Err(ToolError::Cancelled) } else { Ok(()) };
+        go_on()?;
+        let out = work.join("out");
+        if !asset.name.contains('.') {
+            std::fs::create_dir(&out)?;
+            std::fs::rename(&file, out.join(program))?;
+        } else if let Some(unpacker) = &self.unpacker {
+            // FFmpeg needs 256 MB of memory to unpack. The kernel may end this process, not the radio.
+            let mut c = command(unpacker, work);
+            c.arg("unpack").arg(&file).arg(&out);
+            run(c, UNPACK, cancelled, &mut |_| {}).map_err(unpacking_failed)?;
+        } else {
+            unpack(&file, &out)?;
+        }
+        if !out.join(program).is_file() {
+            return Err(ToolError::Archive(format!("{program} is missing")));
+        }
+        // Whatever the archive says.
+        std::fs::set_permissions(out.join(program), Permissions::from_mode(0o755))?;
+        go_on()?;
+        Ok(std::fs::rename(out, target)?)
+    }
+
+    /// Where the programs are. `version` tells which one of each tool to use.
+    pub fn toolbox(&self, version: &dyn Fn(Tool) -> Option<String>) -> Result<Toolbox, ToolError> {
+        let find = |tool: Tool, program: &str| {
+            let v = version(tool)
+                .ok_or_else(|| ToolError::Test(format!("{} is missing", tool.name())))?;
+            let path = self.folder(tool, &v)?.join(program);
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Err(ToolError::Test(format!("{} is missing", tool.name())))
+            }
+        };
+        let own = |tool: Tool| find(tool, tool.asset().ok_or(ToolError::Unsupported)?.1);
+        let (ffmpeg, ffprobe) = match &self.system {
+            Some(dir) => (dir.join("ffmpeg"), dir.join("ffprobe")),
+            None => (find(Tool::Ffmpeg, "ffmpeg")?, find(Tool::Ffmpeg, "ffprobe")?),
+        };
+        let home = self.root.join("home");
+        std::fs::create_dir_all(&home)?;
+        Ok(Toolbox {
+            yt_dlp: own(Tool::YtDlp)?,
+            quickjs: own(Tool::Quickjs)?,
+            ffmpeg,
+            ffprobe,
+            home,
+        })
+    }
+}
+
+impl Tools {
+    pub fn system_ffmpeg(&self) -> bool {
+        self.system.is_some()
+    }
+
+    pub fn needed(&self) -> Vec<Tool> {
+        Tool::ALL.into_iter().filter(|t| *t != Tool::Ffmpeg || self.system.is_none()).collect()
+    }
+
+    pub fn latest(&self, tool: Tool, channel: Channel) -> Result<Release, ToolError> {
+        release::latest(&self.origin, tool.release(channel))
+    }
+
+    /// Deletes all versions of a tool except these.
+    pub fn keep(&self, tool: Tool, versions: &[&str]) {
+        if self.is_link(tool) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(self.root.join(tool.name())) else { return };
+        for entry in entries.flatten() {
+            if !versions.iter().any(|v| entry.file_name() == *v) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    pub fn remove(&self) -> std::io::Result<()> {
+        match std::fs::remove_dir_all(&self.root) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}

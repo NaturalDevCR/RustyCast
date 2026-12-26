@@ -1,11 +1,14 @@
 //! Finds, installs and runs the programs that download music. Knows nothing about HTTP or the
 //! database of the server.
 
+pub mod archive;
+pub mod check;
 #[cfg(feature = "fake")]
 #[doc(hidden)]
 pub mod fake;
 pub mod process;
 pub mod release;
+pub mod tools;
 
 /// Why a tool could not be installed or used.
 #[derive(Debug, thiserror::Error)]

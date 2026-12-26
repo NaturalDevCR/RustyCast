@@ -91,7 +91,7 @@ fn refused(url: &str, file: Option<&str>, e: ureq::Error) -> ToolError {
 }
 
 /// Versions become names of folders.
-fn is_version(v: &str) -> bool {
+pub(crate) fn is_version(v: &str) -> bool {
     (1..=40).contains(&v.len())
         && !v.starts_with('.')
         && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
