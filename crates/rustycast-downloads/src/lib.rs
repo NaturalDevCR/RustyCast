@@ -1,0 +1,62 @@
+//! Finds, installs and runs the programs that download music. Knows nothing about HTTP or the
+//! database of the server.
+
+pub mod process;
+
+/// Why a tool could not be installed or used.
+#[derive(Debug, thiserror::Error)]
+pub enum ToolError {
+    #[error("the download failed: {0}")]
+    Download(String),
+    #[error("the downloaded file is damaged")]
+    Checksum,
+    #[error("the archive is not as expected: {0}")]
+    Archive(String),
+    #[error("the disk is full")]
+    DiskFull,
+    #[error("the data folder does not allow programs to run")]
+    NotExecutable,
+    #[error("the test failed: {0}")]
+    Test(String),
+    #[error("this platform is not supported")]
+    Unsupported,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Io(std::io::Error),
+}
+
+impl ToolError {
+    /// Stable identifier, translated in the panel.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Download(_) => "download",
+            Self::Checksum => "checksum",
+            Self::Archive(_) => "archive",
+            Self::DiskFull => "disk_full",
+            Self::NotExecutable => "not_executable",
+            Self::Test(_) => "test",
+            Self::Unsupported => "unsupported",
+            Self::Cancelled => "cancelled",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
+impl From<std::io::Error> for ToolError {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::StorageFull { Self::DiskFull } else { Self::Io(e) }
+    }
+}
+
+impl From<process::ProcessError> for ToolError {
+    fn from(e: process::ProcessError) -> Self {
+        use process::ProcessError as P;
+        match e {
+            P::Start(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Self::NotExecutable,
+            P::Start(e) => Self::Io(e),
+            P::Cancelled => Self::Cancelled,
+            e => Self::Test(e.to_string()),
+        }
+    }
+}
