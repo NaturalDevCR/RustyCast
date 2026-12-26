@@ -17,13 +17,14 @@
   import { api, ok } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { song } from '../lib/format'
-  import { lang, t, type Key } from '../lib/i18n.svelte'
+  import { t, type Key } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
   import { theme } from '../lib/theme.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Bars from '../ui/Bars.svelte'
   import Cover from '../ui/Cover.svelte'
+  import Language from '../ui/Language.svelte'
   import { stateText } from '../ui/state'
   import StateDot from '../ui/StateDot.svelte'
   import Access from './Access.svelte'
@@ -174,7 +175,8 @@
       </a>
     {/each}
 
-    <div class="mt-auto flex items-center gap-0.5 border-t border-line pt-3">
+    <div class="mt-auto pt-4"><Language class="w-full" /></div>
+    <div class="mt-2 flex items-center gap-0.5 border-t border-line pt-3">
       <span
         class="mr-1 grid size-7 shrink-0 place-items-center rounded-full bg-ink/10 text-xs font-semibold uppercase"
         aria-hidden="true"
@@ -182,13 +184,6 @@
         {live.account?.name.slice(0, 1)}
       </span>
       <span class="grow truncate text-sm">{live.account?.name}</span>
-      <button
-        class="icon-btn text-xs font-semibold"
-        onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
-        aria-label={lang.code === 'es' ? 'English' : 'Español'}
-      >
-        {lang.code === 'es' ? 'EN' : 'ES'}
-      </button>
       <button
         class="icon-btn"
         onclick={() =>

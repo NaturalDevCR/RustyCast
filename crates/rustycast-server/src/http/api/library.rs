@@ -345,7 +345,7 @@ async fn move_tracks(
     Json(body): Json<MoveTracks>,
 ) -> ApiResult<StatusCode> {
     let tracks = TrackIds { tracks: body.tracks }.check()?;
-    let detail = format!("{} tracks to /{}", tracks.len(), body.folder);
+    let detail = format!("{} tracks → /{}", tracks.len(), body.folder);
     change(app, auth, "track.move", detail, move |a| {
         library::move_tracks(a, &tracks, &body.folder)
     })

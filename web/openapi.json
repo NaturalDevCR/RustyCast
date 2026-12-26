@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -6156,7 +6156,7 @@
           "per_ip_hour": {
             "type": "integer",
             "format": "int32",
-            "description": "Higher than the limit per device, since the guests of a hotel share one address.",
+            "description": "Higher than the limit per device, since a whole network can share one address.",
             "default": 30,
             "minimum": 0
           },

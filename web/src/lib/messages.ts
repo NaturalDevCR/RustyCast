@@ -1,0 +1,131 @@
+/**
+ * Spanish versions of the explanations that the server sends in English. `{}` stands for a part
+ * that changes. A test compares this list with the source code of the server.
+ */
+export const messages: Record<string, string> = {
+  // Names, files and folders
+  'the name must have 1 to 60 characters': 'El nombre debe tener de 1 a 60 caracteres',
+  'the description is too long': 'La descripción es demasiado larga',
+  'the short name may only contain a-z, 0-9 and -':
+    'El nombre corto solo puede contener a-z, 0-9 y -',
+  '{} is already in use': '{} ya está en uso',
+  '`{}` cannot be used as a name': '«{}» no se puede usar como nombre',
+  'the path is too long': 'La ruta es demasiado larga',
+  'the folder needs a name': 'La carpeta necesita un nombre',
+  'this folder cannot be moved there': 'Esta carpeta no se puede mover ahí',
+  'a folder with this name already exists': 'Ya existe una carpeta con este nombre',
+  'a file with this name already exists': 'Ya existe un archivo con este nombre',
+  'this folder cannot be deleted': 'Esta carpeta no se puede eliminar',
+  'the folder is not empty': 'La carpeta no está vacía',
+  'the file name must keep its extension': 'El nombre del archivo debe conservar su extensión',
+  'the file of `{}` no longer exists': 'El archivo de «{}» ya no existe',
+  'the file is not available': 'El archivo no está disponible',
+  'files can have up to 4 GB': 'Los archivos pueden tener hasta 4 GB',
+  'continue at {}': 'La subida debe continuar en el byte {}',
+  'more data than announced': 'Llegaron más datos de los anunciados',
+
+  // Tracks
+  'the tags could not be written: {}': 'No se pudieron guardar las etiquetas: {}',
+  'the cover could not be written: {}': 'No se pudo guardar la carátula: {}',
+  'this image cannot be used: {}': 'Esta imagen no se puede usar: {}',
+  'the track has not been analyzed yet': 'La canción todavía no se ha analizado',
+  'the points must be in order: start, mix, end':
+    'Los puntos deben estar en orden: inicio, mezcla, final',
+  'at most 100 tracks at once': 'Como máximo 100 canciones a la vez',
+  'at most 10000 tracks at once': 'Como máximo 10000 canciones a la vez',
+  'cannot access the file: {}': 'No se puede acceder al archivo: {}',
+  'cannot read the tags: {}': 'No se pueden leer las etiquetas: {}',
+  'cannot write the tags: {}': 'No se pueden escribir las etiquetas: {}',
+  'the picture must be a JPEG, PNG or WebP image': 'La imagen debe ser JPEG, PNG o WebP',
+  'cannot read the file: {}': 'No se puede leer el archivo: {}',
+  'this format needs ffmpeg, which is not installed':
+    'Este formato necesita ffmpeg, que no está instalado',
+  'not a supported audio file: {}': 'No es un archivo de audio compatible: {}',
+  'the file is damaged: {}': 'El archivo está dañado: {}',
+  'the file contains no audio': 'El archivo no contiene audio',
+  'analysis failed: {}': 'Falló el análisis: {}',
+  cancelled: 'Cancelado',
+
+  // Playlists, clockwheels and schedule
+  'too many time windows': 'Demasiados horarios',
+  'days go from 1 (Monday) to 7 (Sunday)': 'Los días van de 1 (lunes) a 7 (domingo)',
+  'the last date is before the first date': 'La última fecha es anterior a la primera',
+  'colors look like #1e90ff': 'Los colores se escriben como #1e90ff',
+  'this repetition is out of range': 'Esta repetición está fuera del rango permitido',
+  'the priority goes from -100 to 100': 'La prioridad va de -100 a 100',
+  'the weight goes from 1 to 100': 'El peso va de 1 a 100',
+  'the clockwheel `{}` uses this playlist': 'El clockwheel «{}» usa esta lista',
+  'a clockwheel needs 1 to 60 steps': 'Un clockwheel necesita de 1 a 60 pasos',
+  'a step plays 1 to 100 tracks': 'Un paso reproduce de 1 a 100 canciones',
+  'a step uses a playlist that does not exist': 'Un paso usa una lista que no existe',
+  'this playlist is off or empty': 'Esta lista está desactivada o vacía',
+  'choose 1 minute to 7 days': 'Elige entre 1 minuto y 7 días',
+  'this request has already been dealt with': 'Esta petición ya fue atendida',
+
+  // Stations and sound
+  'the station is off': 'La estación está apagada',
+  'the station has reached its limit of listeners': 'La estación alcanzó su límite de oyentes',
+  '`{}` is not a time zone': '«{}» no es una zona horaria',
+  'a station needs 1 to 8 outputs': 'Una estación necesita de 1 a 8 salidas',
+  'two outputs have the same name': 'Dos salidas tienen el mismo nombre',
+  'this bit rate is not supported': 'Esta tasa de bits no es compatible',
+  'the crossfade can last 0 to 12 seconds': 'El crossfade puede durar de 0 a 12 segundos',
+  'the loudness must be between -30 and -8 LUFS': 'El volumen debe estar entre -30 y -8 LUFS',
+  'anti-repetition covers one week at most':
+    'La prevención de repeticiones cubre como máximo una semana',
+  'too many entries in the sound schedule': 'Demasiadas entradas en el horario de sonido',
+  'the sound schedule uses a preset that does not exist':
+    'El horario de sonido usa un preajuste que no existe',
+  'the limits for requests are too high': 'Los límites de peticiones son demasiado altos',
+  'the volume goes from 0 to 1': 'El volumen va de 0 a 1',
+  'built-in presets cannot be changed': 'Los preajustes incluidos no se pueden cambiar',
+  'the sound schedule of a station uses this preset':
+    'El horario de sonido de una estación usa este preajuste',
+  '{} must be between {} and {}': '{} debe estar entre {} y {}',
+
+  // Access and network
+  '`{}` is not an IP address or network': '«{}» no es una dirección IP ni una red',
+  'this is not an IP address': 'Esto no es una dirección IP',
+  '`{}` is not a two-letter country code': '«{}» no es un código de país de dos letras',
+  'the list of allowed countries is empty': 'La lista de países permitidos está vacía',
+  'this database does not contain countries': 'Esta base de datos no contiene países',
+  'raw audio has no login, so it needs a list of allowed addresses':
+    'El audio sin comprimir no tiene inicio de sesión, por lo que necesita una lista de direcciones permitidas',
+  'the port for raw audio must be 1024 or higher':
+    'El puerto para audio sin comprimir debe ser 1024 o mayor',
+  'this port is already in use': 'Este puerto ya está en uso',
+  'the token may only contain letters and digits': 'El token solo puede contener letras y números',
+
+  // Administration
+  'a trusted proxy cannot be the whole internet: anybody could forge an address':
+    'Un proxy de confianza no puede ser todo Internet: cualquiera podría falsificar una dirección',
+  'the public address must look like https://radio.example.com':
+    'La dirección pública debe tener la forma https://radio.example.com',
+  'history is kept for 7 to 3650 days, and at most 90 backups':
+    'El historial se conserva de 7 a 3650 días, y como máximo 90 copias de seguridad',
+  'API keys have no password': 'Las claves de API no tienen contraseña',
+  'one of the stations does not exist': 'Una de las estaciones no existe',
+  'this is not a URL': 'Esto no es una URL',
+  'webhooks need an http or https address': 'Los webhooks necesitan una dirección http o https',
+  'choose at least one event': 'Elige al menos un evento',
+  'requests with a session need the header `{}`':
+    'Las solicitudes con sesión necesitan el encabezado «{}»',
+  'internal error, see the server log': 'Error interno, revisa el registro del servidor',
+}
+
+const patterns = Object.entries(messages)
+  .filter(([en]) => en.includes('{}'))
+  .map(([en, es]) => {
+    const parts = en.split('{}').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    return [new RegExp(`^${parts.join('(.+?)')}$`, 's'), es] as const
+  })
+
+/** The Spanish version of a message of the server, if there is one. */
+export function spanish(message: string): string | undefined {
+  if (Object.hasOwn(messages, message)) return messages[message]
+  for (const [pattern, es] of patterns) {
+    const values = pattern.exec(message)?.slice(1)
+    if (values) return es.replace(/\{\}/g, () => values.shift() ?? '')
+  }
+  return undefined
+}

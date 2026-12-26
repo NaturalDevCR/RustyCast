@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, ok, type S } from '../../lib/api'
   import { dateTime } from '../../lib/format'
-  import { t } from '../../lib/i18n.svelte'
+  import { has, t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
 
   const LIMIT = 100
@@ -15,6 +15,13 @@
       more = page.length === LIMIT
     })
   load()
+
+  const action = (name: string) => {
+    const key = `action.${name}`
+    return has(key) ? t(key) : name
+  }
+  const detail = (text: string) =>
+    text.replace(/^(\d+) tracks(?=$| → )/, (_, n: string) => t('tracks.n', { n }))
 </script>
 
 <p class="hint">{t('audit.help')}</p>
@@ -32,8 +39,8 @@
         <tr>
           <td class="num whitespace-nowrap text-soft">{dateTime(a.at)}</td>
           <td>{a.actor}</td>
-          <td class="font-mono text-sm">{a.action}</td>
-          <td class="max-w-md truncate" title={a.detail}>{a.detail}</td>
+          <td title={a.action}>{action(a.action)}</td>
+          <td class="max-w-md truncate" title={detail(a.detail)}>{detail(a.detail)}</td>
           <td class="num text-soft">{a.ip}</td>
         </tr>
       {/each}

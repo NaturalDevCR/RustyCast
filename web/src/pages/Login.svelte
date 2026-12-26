@@ -1,9 +1,10 @@
 <script lang="ts">
   import { api, ok } from '../lib/api'
-  import { lang, t } from '../lib/i18n.svelte'
+  import { t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Field from '../ui/Field.svelte'
+  import Language from '../ui/Language.svelte'
 
   const setup = $derived(live.status?.setup_needed ?? false)
   let code = $state('')
@@ -52,12 +53,6 @@
     <button class="btn btn-primary min-h-11!" disabled={busy}>
       {t(setup ? 'setup.submit' : 'login')}
     </button>
-    <button
-      type="button"
-      class="justify-self-center text-sm text-soft underline"
-      onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
-    >
-      {lang.code === 'es' ? 'English' : 'Español'}
-    </button>
+    <Language class="mt-2 justify-self-center" />
   </form>
 </main>

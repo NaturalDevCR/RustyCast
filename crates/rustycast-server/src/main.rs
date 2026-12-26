@@ -11,7 +11,7 @@ use tracing_subscriber::EnvFilter;
 
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 
-/// Radio stations for places with music: hotels, bars, restaurants and shops.
+/// Self-hosted radio with many stations.
 #[derive(Parser)]
 #[command(name = "rustycast", version)]
 struct Cli {

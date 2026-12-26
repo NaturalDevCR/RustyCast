@@ -2433,7 +2433,7 @@ export interface components {
             per_device_hour: number;
             /**
              * Format: int32
-             * @description Higher than the limit per device, since the guests of a hotel share one address.
+             * @description Higher than the limit per device, since a whole network can share one address.
              * @default 30
              */
             per_ip_hour: number;

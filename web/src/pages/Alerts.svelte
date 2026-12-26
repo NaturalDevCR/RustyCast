@@ -1,7 +1,7 @@
 <script lang="ts">
   import { TriangleAlert, X } from '@lucide/svelte'
   import { api, ok } from '../lib/api'
-  import { t } from '../lib/i18n.svelte'
+  import { serverText, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
 
@@ -16,7 +16,9 @@
         <TriangleAlert size={18} class="mt-2.5 shrink-0 text-warn" aria-hidden="true" />
         <span class="grow py-2">
           <strong class="font-semibold">{t(`alert.${a.kind}`)}</strong>
-          <span class="break-words text-soft">{a.detail}</span>
+          <span class="break-words text-soft">
+            {a.kind === 'backup_failed' ? serverText(a.detail) : a.detail}
+          </span>
           <span class="block text-sm">{t(`alert.${a.kind}.help`)}</span>
         </span>
         {#if live.can('operator')}
