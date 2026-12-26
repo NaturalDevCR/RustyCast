@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use jiff::civil::DateTime;
@@ -411,6 +411,13 @@ impl Planner {
         {
             allowed.retain(|i| p.tracks[*i].id != *last);
         }
+        // Too little music for the rules. Then at least what was heard longest ago comes back.
+        if relaxed == Relaxed::Everything && !p.jingle {
+            let heard: HashMap<i64, Timestamp> =
+                self.recent.iter().map(|r| (r.track, r.at)).collect();
+            allowed.sort_by_key(|i| heard.get(&p.tracks[*i].id));
+            allowed.truncate(allowed.len().div_ceil(2));
+        }
         match p.order {
             Order::Weighted => {
                 let weights: Vec<u64> =
@@ -677,6 +684,9 @@ impl Planner {
             let i = self.state.choose_weighted(&weights)?;
             order.push(playlists.swap_remove(i).0);
         }
+        // A playlist with a single track must not repeat it while there are others.
+        let last = self.recent.back().map(|p| p.track);
+        order.sort_by_key(|p| p.tracks.iter().all(|c| Some(c.id) == last));
         for relaxed in LEVELS {
             for &p in &order {
                 if let Some(index) = self.draw(rules, p, now, relaxed) {

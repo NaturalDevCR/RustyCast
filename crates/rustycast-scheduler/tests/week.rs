@@ -192,6 +192,26 @@ fn rules_are_relaxed_in_order_instead_of_falling_silent() {
     assert!(sim.run(1).is_empty());
 }
 
+#[test]
+fn little_music_is_not_repeated_at_once() {
+    for order in [Order::Shuffled, Order::Weighted] {
+        // Two playlists with the same tracks, and one with a single track of them.
+        let mut first = playlist(1, PlaylistKind::Rotation { weight: 5 }, 20, 5);
+        first.order = order;
+        let mut second = first.clone();
+        (second.id, second.kind) = (2, PlaylistKind::Rotation { weight: 2 });
+        second.tracks = second.tracks[..8].into();
+        let mut third = second.clone();
+        third.id = 3;
+        third.tracks = third.tracks[..1].into();
+        let mut sim = Sim::new(rules(vec![first, second, third]), monday());
+        let tracks: Vec<i64> = sim.run(48).iter().map(|e| e.1.track).collect();
+        assert!(tracks.windows(2).all(|w| w[0] != w[1]));
+        let soon = tracks.windows(4).filter(|w| w[..3].contains(&w[3])).count();
+        assert!(soon * 10 < tracks.len(), "{soon} of {} repeat too soon", tracks.len());
+    }
+}
+
 fn pick(id: i64, track: i64) -> Pick {
     let facts = TrackFacts {
         id: track,
