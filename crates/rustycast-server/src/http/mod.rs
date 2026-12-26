@@ -39,7 +39,12 @@ use client::Client;
             endpoints are only added, so ignore whatever you do not know."
     ),
     modifiers(&Security),
-    components(schemas(crate::app::Event, crate::error::ErrorBody))
+    components(schemas(
+        crate::app::Event,
+        crate::error::ErrorBody,
+        rustycast_store::TrackFilter,
+        rustycast_store::TrackSort
+    ))
 )]
 struct Doc;
 
@@ -63,6 +68,15 @@ fn api() -> (Router<Arc<App>>, utoipa::openapi::OpenApi) {
         .nest("/api/v1", public::routes())
         .split_for_parts();
     doc.info.version = env!("CARGO_PKG_VERSION").into();
+    for path in doc.paths.paths.values_mut() {
+        let operations =
+            [&mut path.get, &mut path.post, &mut path.put, &mut path.patch, &mut path.delete];
+        for operation in operations.into_iter().flatten() {
+            let tag = operation.tags.iter().flatten().next().cloned().unwrap_or_default();
+            // Names of functions are only unique within their file.
+            operation.operation_id = operation.operation_id.take().map(|id| format!("{tag}_{id}"));
+        }
+    }
     (router, doc)
 }
 
@@ -144,4 +158,42 @@ async fn json_errors(response: Response) -> Response {
         message
     };
     ApiError::new(status, "invalid", message).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use serde_json::Value;
+
+    fn references<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::Object(map) => {
+                out.extend(map.get("$ref").and_then(Value::as_str));
+                map.values().for_each(|v| references(v, out));
+            }
+            Value::Array(list) => list.iter().for_each(|v| references(v, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_api_description_is_complete() {
+        let doc: Value = serde_json::from_str(&super::openapi()).unwrap();
+        let mut all = Vec::new();
+        references(&doc, &mut all);
+        for reference in all {
+            assert!(doc.pointer(&reference[1..]).is_some(), "{reference} is missing");
+        }
+        let mut names = HashSet::new();
+        for (path, methods) in doc["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                let name = operation["operationId"].as_str().unwrap().to_owned();
+                assert!(
+                    names.insert(name.clone()),
+                    "{method} {path}: the name {name} is used twice"
+                );
+            }
+        }
+    }
 }

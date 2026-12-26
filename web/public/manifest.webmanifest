@@ -1,0 +1,9 @@
+{
+  "name": "RustyCast",
+  "short_name": "RustyCast",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eef1f3",
+  "theme_color": "#a8400f",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

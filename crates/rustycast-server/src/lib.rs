@@ -23,7 +23,6 @@ use live::Live;
 fn web_client(seconds: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(seconds)))
-        .user_agent(concat!("RustyCast/", env!("CARGO_PKG_VERSION")))
         .http_status_as_error(false)
         .max_redirects(3)
         .build()

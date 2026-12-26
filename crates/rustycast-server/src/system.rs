@@ -73,7 +73,14 @@ pub fn info(app: &App) -> SystemInfo {
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
         media: disk(&app.config.media_dir),
         data: disk(&app.config.data_dir),
-        database_bytes: std::fs::metadata(app.store.path()).map_or(0, |m| m.len()),
+        database_bytes: ["", "-wal"]
+            .map(|end| {
+                let mut path = app.store.path().as_os_str().to_owned();
+                path.push(end);
+                std::fs::metadata(path).map_or(0, |m| m.len())
+            })
+            .iter()
+            .sum(),
         ffmpeg: rustycast_media::ffmpeg_available(),
         listeners: app.lives().iter().map(|l| l.listeners.count()).sum(),
     }

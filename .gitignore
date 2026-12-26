@@ -8,3 +8,5 @@ node_modules/
 *.db-wal
 .env
 .DS_Store
+/web/test-results/
+/web/playwright-report/

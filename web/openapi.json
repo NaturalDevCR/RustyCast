@@ -1,0 +1,7615 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "RustyCast",
+    "description": "Control and monitor RustyCast stations.\n\nPrograms authenticate with `Authorization: Bearer <API key>`. Times are seconds since 1970. Within `v1`, fields and endpoints are only added, so ignore whatever you do not know.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/alerts": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Current problems.",
+        "operationId": "server_alerts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Alert"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/alerts/{key}": {
+      "delete": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Hide a problem. It comes back if it happens again.",
+        "operationId": "server_dismiss_alert",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/api-keys": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_api_keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiKey"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Create a key for a program, for example Home Assistant.",
+        "operationId": "administration_create_api_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewApiKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedApiKey"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/api-keys/{key}": {
+      "delete": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_delete_api_key",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Who changed what.",
+        "operationId": "administration_audit",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Continue after the entry with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/backups": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_backups",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BackupInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Save everything except the music files.",
+        "operationId": "administration_create_backup",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/backups/{name}": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_download_backup",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_delete_backup",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/duplicates": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Recordings that exist more than once.",
+        "operationId": "library_duplicates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DuplicateGroup"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/duplicates/dismiss": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "These tracks are not duplicates of each other.",
+        "operationId": "library_dismiss",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/folders": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "All folders, including empty ones.",
+        "operationId": "files_folders",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Folder"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "files_create_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderPath"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/folders/delete": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Delete an empty folder.",
+        "operationId": "files_delete_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderPath"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/folders/rename": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Rename or move a folder with everything in it.",
+        "operationId": "files_rename_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameFolder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/geoip": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "The database that tells the country of an address.",
+        "operationId": "administration_geoip_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Install a database in MaxMind format (`.mmdb`).",
+        "operationId": "administration_geoip_upload",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/geoip/download": {
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Download the current DB-IP Lite database.",
+        "operationId": "administration_geoip_download",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoIpStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/library": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "library_stats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryStats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/library/scan": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Look for changes on the disk now.",
+        "operationId": "library_scan",
+        "responses": {
+          "202": {}
+        }
+      }
+    },
+    "/api/v1/login": {
+      "post": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Log in and receive a session cookie. Programs should use API keys instead.",
+        "operationId": "server_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Login"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/logout": {
+      "post": {
+        "tags": [
+          "server"
+        ],
+        "summary": "End the current session.",
+        "operationId": "server_logout",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/password": {
+      "put": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Change the own password. All other sessions end.",
+        "operationId": "server_change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/presets": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "operationId": "sound_presets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PresetInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Save a preset. One with the same name is replaced.",
+        "operationId": "sound_save_preset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPreset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/presets/{preset}": {
+      "delete": {
+        "tags": [
+          "sound"
+        ],
+        "operationId": "sound_delete_preset",
+        "parameters": [
+          {
+            "name": "preset",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/public/{station}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "The station as listeners see it.",
+        "operationId": "public_station",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicStation"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/artwork/{track}": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Cover of the current track or of one that can be requested.",
+        "operationId": "public_artwork",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/requests": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Requests from this device during the last day.",
+        "operationId": "public_my_requests",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PublicRequest"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Request a track. The error code tells why it is refused.",
+        "operationId": "public_request",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicRequest"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/tracks": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Tracks that can be requested.",
+        "operationId": "public_search",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicTracks"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSettings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Change the settings of the server. Rules that would lock out the sender are refused.",
+        "operationId": "administration_update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServerSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerSettings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/setup": {
+      "post": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Create the first administrator.",
+        "operationId": "server_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Setup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/stations": {
+      "get": {
+        "tags": [
+          "stations"
+        ],
+        "summary": "All stations that the account may see.",
+        "operationId": "stations_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StationStatus"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "stations"
+        ],
+        "operationId": "stations_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewStation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}": {
+      "get": {
+        "tags": [
+          "stations"
+        ],
+        "operationId": "stations_get",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "stations"
+        ],
+        "summary": "Delete a station with its playlists and its history. The music files stay.",
+        "operationId": "stations_delete",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/access": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Who may listen. Only for administrators.",
+        "operationId": "access_access",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationAccess"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Change who may listen. Listeners who are no longer allowed are disconnected at once.",
+        "operationId": "access_set_access",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StationAccess"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationAccess"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/access/test": {
+      "get": {
+        "tags": [
+          "access"
+        ],
+        "summary": "Find out what would happen to an address.",
+        "operationId": "access_test_access",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "ip",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/audience": {
+      "get": {
+        "tags": [
+          "listeners"
+        ],
+        "summary": "Listeners per hour.",
+        "operationId": "listeners_audience",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Default: 7",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 366,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AudienceHour"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/clockwheels": {
+      "get": {
+        "tags": [
+          "clockwheels"
+        ],
+        "operationId": "clockwheels_clockwheels",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Clockwheel"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "clockwheels"
+        ],
+        "operationId": "clockwheels_create_clockwheel",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClockwheelBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Clockwheel"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/clockwheels/{clockwheel}": {
+      "put": {
+        "tags": [
+          "clockwheels"
+        ],
+        "operationId": "clockwheels_update_clockwheel",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "clockwheel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClockwheelBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Clockwheel"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "clockwheels"
+        ],
+        "operationId": "clockwheels_delete_clockwheel",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "clockwheel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/dsp": {
+      "get": {
+        "tags": [
+          "sound"
+        ],
+        "operationId": "sound_dsp",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sound"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Change the sound while the station plays.",
+        "operationId": "sound_set_dsp",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoundUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sound"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/dsp/preset": {
+      "post": {
+        "tags": [
+          "sound"
+        ],
+        "summary": "Use a preset from now on.",
+        "operationId": "sound_apply_preset",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresetChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sound"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/history": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "What was played, newest first.",
+        "operationId": "history_history",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Seconds since 1970.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Continue after the entry with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HistoryEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/history.csv": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "The history as a table, for example for royalty reports.",
+        "operationId": "history_history_csv",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Seconds since 1970.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Continue after the entry with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 500,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/listeners": {
+      "get": {
+        "tags": [
+          "listeners"
+        ],
+        "summary": "Who is listening right now.",
+        "operationId": "listeners_listeners",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ListenerInfo"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/listeners/{listener}": {
+      "delete": {
+        "tags": [
+          "listeners"
+        ],
+        "summary": "Disconnect a listener. Most players connect again, so use the access rules to lock somebody out.",
+        "operationId": "listeners_disconnect",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "listener",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/manual": {
+      "put": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Play one playlist instead of the program.",
+        "operationId": "control_set_manual",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Manual"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Return to the program.",
+        "operationId": "control_end_manual",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/pause": {
+      "post": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Send silence until the station is resumed. Listeners stay connected.",
+        "operationId": "control_pause",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists": {
+      "get": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_playlists",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Playlist"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_create_playlist",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaylistBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_update_playlist",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaylistBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Delete a playlist. Its tracks stay in the library.",
+        "operationId": "playlists_delete_playlist",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/folders": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Choose folders whose tracks belong to the playlist, now and in the future.",
+        "operationId": "playlists_set_folders",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Folders"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/order": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Set the order for sequential playback.",
+        "operationId": "playlists_order_tracks",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks": {
+      "get": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Tracks that were added one by one, in their order. Tracks that belong to the playlist because of\ntheir folder are not included; `/tracks?playlist=` returns all.",
+        "operationId": "playlists_entries",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PlaylistEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_add_tracks",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/remove": {
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_remove_tracks",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/{track}": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "operationId": "playlists_set_weight",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Weight"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/queue": {
+      "get": {
+        "tags": [
+          "queue"
+        ],
+        "summary": "What is going to play, as far as it can be predicted.",
+        "operationId": "queue_queue",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "description": "Default: 20",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UpcomingTrack"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "queue"
+        ],
+        "summary": "Queue a track. It plays before the program continues.",
+        "operationId": "queue_enqueue",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Enqueue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "queue"
+        ],
+        "summary": "Remove all queued tracks.",
+        "operationId": "queue_clear_queue",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/queue/exclude": {
+      "post": {
+        "tags": [
+          "queue"
+        ],
+        "summary": "Take a track out of the predicted program. Something else is chosen instead.",
+        "operationId": "queue_exclude",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Exclude"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/queue/{item}": {
+      "delete": {
+        "tags": [
+          "queue"
+        ],
+        "operationId": "queue_dequeue",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "item",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/requests": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "operationId": "requests_requests",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "open",
+            "in": "query",
+            "description": "Only requests that wait for approval or for their turn.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SongRequest"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/requests/{request}/approve": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "operationId": "requests_approve",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SongRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/requests/{request}/reject": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "operationId": "requests_reject",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SongRequest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/resume": {
+      "post": {
+        "tags": [
+          "control"
+        ],
+        "operationId": "control_resume",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/settings": {
+      "get": {
+        "tags": [
+          "stations"
+        ],
+        "operationId": "stations_settings",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Station"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "stations"
+        ],
+        "summary": "Change a station. Listeners are only interrupted if outputs change.",
+        "operationId": "stations_update",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StationUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Station"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/skip": {
+      "post": {
+        "tags": [
+          "control"
+        ],
+        "summary": "Go to the next track.",
+        "operationId": "control_skip",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/stations/{station}/volume": {
+      "put": {
+        "tags": [
+          "control"
+        ],
+        "operationId": "control_volume",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Volume"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "tags": [
+          "server"
+        ],
+        "summary": "Information about the server and the current login.",
+        "operationId": "server_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerStatus"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/system": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Resources in use.",
+        "operationId": "administration_system_info",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Search and browse the library.",
+        "operationId": "library_tracks",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Words, or beginnings of words, from title, artist, album, genre or file name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "description": "Only this folder and its subfolders.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "direct",
+            "in": "query",
+            "description": "Leave out subfolders.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "query",
+            "description": "Only tracks of this playlist.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TrackFilter"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TrackSort"
+            }
+          },
+          {
+            "name": "descending",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/analyze": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Analyze tracks again. Points set by hand stay.",
+        "operationId": "library_reanalyze",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/move": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "library_move_tracks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveTracks"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/purge": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Delete tracks in the trash for good. Without a list, the whole trash is emptied.",
+        "operationId": "library_purge",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/restore": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "library_restore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/tags": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Change the same tags in many files.",
+        "operationId": "library_bulk_tags",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkTags"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/trash": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Move tracks to the trash, from where they can be restored for 30 days.",
+        "operationId": "library_trash",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/{track}": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "library_track",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/artwork": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "The cover as JPEG, at most 600 pixels wide.",
+        "operationId": "library_artwork",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Store a cover in the file. JPEG, PNG or WebP, up to 20 MB.",
+        "operationId": "library_set_artwork",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/*": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "library_delete_artwork",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/audio": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "The file itself, for listening in the browser. Supports ranges.",
+        "operationId": "library_audio",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "audio/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/cue": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Set cue points by hand.",
+        "operationId": "library_set_cue",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Cue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/name": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Rename the file. The extension must stay.",
+        "operationId": "library_rename",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FileName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/tags": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Change tags in the file and in the library.",
+        "operationId": "library_set_tags",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/waveform": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Loudness over time: one byte per point, spread evenly over the whole track.",
+        "operationId": "library_waveform",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/uploads": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Announce an upload. The file is then sent in pieces of up to 32 MB.",
+        "operationId": "files_begin_upload",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/uploads/{upload}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "How much has arrived, to continue after an interruption.",
+        "operationId": "files_upload_state",
+        "parameters": [
+          {
+            "name": "upload",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadState"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "files_cancel_upload",
+        "parameters": [
+          {
+            "name": "upload",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Send the next piece. The last one adds the track to the library.",
+        "operationId": "files_continue_upload",
+        "parameters": [
+          {
+            "name": "upload",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Position of this piece in the file.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_users",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/User"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/users/{user}": {
+      "put": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_update_user",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      },
+      "delete": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_delete_user",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/webhooks": {
+      "get": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_list_webhooks",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Webhook"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_create_webhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/webhooks/{webhook}": {
+      "put": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_update_webhook",
+        "parameters": [
+          {
+            "name": "webhook",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      },
+      "delete": {
+        "tags": [
+          "administration"
+        ],
+        "operationId": "administration_delete_webhook",
+        "parameters": [
+          {
+            "name": "webhook",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/webhooks/{webhook}/test": {
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Send an example and wait for the result.",
+        "operationId": "administration_test_webhook",
+        "parameters": [
+          {
+            "name": "webhook",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccessPolicy": {
+        "type": "object",
+        "description": "Who may connect. Evaluated in the order of the fields.",
+        "properties": {
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Always accepted.",
+            "default": []
+          },
+          "block": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Always rejected.",
+            "default": []
+          },
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Two-letter codes (ISO 3166-1).",
+            "default": []
+          },
+          "country_mode": {
+            "$ref": "#/components/schemas/CountryMode",
+            "default": "off"
+          },
+          "exclusive": {
+            "type": "boolean",
+            "description": "Reject everybody who is not in `allow`.",
+            "default": false
+          }
+        }
+      },
+      "AccessResult": {
+        "type": "object",
+        "required": [
+          "verdict"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          }
+        }
+      },
+      "Account": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "`null` means all stations."
+          }
+        }
+      },
+      "AgcSettings": {
+        "type": "object",
+        "description": "Slow automatic gain that keeps loudness close to a target.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "gate_lufs": {
+            "type": "number",
+            "format": "float",
+            "description": "Below this loudness the gain is frozen, so quiet passages are not pumped up.",
+            "default": -40.0
+          },
+          "max_boost_db": {
+            "type": "number",
+            "format": "float",
+            "default": 6.0
+          },
+          "max_cut_db": {
+            "type": "number",
+            "format": "float",
+            "default": 10.0
+          },
+          "speed_db_per_sec": {
+            "type": "number",
+            "format": "float",
+            "default": 1.0
+          },
+          "target_lufs": {
+            "type": "number",
+            "format": "float",
+            "default": -16.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "Alert": {
+        "type": "object",
+        "required": [
+          "key",
+          "kind",
+          "detail",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string",
+            "description": "File name, address or error message, depending on the kind."
+          },
+          "key": {
+            "type": "string",
+            "description": "Unique while the alert exists."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "station": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "AlertKind": {
+        "type": "string",
+        "enum": [
+          "media_unavailable",
+          "station_silent",
+          "station_restarted",
+          "track_failed",
+          "geoip_missing",
+          "undeclared_proxy",
+          "port_unavailable",
+          "disk_low",
+          "backup_failed"
+        ]
+      },
+      "AnalysisState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "done",
+          "failed"
+        ]
+      },
+      "ApiKey": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "role",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "hint": {
+            "type": "string",
+            "description": "The first characters, to recognize it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "`null` means all stations."
+          }
+        }
+      },
+      "AudienceHour": {
+        "type": "object",
+        "required": [
+          "hour",
+          "peak",
+          "average"
+        ],
+        "properties": {
+          "average": {
+            "type": "number",
+            "format": "double"
+          },
+          "hour": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start of the hour, in seconds since 1970."
+          },
+          "peak": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "AuditEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "at",
+          "actor",
+          "ip",
+          "action",
+          "detail"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ip": {
+            "type": "string"
+          }
+        }
+      },
+      "BackupInfo": {
+        "type": "object",
+        "required": [
+          "name",
+          "size",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkResult": {
+        "type": "object",
+        "required": [
+          "changed",
+          "failed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "File names and reasons."
+          }
+        }
+      },
+      "BulkTags": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "tags"
+        ],
+        "properties": {
+          "tags": {
+            "$ref": "#/components/schemas/TagEdit"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "Clockwheel": {
+        "type": "object",
+        "required": [
+          "id",
+          "station",
+          "name",
+          "enabled",
+          "settings"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ClockwheelSettings"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ClockwheelBody": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ClockwheelSettings"
+          }
+        }
+      },
+      "ClockwheelSettings": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "default": ""
+          },
+          "interrupt": {
+            "type": "boolean",
+            "default": false
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "default": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ClockwheelStep"
+            },
+            "default": []
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "default": []
+          }
+        }
+      },
+      "ClockwheelStep": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StepContent"
+          },
+          {
+            "type": "object",
+            "required": [
+              "count"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Number of tracks.",
+                "maximum": 100,
+                "minimum": 1
+              }
+            }
+          }
+        ]
+      },
+      "CompBand": {
+        "type": "object",
+        "required": [
+          "threshold_db",
+          "ratio",
+          "attack_ms",
+          "release_ms",
+          "makeup_db"
+        ],
+        "properties": {
+          "attack_ms": {
+            "type": "number",
+            "format": "float"
+          },
+          "makeup_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "ratio": {
+            "type": "number",
+            "format": "float"
+          },
+          "release_ms": {
+            "type": "number",
+            "format": "float"
+          },
+          "threshold_db": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CountryMode": {
+        "type": "string",
+        "enum": [
+          "off",
+          "allow",
+          "block"
+        ]
+      },
+      "Created": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "CreatedApiKey": {
+        "type": "object",
+        "required": [
+          "key",
+          "info"
+        ],
+        "properties": {
+          "info": {
+            "$ref": "#/components/schemas/ApiKey"
+          },
+          "key": {
+            "type": "string",
+            "description": "Shown only once."
+          }
+        }
+      },
+      "Cue": {
+        "type": "object",
+        "properties": {
+          "cue_in": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "`null` returns to the automatic point."
+          },
+          "cue_out": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "gain_db": {
+            "type": "number",
+            "format": "float",
+            "description": "Correction of the volume in dB.",
+            "maximum": 20,
+            "minimum": -20
+          },
+          "mix_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "CuePoints": {
+        "type": "object",
+        "properties": {
+          "cue_in": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "default": null
+          },
+          "cue_out": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "default": null
+          },
+          "mix_at": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Where the next track comes in.",
+            "default": null
+          }
+        }
+      },
+      "Disk": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DspSettings": {
+        "type": "object",
+        "properties": {
+          "agc": {
+            "$ref": "#/components/schemas/AgcSettings",
+            "default": {
+              "enabled": true,
+              "gate_lufs": -40.0,
+              "max_boost_db": 6.0,
+              "max_cut_db": 10.0,
+              "speed_db_per_sec": 1.0,
+              "target_lufs": -16.0
+            }
+          },
+          "bypass": {
+            "type": "boolean",
+            "description": "A/B comparison: when true only the limiter is applied.",
+            "default": false
+          },
+          "eq": {
+            "$ref": "#/components/schemas/EqSettings",
+            "default": {
+              "bands": [
+                {
+                  "enabled": true,
+                  "freq": 40.0,
+                  "gain_db": 0.0,
+                  "kind": "low_shelf",
+                  "q": 0.699999988079071
+                },
+                {
+                  "enabled": true,
+                  "freq": 80.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 160.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 315.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 630.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 1250.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 2500.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 5000.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 10000.0,
+                  "gain_db": 0.0,
+                  "kind": "bell",
+                  "q": 1.0
+                },
+                {
+                  "enabled": true,
+                  "freq": 16000.0,
+                  "gain_db": 0.0,
+                  "kind": "high_shelf",
+                  "q": 0.699999988079071
+                }
+              ],
+              "enabled": true
+            }
+          },
+          "high_pass": {
+            "$ref": "#/components/schemas/HighPassSettings",
+            "default": {
+              "enabled": true,
+              "freq": 30.0
+            }
+          },
+          "limiter": {
+            "$ref": "#/components/schemas/LimiterSettings",
+            "default": {
+              "ceiling_dbtp": -1.0,
+              "drive_db": 0.0,
+              "release_ms": 120.0
+            }
+          },
+          "multiband": {
+            "$ref": "#/components/schemas/MultibandSettings",
+            "default": {
+              "bands": [
+                {
+                  "attack_ms": 30.0,
+                  "makeup_db": 0.0,
+                  "ratio": 2.0,
+                  "release_ms": 250.0,
+                  "threshold_db": -20.0
+                },
+                {
+                  "attack_ms": 20.0,
+                  "makeup_db": 0.0,
+                  "ratio": 2.0,
+                  "release_ms": 200.0,
+                  "threshold_db": -22.0
+                },
+                {
+                  "attack_ms": 10.0,
+                  "makeup_db": 0.0,
+                  "ratio": 2.0,
+                  "release_ms": 150.0,
+                  "threshold_db": -24.0
+                },
+                {
+                  "attack_ms": 5.0,
+                  "makeup_db": 0.0,
+                  "ratio": 2.0,
+                  "release_ms": 100.0,
+                  "threshold_db": -26.0
+                }
+              ],
+              "crossovers": [
+                120.0,
+                800.0,
+                5000.0
+              ],
+              "enabled": false
+            }
+          },
+          "stereo": {
+            "$ref": "#/components/schemas/StereoSettings",
+            "default": {
+              "enabled": false,
+              "mono_below_hz": 0.0,
+              "width": 1.0
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DspSlot": {
+        "type": "object",
+        "description": "Uses a sound preset at certain times.",
+        "required": [
+          "window",
+          "preset"
+        ],
+        "properties": {
+          "preset": {
+            "type": "string",
+            "description": "Name of a built-in preset, or the number of a custom one."
+          },
+          "window": {
+            "$ref": "#/components/schemas/Window"
+          }
+        }
+      },
+      "DuplicateGroup": {
+        "type": "object",
+        "required": [
+          "exact",
+          "similarity",
+          "tracks"
+        ],
+        "properties": {
+          "exact": {
+            "type": "boolean",
+            "description": "The files are identical, not just the recording."
+          },
+          "similarity": {
+            "type": "number",
+            "format": "float"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Track"
+            },
+            "description": "The suggested one to keep comes first."
+          }
+        }
+      },
+      "Enqueue": {
+        "type": "object",
+        "required": [
+          "track"
+        ],
+        "properties": {
+          "first": {
+            "type": "boolean",
+            "description": "Play it next instead of after the other queued tracks."
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "EqBand": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "kind",
+          "freq",
+          "gain_db",
+          "q"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "freq": {
+            "type": "number",
+            "format": "float"
+          },
+          "gain_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EqKind"
+          },
+          "q": {
+            "type": "number",
+            "format": "float"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EqKind": {
+        "type": "string",
+        "enum": [
+          "bell",
+          "low_shelf",
+          "high_shelf",
+          "notch"
+        ]
+      },
+      "EqSettings": {
+        "type": "object",
+        "properties": {
+          "bands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EqBand"
+            },
+            "default": [
+              {
+                "enabled": true,
+                "freq": 40.0,
+                "gain_db": 0.0,
+                "kind": "low_shelf",
+                "q": 0.699999988079071
+              },
+              {
+                "enabled": true,
+                "freq": 80.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 160.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 315.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 630.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 1250.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 2500.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 5000.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 10000.0,
+                "gain_db": 0.0,
+                "kind": "bell",
+                "q": 1.0
+              },
+              {
+                "enabled": true,
+                "freq": 16000.0,
+                "gain_db": 0.0,
+                "kind": "high_shelf",
+                "q": 0.699999988079071
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorBody": {
+        "type": "object",
+        "description": "The body of every unsuccessful response.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable identifier for programs."
+          },
+          "message": {
+            "type": "string",
+            "description": "Explanation for people, in English."
+          }
+        }
+      },
+      "Event": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The first message: the complete state.",
+            "required": [
+              "version",
+              "server",
+              "stations",
+              "alerts",
+              "type"
+            ],
+            "properties": {
+              "alerts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              },
+              "server": {
+                "type": "string"
+              },
+              "stations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StationStatus"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hello"
+                ]
+              },
+              "version": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Something about a station has changed. Contains its complete status.",
+            "required": [
+              "station",
+              "type"
+            ],
+            "properties": {
+              "station": {
+                "$ref": "#/components/schemas/StationStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "station"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "station",
+              "type"
+            ],
+            "properties": {
+              "station": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "station_removed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The queue or the program has changed.",
+            "required": [
+              "station",
+              "type"
+            ],
+            "properties": {
+              "station": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "queue"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A request was received or decided.",
+            "required": [
+              "station",
+              "type"
+            ],
+            "properties": {
+              "station": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "requests"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Files were added, removed or analyzed.",
+            "required": [
+              "stats",
+              "type"
+            ],
+            "properties": {
+              "stats": {
+                "$ref": "#/components/schemas/LibraryStats"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "library"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "alerts",
+              "type"
+            ],
+            "properties": {
+              "alerts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "alerts"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Only sent to clients that asked for it with `?meters=<station>`.",
+            "required": [
+              "station",
+              "meters",
+              "type"
+            ],
+            "properties": {
+              "meters": {
+                "$ref": "#/components/schemas/Meters"
+              },
+              "station": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "meters"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Messages of the WebSocket at `/api/v1/events`."
+      },
+      "Exclude": {
+        "type": "object",
+        "required": [
+          "track"
+        ],
+        "properties": {
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "FileName": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Folder": {
+        "type": "object",
+        "required": [
+          "path",
+          "tracks"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracks directly inside."
+          }
+        }
+      },
+      "FolderPath": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "Folders": {
+        "type": "object",
+        "required": [
+          "folders"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Format": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "bitrate",
+              "format"
+            ],
+            "properties": {
+              "bitrate": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "mp3"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "bitrate",
+              "format"
+            ],
+            "properties": {
+              "bitrate": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "opus"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "format"
+            ],
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "flac"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "GeoIpInfo": {
+        "type": "object",
+        "required": [
+          "database",
+          "built_at"
+        ],
+        "properties": {
+          "built_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the data was published, in seconds since 1970."
+          },
+          "database": {
+            "type": "string",
+            "description": "For example `DBIP-Country-Lite`."
+          }
+        }
+      },
+      "GeoIpStatus": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GeoIpInfo",
+                "description": "`null` if there is no database."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "HighPassSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "freq": {
+            "type": "number",
+            "format": "float",
+            "default": 30.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryEntry": {
+        "type": "object",
+        "required": [
+          "id",
+          "station",
+          "title",
+          "artist",
+          "album",
+          "source",
+          "playlist",
+          "jingle",
+          "relaxed",
+          "started_at",
+          "listeners"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "ending": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`finished`, `skipped` or `broken`."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "jingle": {
+            "type": "boolean"
+          },
+          "listeners": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "playlist": {
+            "type": "string",
+            "description": "Name of the playlist at that time."
+          },
+          "relaxed": {
+            "$ref": "#/components/schemas/Relaxed"
+          },
+          "seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Time on air. `null` while playing."
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "LibraryStats": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "seconds",
+          "bytes",
+          "pending",
+          "failed",
+          "missing",
+          "trashed"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "missing": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "trashed": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "LimiterSettings": {
+        "type": "object",
+        "description": "The limiter has no switch: it also protects the bypassed signal.",
+        "properties": {
+          "ceiling_dbtp": {
+            "type": "number",
+            "format": "float",
+            "default": -1.0
+          },
+          "drive_db": {
+            "type": "number",
+            "format": "float",
+            "default": 0.0
+          },
+          "release_ms": {
+            "type": "number",
+            "format": "float",
+            "default": 120.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ListenerInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "ip",
+          "output",
+          "agent",
+          "since"
+        ],
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ip": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string",
+            "description": "Output name, `hls` or `pcm`."
+          },
+          "since": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Login": {
+        "type": "object",
+        "required": [
+          "name",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "Manual": {
+        "type": "object",
+        "required": [
+          "playlist"
+        ],
+        "properties": {
+          "minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Return to the program after this time. Without it, the playlist stays.",
+            "maximum": 10080,
+            "minimum": 1
+          },
+          "playlist": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ManualPlaylist": {
+        "type": "object",
+        "required": [
+          "playlist",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "playlist": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`null` means until it is canceled."
+          }
+        }
+      },
+      "Meters": {
+        "type": "object",
+        "required": [
+          "input_peak_db",
+          "output_peak_db",
+          "momentary_lufs",
+          "short_term_lufs",
+          "agc_gain_db",
+          "band_reduction_db",
+          "limiter_reduction_db"
+        ],
+        "properties": {
+          "agc_gain_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "band_reduction_db": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "input_peak_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "limiter_reduction_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "momentary_lufs": {
+            "type": "number",
+            "format": "float"
+          },
+          "output_peak_db": {
+            "type": "number",
+            "format": "float"
+          },
+          "short_term_lufs": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "MoveTracks": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "folder"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "MultibandSettings": {
+        "type": "object",
+        "properties": {
+          "bands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompBand"
+            },
+            "default": [
+              {
+                "attack_ms": 30.0,
+                "makeup_db": 0.0,
+                "ratio": 2.0,
+                "release_ms": 250.0,
+                "threshold_db": -20.0
+              },
+              {
+                "attack_ms": 20.0,
+                "makeup_db": 0.0,
+                "ratio": 2.0,
+                "release_ms": 200.0,
+                "threshold_db": -22.0
+              },
+              {
+                "attack_ms": 10.0,
+                "makeup_db": 0.0,
+                "ratio": 2.0,
+                "release_ms": 150.0,
+                "threshold_db": -24.0
+              },
+              {
+                "attack_ms": 5.0,
+                "makeup_db": 0.0,
+                "ratio": 2.0,
+                "release_ms": 100.0,
+                "threshold_db": -26.0
+              }
+            ]
+          },
+          "crossovers": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "default": [
+              120.0,
+              800.0,
+              5000.0
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewApiKey": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "NewPreset": {
+        "type": "object",
+        "required": [
+          "name",
+          "settings"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DspSettings"
+          }
+        }
+      },
+      "NewRequest": {
+        "type": "object",
+        "required": [
+          "track"
+        ],
+        "properties": {
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NewStation": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Part of the addresses. Derived from the name if missing."
+          }
+        }
+      },
+      "NewUpload": {
+        "type": "object",
+        "required": [
+          "name",
+          "size"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Target folder. Empty for the top level."
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NewUser": {
+        "type": "object",
+        "required": [
+          "name",
+          "password",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "`null` means all stations."
+          }
+        }
+      },
+      "NowPlaying": {
+        "type": "object",
+        "required": [
+          "history",
+          "track",
+          "title",
+          "artist",
+          "album",
+          "position",
+          "started_at",
+          "source",
+          "playlist",
+          "jingle",
+          "relaxed"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "artwork": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the cover, if there is one."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "history": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Id of the history entry."
+          },
+          "jingle": {
+            "type": "boolean"
+          },
+          "playlist": {
+            "type": "string"
+          },
+          "position": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds from the beginning of the file."
+          },
+          "relaxed": {
+            "$ref": "#/components/schemas/Relaxed"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Order": {
+        "type": "string",
+        "enum": [
+          "shuffled",
+          "weighted",
+          "sequential"
+        ]
+      },
+      "OutputConfig": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Format"
+          },
+          {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Last part of the address."
+              }
+            }
+          }
+        ]
+      },
+      "PasswordChange": {
+        "type": "object",
+        "required": [
+          "current",
+          "new"
+        ],
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        }
+      },
+      "PcmSettings": {
+        "type": "object",
+        "description": "Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is\nmandatory.",
+        "properties": {
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses or networks in CIDR notation.",
+            "default": []
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "default": 0,
+            "minimum": 0
+          }
+        }
+      },
+      "Playlist": {
+        "type": "object",
+        "required": [
+          "id",
+          "station",
+          "name",
+          "enabled",
+          "settings",
+          "folders",
+          "tracks",
+          "seconds"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folders whose tracks belong to the playlist automatically, including subfolders."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/PlaylistSettings"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Playable tracks."
+          }
+        }
+      },
+      "PlaylistBody": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/PlaylistSettings"
+          }
+        }
+      },
+      "PlaylistEntry": {
+        "type": "object",
+        "required": [
+          "track",
+          "weight"
+        ],
+        "properties": {
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Chance to be chosen in a weighted playlist.",
+            "minimum": 0
+          }
+        }
+      },
+      "PlaylistKind": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The general rotation. A playlist with weight 4 plays twice as often as one with weight 2.",
+            "required": [
+              "weight",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "rotation"
+                ]
+              },
+              "weight": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Takes over completely during its windows.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "scheduled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One track after this many songs.",
+            "required": [
+              "songs",
+              "type"
+            ],
+            "properties": {
+              "songs": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "every_songs"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One track after this many minutes.",
+            "required": [
+              "minutes",
+              "type"
+            ],
+            "properties": {
+              "minutes": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "every_minutes"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One track per hour, at this minute.",
+            "required": [
+              "minute",
+              "type"
+            ],
+            "properties": {
+              "minute": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hourly"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Never plays by itself: only by hand, in clockwheels or through requests.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "PlaylistSettings": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "Color in the calendar, `#rrggbb`.",
+            "default": ""
+          },
+          "interrupt": {
+            "type": "boolean",
+            "default": false
+          },
+          "jingle": {
+            "type": "boolean",
+            "description": "Announcements: no anti-repetition, no crossfade, not counted as songs.",
+            "default": false
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlaylistKind",
+            "default": {
+              "type": "rotation",
+              "weight": 5
+            }
+          },
+          "order": {
+            "$ref": "#/components/schemas/Order",
+            "default": "shuffled"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "default": 0
+          },
+          "requestable": {
+            "type": "boolean",
+            "description": "Guests may request tracks from this playlist.",
+            "default": true
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "description": "Empty means always.",
+            "default": []
+          }
+        }
+      },
+      "PresetChoice": {
+        "type": "object",
+        "required": [
+          "preset"
+        ],
+        "properties": {
+          "preset": {
+            "type": "string",
+            "description": "`id` of the preset."
+          }
+        }
+      },
+      "PresetInfo": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "builtin",
+          "settings"
+        ],
+        "properties": {
+          "builtin": {
+            "type": "boolean",
+            "description": "Built-in presets cannot be changed."
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DspSettings"
+          }
+        }
+      },
+      "PublicPlay": {
+        "type": "object",
+        "required": [
+          "at",
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "artist",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RequestStatus"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicStation": {
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "state",
+          "position",
+          "recent",
+          "streams",
+          "requests",
+          "requests_open"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "hls": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "now": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicTrack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds from the beginning of the current track."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicPlay"
+            }
+          },
+          "requests": {
+            "type": "boolean",
+            "description": "Requests are possible in principle."
+          },
+          "requests_open": {
+            "type": "boolean",
+            "description": "Requests are accepted at this moment."
+          },
+          "state": {
+            "type": "string",
+            "example": "playing"
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamInfo"
+            }
+          }
+        }
+      },
+      "PublicTrack": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "artist",
+          "album"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "artwork": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the cover, if there is one."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicTracks": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "total"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicTrack"
+            }
+          }
+        }
+      },
+      "Relaxed": {
+        "type": "string",
+        "description": "Which anti-repetition rules had to be ignored to find anything at all.",
+        "enum": [
+          "nothing",
+          "artist",
+          "artist_and_title",
+          "everything"
+        ]
+      },
+      "RenameFolder": {
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      },
+      "RequestSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_pending": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requests that may wait at the same time.",
+            "default": 20,
+            "minimum": 0
+          },
+          "moderated": {
+            "type": "boolean",
+            "description": "Somebody has to approve each request.",
+            "default": false
+          },
+          "per_device_hour": {
+            "type": "integer",
+            "format": "int32",
+            "default": 3,
+            "minimum": 0
+          },
+          "per_ip_hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Higher than the limit per device, since the guests of a hotel share one address.",
+            "default": 30,
+            "minimum": 0
+          },
+          "songs_between": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Songs from the program between two requests.",
+            "default": 1,
+            "minimum": 0
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "description": "When requests are accepted and played. Empty means always.",
+            "default": []
+          }
+        }
+      },
+      "RequestStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "playing",
+          "played",
+          "rejected"
+        ]
+      },
+      "Role": {
+        "type": "string",
+        "description": "Each role includes the ones before it.",
+        "enum": [
+          "viewer",
+          "operator",
+          "manager",
+          "admin"
+        ]
+      },
+      "Separation": {
+        "type": "object",
+        "description": "Minutes that must pass before something is heard again.",
+        "properties": {
+          "artist_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 30,
+            "maximum": 10080,
+            "minimum": 0
+          },
+          "title_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 60,
+            "maximum": 10080,
+            "minimum": 0
+          },
+          "track_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 120,
+            "maximum": 10080,
+            "minimum": 0
+          }
+        }
+      },
+      "ServerSettings": {
+        "type": "object",
+        "description": "Settings of the whole server, edited in the panel by an administrator.",
+        "properties": {
+          "geoip_download": {
+            "type": "boolean",
+            "description": "Download a new DB-IP Lite country database every month.",
+            "default": false
+          },
+          "keep_backups": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Daily backups to keep. 0 turns them off.",
+            "default": 7,
+            "maximum": 90,
+            "minimum": 0
+          },
+          "keep_days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Days for which history, audience and the audit log are kept.",
+            "default": 365,
+            "maximum": 3650,
+            "minimum": 7
+          },
+          "name": {
+            "type": "string",
+            "description": "Shown in the panel and to other devices on the network.",
+            "default": "RustyCast"
+          },
+          "panel_access": {
+            "$ref": "#/components/schemas/AccessPolicy",
+            "description": "Who may open the panel and use the API.",
+            "default": {
+              "allow": [],
+              "block": [],
+              "countries": [],
+              "country_mode": "off",
+              "exclusive": false
+            }
+          },
+          "public_url": {
+            "type": "string",
+            "description": "Address under which listeners reach this server, for example `https://radio.example.com`.",
+            "default": ""
+          },
+          "trusted_proxies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Reverse proxies whose `X-Forwarded-*` headers are believed.",
+            "default": []
+          }
+        }
+      },
+      "ServerStatus": {
+        "type": "object",
+        "required": [
+          "name",
+          "version",
+          "id",
+          "setup_needed"
+        ],
+        "properties": {
+          "account": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Account"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string",
+            "description": "Permanent identifier of this installation."
+          },
+          "name": {
+            "type": "string"
+          },
+          "setup_needed": {
+            "type": "boolean",
+            "description": "There is no account yet. Create one with the code from the server log."
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "Setup": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code shown when the server starts."
+          },
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "SongRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "station",
+          "track",
+          "title",
+          "artist",
+          "status",
+          "created_at",
+          "ip"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RequestStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Sound": {
+        "type": "object",
+        "required": [
+          "active",
+          "saved"
+        ],
+        "properties": {
+          "active": {
+            "$ref": "#/components/schemas/DspSettings",
+            "description": "In use now, which can come from the schedule."
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the preset in use, if it has not been modified."
+          },
+          "saved": {
+            "$ref": "#/components/schemas/DspSettings",
+            "description": "The permanent setting."
+          }
+        }
+      },
+      "SoundUpdate": {
+        "type": "object",
+        "required": [
+          "settings",
+          "save"
+        ],
+        "properties": {
+          "save": {
+            "type": "boolean",
+            "description": "`false` only tries the sound out, until the next change or restart."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DspSettings"
+          }
+        }
+      },
+      "Source": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Put into the queue by hand.",
+            "required": [
+              "item",
+              "type"
+            ],
+            "properties": {
+              "item": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "queue"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request",
+              "type"
+            ],
+            "properties": {
+              "request": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "request"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "rotation"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "scheduled"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Every so many songs or minutes.",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "interval"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "hourly"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A playlist somebody switched to.",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "manual"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "clockwheel",
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "clockwheel": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "clockwheel"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Why a track was chosen."
+      },
+      "Station": {
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "enabled",
+          "paused",
+          "volume",
+          "settings"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/StationSettings"
+          },
+          "slug": {
+            "type": "string",
+            "description": "Part of every address of this station."
+          },
+          "volume": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "StationAccess": {
+        "type": "object",
+        "description": "Settings of a station that only an administrator may change.",
+        "properties": {
+          "max_listeners": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 means unlimited.",
+            "default": 0,
+            "minimum": 0
+          },
+          "max_listeners_per_ip": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 means unlimited.",
+            "default": 0,
+            "minimum": 0
+          },
+          "pcm": {
+            "$ref": "#/components/schemas/PcmSettings",
+            "default": {
+              "allow": [],
+              "enabled": false,
+              "port": 0
+            }
+          },
+          "policy": {
+            "$ref": "#/components/schemas/AccessPolicy",
+            "default": {
+              "allow": [],
+              "block": [],
+              "countries": [],
+              "country_mode": "off",
+              "exclusive": false
+            }
+          },
+          "token": {
+            "type": "string",
+            "description": "When set, addresses of streams need `?token=`.",
+            "default": ""
+          }
+        }
+      },
+      "StationSettings": {
+        "type": "object",
+        "description": "Settings of a station that a manager may change.",
+        "properties": {
+          "closed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "description": "Silent hours.",
+            "default": []
+          },
+          "crossfade_secs": {
+            "type": "number",
+            "format": "double",
+            "default": 4.0,
+            "maximum": 12,
+            "minimum": 0
+          },
+          "dsp_schedule": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DspSlot"
+            },
+            "default": []
+          },
+          "hls": {
+            "type": "boolean",
+            "default": true
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutputConfig"
+            },
+            "default": [
+              {
+                "bitrate": 192,
+                "format": "mp3",
+                "id": "mp3"
+              },
+              {
+                "bitrate": 128,
+                "format": "opus",
+                "id": "opus"
+              }
+            ],
+            "maxItems": 8,
+            "minItems": 1
+          },
+          "public_page": {
+            "type": "boolean",
+            "description": "Offer a page with a player.",
+            "default": true
+          },
+          "requests": {
+            "$ref": "#/components/schemas/RequestSettings",
+            "default": {
+              "enabled": false,
+              "max_pending": 20,
+              "moderated": false,
+              "per_device_hour": 3,
+              "per_ip_hour": 30,
+              "songs_between": 1,
+              "windows": []
+            }
+          },
+          "separation": {
+            "$ref": "#/components/schemas/Separation",
+            "default": {
+              "artist_minutes": 30,
+              "title_minutes": 60,
+              "track_minutes": 120
+            }
+          },
+          "target_lufs": {
+            "type": "number",
+            "format": "float",
+            "description": "Loudness that every track is brought to.",
+            "default": -16.0,
+            "maximum": -8,
+            "minimum": -30
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA name, for example `America/Costa_Rica`. Empty uses the time zone of the server.",
+            "default": ""
+          }
+        }
+      },
+      "StationStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "enabled",
+          "state",
+          "paused",
+          "closed",
+          "volume",
+          "listeners",
+          "streams"
+        ],
+        "properties": {
+          "closed": {
+            "type": "boolean",
+            "description": "Silent because of its closing hours."
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hls": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the HLS playlist."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "listeners": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "manual": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManualPlaylist",
+                "description": "Playlist that somebody switched to."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "now": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NowPlaying"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "page": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the public player."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Paused by hand."
+          },
+          "preset": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the sound preset in use, if it has not been modified."
+          },
+          "slug": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "example": "playing"
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StreamInfo"
+            }
+          },
+          "volume": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
+      "StationUpdate": {
+        "type": "object",
+        "required": [
+          "name",
+          "slug",
+          "enabled",
+          "settings"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/StationSettings"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "StepContent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "playlist"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Plays pending requests, and is left out when there are none.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "requests"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "StereoSettings": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "mono_below_hz": {
+            "type": "number",
+            "format": "float",
+            "description": "Everything below this frequency becomes mono. Zero turns it off.",
+            "default": 0.0
+          },
+          "width": {
+            "type": "number",
+            "format": "float",
+            "description": "0 is mono, 1 leaves the image untouched, 2 doubles the side signal.",
+            "default": 1.0
+          }
+        },
+        "additionalProperties": false
+      },
+      "StreamInfo": {
+        "type": "object",
+        "required": [
+          "output",
+          "format",
+          "mime",
+          "url"
+        ],
+        "properties": {
+          "bitrate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "In kbit/s.",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "`mp3`, `opus` or `flac`."
+          },
+          "mime": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Relative to the server unless a public address is configured."
+          }
+        }
+      },
+      "SystemInfo": {
+        "type": "object",
+        "required": [
+          "version",
+          "platform",
+          "started_at",
+          "cores",
+          "media",
+          "data",
+          "database_bytes",
+          "ffmpeg",
+          "listeners"
+        ],
+        "properties": {
+          "cores": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cpu_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Computing time since the start. Only known on Linux."
+          },
+          "data": {
+            "$ref": "#/components/schemas/Disk"
+          },
+          "database_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ffmpeg": {
+            "type": "boolean",
+            "description": "Without ffmpeg, some rare formats cannot be played."
+          },
+          "listeners": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "media": {
+            "$ref": "#/components/schemas/Disk"
+          },
+          "memory": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "In bytes. Only known on Linux.",
+            "minimum": 0
+          },
+          "platform": {
+            "type": "string",
+            "description": "For example `linux-aarch64`."
+          },
+          "started_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      },
+      "TagEdit": {
+        "type": "object",
+        "description": "Fields left at `None` stay as they are; an empty text removes the field.",
+        "properties": {
+          "album": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "year": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestResult": {
+        "type": "object",
+        "required": [
+          "ok",
+          "status"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "description": "Status of the answer, or the reason why there was none."
+          }
+        }
+      },
+      "TimeOfDay": {
+        "type": "string",
+        "description": "Minutes since midnight, written as `HH:MM`.",
+        "example": "18:30"
+      },
+      "Track": {
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "size",
+          "title",
+          "artist",
+          "album",
+          "genre",
+          "has_artwork",
+          "added_at",
+          "missing",
+          "analysis",
+          "auto",
+          "manual",
+          "gain_db"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "album": {
+            "type": "string"
+          },
+          "analysis": {
+            "$ref": "#/components/schemas/AnalysisState"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "auto": {
+            "$ref": "#/components/schemas/CuePoints",
+            "description": "Cue points found by the analysis, in seconds."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gain_db": {
+            "type": "number",
+            "format": "float",
+            "description": "Correction on top of the automatic gain."
+          },
+          "genre": {
+            "type": "string"
+          },
+          "has_artwork": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lufs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "manual": {
+            "$ref": "#/components/schemas/CuePoints",
+            "description": "Cue points set by hand. They take precedence."
+          },
+          "missing": {
+            "type": "boolean",
+            "description": "The file has disappeared from the disk."
+          },
+          "path": {
+            "type": "string",
+            "description": "Relative to the media folder, with `/` between folders."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "string"
+          },
+          "trashed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "true_peak": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "TrackFilter": {
+        "type": "string",
+        "enum": [
+          "all",
+          "unassigned",
+          "problems",
+          "trash"
+        ]
+      },
+      "TrackIds": {
+        "type": "object",
+        "description": "A list of tracks to do something with.",
+        "required": [
+          "tracks"
+        ],
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "TrackPage": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "total"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of matches on all pages."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Track"
+            }
+          }
+        }
+      },
+      "TrackSort": {
+        "type": "string",
+        "enum": [
+          "title",
+          "artist",
+          "album",
+          "path",
+          "added",
+          "duration"
+        ]
+      },
+      "UpcomingTrack": {
+        "type": "object",
+        "description": "An entry of the upcoming queue.",
+        "required": [
+          "at",
+          "track",
+          "title",
+          "artist",
+          "seconds",
+          "source",
+          "playlist",
+          "jingle",
+          "relaxed"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Expected start, in seconds since 1970."
+          },
+          "jingle": {
+            "type": "boolean"
+          },
+          "playlist": {
+            "type": "string"
+          },
+          "relaxed": {
+            "$ref": "#/components/schemas/Relaxed"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UploadState": {
+        "type": "object",
+        "required": [
+          "id",
+          "offset",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes received so far. Continue from here.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Set as soon as the file is complete."
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "role",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_login": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "`null` means all stations."
+          }
+        }
+      },
+      "UserUpdate": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only if it should change. Ends all sessions of the user."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "stations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "Verdict": {
+        "type": "string",
+        "enum": [
+          "allowed",
+          "blocked",
+          "not_listed",
+          "country_not_allowed",
+          "country_unknown"
+        ]
+      },
+      "Volume": {
+        "type": "object",
+        "required": [
+          "volume"
+        ],
+        "properties": {
+          "volume": {
+            "type": "number",
+            "format": "float",
+            "description": "1 is full volume.",
+            "maximum": 1,
+            "minimum": 0
+          }
+        }
+      },
+      "Webhook": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "url",
+          "secret",
+          "events",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookEvent"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Result of the last delivery."
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Key of the HMAC-SHA256 signature."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "WebhookBody": {
+        "type": "object",
+        "required": [
+          "name",
+          "url",
+          "events"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookEvent"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "WebhookEvent": {
+        "type": "string",
+        "enum": [
+          "track_changed",
+          "station_state",
+          "request_received",
+          "alert"
+        ]
+      },
+      "Weight": {
+        "type": "object",
+        "required": [
+          "weight"
+        ],
+        "properties": {
+          "weight": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Chance to be chosen in a weighted playlist, compared to the others.",
+            "maximum": 100,
+            "minimum": 1
+          }
+        }
+      },
+      "Window": {
+        "type": "object",
+        "description": "A period that repeats on certain days. It may cross midnight, and then belongs to the day on\nwhich it starts. Equal times mean 24 hours.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "From 1 (Monday) to 7 (Sunday). Empty means every day."
+          },
+          "first_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "First day on which this applies, for seasonal programming."
+          },
+          "from": {
+            "$ref": "#/components/schemas/TimeOfDay"
+          },
+          "last_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "Last day on which this applies."
+          },
+          "to": {
+            "$ref": "#/components/schemas/TimeOfDay"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "api_key": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "security": [
+    {
+      "api_key": []
+    }
+  ]
+}

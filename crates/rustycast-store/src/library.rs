@@ -190,6 +190,13 @@ pub struct TrackQuery {
     pub offset: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+pub struct PlaylistEntry {
+    pub track: i64,
+    /// Chance to be chosen in a weighted playlist.
+    pub weight: u32,
+}
+
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Folder {
     pub path: String,
@@ -711,6 +718,19 @@ impl Store {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Tracks that were added to a playlist one by one, in order.
+    pub fn playlist_entries(&self, playlist: i64) -> Result<Vec<PlaylistEntry>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT track, weight FROM playlist_track WHERE playlist = ?1 ORDER BY position",
+            )?;
+            let rows = s.query_map([playlist], |r| {
+                Ok(PlaylistEntry { track: r.get(0)?, weight: r.get(1)? })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

@@ -7,8 +7,8 @@ use axum::response::IntoResponse;
 use jiff::Timestamp;
 use rustycast_scheduler::{PlaylistKind, StepContent};
 use rustycast_store::{
-    Clockwheel, ClockwheelSettings, HistoryEntry, Playlist, PlaylistSettings, RequestStatus, Role,
-    SongRequest,
+    Clockwheel, ClockwheelSettings, HistoryEntry, Playlist, PlaylistEntry, PlaylistSettings,
+    RequestStatus, Role, SongRequest,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -27,7 +27,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(playlists, create_playlist))
         .routes(routes!(update_playlist, delete_playlist))
         .routes(routes!(set_folders))
-        .routes(routes!(add_tracks))
+        .routes(routes!(entries, add_tracks))
         .routes(routes!(remove_tracks))
         .routes(routes!(order_tracks))
         .routes(routes!(set_weight))
@@ -205,6 +205,23 @@ async fn set_folders(
     let folders = body.folders.iter().map(|f| clean_path(f)).collect::<ApiResult<Vec<_>>>()?;
     change_playlist(app, auth, ids, "playlist.update", move |a| {
         Ok(a.store.set_playlist_folders(ids.1, &folders)?)
+    })
+    .await
+}
+
+/// Tracks that were added one by one, in their order. Tracks that belong to the playlist because of
+/// their folder are not included; `/tracks?playlist=` returns all.
+#[utoipa::path(get, path = "/stations/{station}/playlists/{playlist}/tracks", tag = "playlists",
+    params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Vec<PlaylistEntry>)))]
+async fn entries(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path((station, id)): Path<(i64, i64)>,
+) -> ApiResult<Json<Vec<PlaylistEntry>>> {
+    auth.station(Role::Viewer, station)?;
+    app.blocking(move |a| {
+        playlist_of(a, station, id)?;
+        ApiResult::Ok(Json(a.store.playlist_entries(id)?))
     })
     .await
 }
