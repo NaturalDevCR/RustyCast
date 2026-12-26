@@ -2,9 +2,10 @@
   import { LoaderCircle, Play, Square, Volume2 } from '@lucide/svelte'
   import { api, ApiError, ok, type S } from '../lib/api'
   import { clock, song, time } from '../lib/format'
-  import { errorText, lang, t } from '../lib/i18n.svelte'
+  import { errorText, t } from '../lib/i18n.svelte'
   import Ambient from '../ui/Ambient.svelte'
   import Cover from '../ui/Cover.svelte'
+  import Language from '../ui/Language.svelte'
   import Overlays from '../ui/Overlays.svelte'
   import Range from '../ui/Range.svelte'
   import Requests from './Requests.svelte'
@@ -114,13 +115,7 @@
           <h1>{s.name}</h1>
           {#if s.description}<p class="text-soft">{s.description}</p>{/if}
         </div>
-        <button
-          class="btn btn-quiet px-2! text-soft!"
-          onclick={() => lang.set(lang.code === 'es' ? 'en' : 'es')}
-          aria-label={lang.code === 'es' ? 'English' : 'Español'}
-        >
-          {lang.code === 'es' ? 'EN' : 'ES'}
-        </button>
+        <Language class="shrink-0" />
       </header>
 
       <section class="grid justify-items-center gap-5 text-center" aria-label={t('now_playing')}>

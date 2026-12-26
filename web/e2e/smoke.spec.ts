@@ -176,9 +176,16 @@ test('all pages open, in both languages', async () => {
       'page',
     )
   }
-  await button('Español').click()
+  await page.getByRole('combobox', { name: 'Language' }).selectOption('Español')
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Administración')
-  await button('English').click()
+  // The server explains in English what is wrong.
+  await go('Servidor')
+  await page.getByLabel('proxies de confianza').fill('abc')
+  await page.keyboard.press('Tab')
+  await button('Guardar').click()
+  await expect(page.getByText('«abc» no es una dirección IP ni una red')).toBeVisible()
+  await button('Descartar').click()
+  await page.getByRole('combobox', { name: 'Idioma' }).selectOption('English')
   await button('Log out').click()
   await expect(button('Log in')).toBeVisible()
 })

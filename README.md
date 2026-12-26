@@ -1,8 +1,6 @@
 # RustyCast
 
-Self-hosted radio with many stations for hotels, bars, restaurants and similar places. One small program written in Rust plays your music around the clock, mixes it, adjusts the sound, and sends it to any player on your network or on the Internet.
-
-[Español](README.es.md)
+Self-hosted radio with as many stations as you need, for a private network or the Internet. One small program written in Rust plays your music around the clock, mixes it, adjusts the sound, and sends it to any player.
 
 ![A station on air](docs/images/station.webp)
 
@@ -11,10 +9,10 @@ Self-hosted radio with many stations for hotels, bars, restaurants and similar p
 - **Auto-DJ.** Finds the start, the end and the mixing point of every song and crossfades between them. Playlists by weight, by day and hour, every so many songs or minutes, or at a fixed minute of the hour. Clockwheels, closing hours, and rules against repeating songs and artists.
 - **Sound.** Brings every song to the same loudness without touching the files, then a 10-band parametric equalizer, automatic gain, a 4-band compressor, stereo width and a true-peak limiter. Everything changes while you listen, and presets can follow the time of day.
 - **Streams.** MP3, Opus, FLAC and HLS at fixed addresses, and raw audio for [Snapcast](docs/integrations.md#snapcast) and its synchronized rooms.
-- **Requests.** Guests scan a QR code, search your music and ask for a song. You decide the limits, and whether somebody has to approve.
+- **Requests.** Listeners scan a QR code, search your music and ask for a song. You decide the limits, and whether somebody has to approve.
 - **Library.** Upload in the browser or copy files into the folder. Plays MP3, FLAC, WAV, AIFF, ALAC, AAC, Ogg Vorbis and Opus, and more formats with FFmpeg. Edits tags and covers, and finds recordings that you have twice, even in different formats.
 - **Access.** Block or allow addresses and whole countries, limit listeners, or accept only your own network. Works behind a [reverse proxy](docs/online.md).
-- **Control.** Web panel in English and Spanish for computers and phones, four roles, history as CSV, webhooks, and a documented [REST API](docs/integrations.md#api) with live events.
+- **Control.** Web panel for computers and phones in English and Spanish, with a language selector, four roles, history as CSV, webhooks, and a documented [REST API](docs/integrations.md#api) with live events.
 
 | | |
 | --- | --- |
@@ -63,7 +61,7 @@ Planned: AAC streams and an integration for Home Assistant.
 
 ## More
 
-[Installation](docs/installation.md) · [On the Internet](docs/online.md) · [Integrations and API](docs/integrations.md) · [Development](docs/development.md) · [Design](docs/superpowers/specs/2026-12-26-rustycast-v0.1-design.md) (in Spanish)
+[Installation](docs/installation.md) · [On the Internet](docs/online.md) · [Integrations and API](docs/integrations.md) · [Development](docs/development.md)
 
 ## License
 

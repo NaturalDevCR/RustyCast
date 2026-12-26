@@ -80,7 +80,7 @@ async fn rename_folder(
     auth.need(Role::Manager)?;
     app.blocking(move |a| {
         library::rename_folder(a, &body.from, &body.to)?;
-        auth.audit(a, "folder.rename", format!("{} to {}", body.from, body.to));
+        auth.audit(a, "folder.rename", format!("{} → {}", body.from, body.to));
         a.library_changed();
         ApiResult::Ok(())
     })

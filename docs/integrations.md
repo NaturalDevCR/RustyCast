@@ -2,14 +2,14 @@
 
 ## Addresses
 
-With `lobby` as the name of the station and `mp3` as the name of the output:
+With `main` as the name of the station and `mp3` as the name of the output:
 
 | Address | Use |
 | --- | --- |
-| `/listen/lobby/mp3` | The stream, for almost every player |
-| `/listen/lobby.m3u`, `/listen/lobby.pls` | Playlist files for old players |
-| `/hls/lobby/live.m3u8` | HLS, for phones that change networks. Some seconds later than the others |
-| `/p/lobby` | Page with player and requests |
+| `/listen/main/mp3` | The stream, for almost every player |
+| `/listen/main.m3u`, `/listen/main.pls` | Playlist files for old players |
+| `/hls/main/live.m3u8` | HLS, for phones that change networks. Some seconds later than the others |
+| `/p/main` | Page with player and requests |
 
 The panel shows them under "Addresses", together with the QR code.
 
@@ -21,7 +21,7 @@ The panel shows them under "Addresses", together with the QR code.
 2. Copy the line that the panel shows into the section `[stream]` of `/etc/snapserver.conf`:
 
    ```ini
-   source = tcp://192.168.1.20:4953?name=Lobby&mode=client&sampleformat=48000:16:2
+   source = tcp://192.168.1.20:4953?name=Main&mode=client&sampleformat=48000:16:2
    ```
 
 3. Restart the Snapcast server.
@@ -66,7 +66,7 @@ Under Administration > Webhooks, RustyCast calls an address of yours when someth
   "event": "track_changed",
   "at": 1798286584,
   "server": "ee6189e4…",
-  "station": { "id": 1, "slug": "lobby", "name": "Lobby" },
+  "station": { "id": 1, "slug": "main", "name": "Main" },
   "data": {}
 }
 ```

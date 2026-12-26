@@ -1,13 +1,21 @@
 import type { ApiError } from './api'
+import { spanish } from './messages'
 import { texts } from './texts'
 
 export type Key = keyof typeof texts
-type Code = 'en' | 'es'
+/** The languages of the interface, each with its own name. */
+export const LANGUAGES = { en: 'English', es: 'Español' }
+export type Code = keyof typeof LANGUAGES
+
+const stored = localStorage.getItem('lang')
 
 class Lang {
   code = $state<Code>(
-    (localStorage.getItem('lang') as Code | null) ??
-      (navigator.language.toLowerCase().startsWith('es') ? 'es' : 'en'),
+    stored === 'en' || stored === 'es'
+      ? stored
+      : navigator.language.toLowerCase().startsWith('es')
+        ? 'es'
+        : 'en',
   )
 
   set(code: Code) {
@@ -32,8 +40,13 @@ export function has(key: string): key is Key {
 
 export function errorText(e: ApiError): string {
   const key = `error.${e.code}`
-  // Explanations of invalid input are only available in English, but better than nothing.
-  return has(key) ? t(key) : e.message.charAt(0).toUpperCase() + e.message.slice(1)
+  return has(key) ? t(key) : serverText(e.message)
+}
+
+/** An explanation of the server, which writes them in English. */
+export function serverText(message: string): string {
+  const text = lang.code === 'es' ? (spanish(message) ?? t('refused', { message })) : message
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** Name of a preset: built-in ones are translated. */

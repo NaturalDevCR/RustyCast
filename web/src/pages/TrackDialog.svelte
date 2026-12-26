@@ -4,7 +4,7 @@
   import { api, ok, send, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock } from '../lib/format'
-  import { t } from '../lib/i18n.svelte'
+  import { serverText, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Cover from '../ui/Cover.svelte'
@@ -167,7 +167,7 @@
       </Field>
       {#if track.error}
         <p class="rounded-md bg-warn-soft px-3 py-2 sm:col-span-2">
-          {t('track.failed')}: {track.error}
+          {t('track.failed')}: {serverText(track.error)}
         </p>
       {/if}
       {#if manager}

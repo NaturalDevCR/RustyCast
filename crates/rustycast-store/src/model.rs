@@ -70,7 +70,7 @@ pub struct RequestSettings {
     /// Requests that may wait at the same time.
     pub max_pending: u32,
     pub per_device_hour: u32,
-    /// Higher than the limit per device, since the guests of a hotel share one address.
+    /// Higher than the limit per device, since a whole network can share one address.
     pub per_ip_hour: u32,
 }
 
