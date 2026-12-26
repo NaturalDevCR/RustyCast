@@ -326,7 +326,7 @@ main() {
   Panel:       http://$ADDRESS:8000
   Setup code:  $CODE
   Enter:       $enter
-  Update:      $([ "$RC_TYPE" = lxc ] && echo "pct exec $RC_ID -- rustycast-update" || echo "sudo rustycast-update, inside")
+  Update:      $([ "$RC_TYPE" = lxc ] && echo "pct exec $RC_ID -- /usr/local/sbin/rustycast-update" || echo "sudo rustycast-update, inside")
 
 END
 }

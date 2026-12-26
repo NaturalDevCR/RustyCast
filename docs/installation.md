@@ -72,7 +72,7 @@ RustyCast plays MP3, FLAC, WAV, AIFF, ALAC, AAC-LC, Ogg Vorbis and Opus by itsel
 | | |
 | --- | --- |
 | Linux | `sudo rustycast-update` |
-| Proxmox container | `pct exec <ID> -- rustycast-update` |
+| Proxmox container | `pct exec <ID> -- /usr/local/sbin/rustycast-update` |
 | Docker | `docker compose pull && docker compose up -d` |
 
 On Linux and in Proxmox the update checks the download and saves the database. If the new version does not start, the previous one and its database return. `rustycast-update v0.1.0` installs a certain version.
