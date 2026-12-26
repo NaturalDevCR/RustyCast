@@ -1,0 +1,878 @@
+//! Runs complete servers and talks to them over the network.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use rustycast_server::app::{App, lock};
+use rustycast_server::config::Config;
+use rustycast_server::{backup, http, start};
+use rustycast_store::Store;
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+struct Server {
+    app: Arc<App>,
+    address: SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    runtime: tokio::runtime::Runtime,
+    dir: tempfile::TempDir,
+}
+
+/// Cookie or API key.
+#[derive(Clone, Default)]
+struct Client {
+    headers: Vec<(String, String)>,
+}
+
+struct Answer {
+    status: u16,
+    headers: ureq::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|_| panic!("{}: {}", self.status, String::from_utf8_lossy(&self.body)))
+    }
+
+    fn ok(self) -> Value {
+        assert!(
+            (200..300).contains(&self.status),
+            "{}: {}",
+            self.status,
+            String::from_utf8_lossy(&self.body)
+        );
+        if self.body.is_empty() { Value::Null } else { self.json() }
+    }
+
+    fn code(&self) -> (u16, String) {
+        (self.status, self.json()["code"].as_str().unwrap_or_default().to_owned())
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", |v| v.to_str().unwrap())
+    }
+}
+
+fn tone(path: PathBuf, hz: f32, secs: f32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let samples: Vec<u8> = (0..(secs * 48_000.0) as usize)
+        .flat_map(|i| {
+            let t = i as f32 / 48_000.0;
+            let x = (t * hz * std::f32::consts::TAU).sin() * (0.2 + 0.1 * (t * hz / 90.0).sin());
+            let s = ((x * 32_000.0) as i16).to_le_bytes();
+            [s[0], s[1], s[0], s[1]]
+        })
+        .collect();
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend_from_slice(&48_000u32.to_le_bytes());
+    wav.extend_from_slice(&192_000u32.to_le_bytes());
+    wav.extend_from_slice(b"\x04\0\x10\0data");
+    wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&samples);
+    std::fs::write(&path, wav).unwrap();
+    // As if it had been there for a while.
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+}
+
+const PASSWORD: &str = "correct horse";
+
+impl Server {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..6 {
+            let path = format!("media/Songs/Artist {i} - Song {i}.wav");
+            tone(dir.path().join(path), 200.0 + 90.0 * i as f32, 8.0 + i as f32);
+        }
+        Self::open(dir)
+    }
+
+    fn open(dir: tempfile::TempDir) -> Self {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
+        let mut config = Config::load(dir.path(), |_| None).unwrap();
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.mdns = false;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (app, address, stop, task) = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let app = App::new(config).unwrap();
+            *lock(&app.setup_code) = Some("ABCDEFGH".into());
+            start(&app).await.unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let served = http::serve(app.clone(), listener, async {
+                let _ = stopped.await;
+            });
+            let task = tokio::spawn(async move { served.await.unwrap() });
+            (app, address, stop, task)
+        });
+        Self { app, address, stop: Some(stop), task: Some(task), runtime, dir }
+    }
+
+    fn call(&self, client: &Client, method: &str, path: &str, body: impl AsRef<[u8]>) -> Answer {
+        let url = format!("http://{}{path}", self.address);
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
+            .new_agent();
+        let mut request = ureq::http::Request::builder().method(method).uri(url);
+        for (name, value) in &client.headers {
+            request = request.header(name, value);
+        }
+        let body = body.as_ref();
+        if body.first() == Some(&b'{') {
+            request = request.header("content-type", "application/json");
+        }
+        let mut answer = agent.run(request.body(body).unwrap()).unwrap();
+        let bytes = answer.body_mut().with_config().limit(1 << 30).read_to_vec().unwrap();
+        Answer { status: answer.status().as_u16(), headers: answer.headers().clone(), body: bytes }
+    }
+
+    fn api(&self, client: &Client, method: &str, path: &str, body: Value) -> Answer {
+        let body = if body.is_null() { String::new() } else { body.to_string() };
+        self.call(client, method, &format!("/api/v1{path}"), body)
+    }
+
+    /// Creates the first account.
+    fn admin(&self) -> Client {
+        let body = json!({ "code": "abcdefgh", "name": "Boss", "password": PASSWORD });
+        self.session(&self.api(&Client::default(), "POST", "/setup", body))
+    }
+
+    fn session(&self, answer: &Answer) -> Client {
+        assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
+        let cookie = answer.header("set-cookie");
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+        Client::default().with("cookie", cookie.split(';').next().unwrap()).with("x-rustycast", "1")
+    }
+
+    /// A station that plays the songs.
+    fn station(&self, admin: &Client) -> i64 {
+        self.wait("analysis", || {
+            let stats = self.api(admin, "GET", "/library", Value::Null).ok();
+            stats["tracks"] == 6 && stats["pending"] == 0
+        });
+        let id = self.api(admin, "POST", "/stations", json!({ "name": "Lobby" })).ok()["id"]
+            .as_i64()
+            .unwrap();
+        let playlist = self
+            .api(admin, "POST", &format!("/stations/{id}/playlists"), json!({ "name": "All" }))
+            .ok();
+        let path = format!("/stations/{id}/playlists/{}/folders", playlist["id"]);
+        assert_eq!(
+            self.api(admin, "PUT", &path, json!({ "folders": ["Songs"] })).ok()["tracks"],
+            6
+        );
+        self.wait("audio", || self.status(admin, id)["state"] == "playing");
+        id
+    }
+
+    fn status(&self, client: &Client, id: i64) -> Value {
+        self.api(client, "GET", &format!("/stations/{id}"), Value::Null).ok()
+    }
+
+    fn wait(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(30), "waited too long for: {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Opens a stream and returns the head of the answer and the connection.
+    fn stream(&self, path: &str, headers: &str) -> (String, TcpStream) {
+        let mut s = TcpStream::connect(self.address).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // HTTP/1.0 has no chunks, and old players use it.
+        write!(s, "GET {path} HTTP/1.0\r\nHost: x\r\n{headers}\r\n").unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            s.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        (String::from_utf8(head).unwrap(), s)
+    }
+
+    fn settings(&self, admin: &Client, change: impl Fn(&mut Value)) -> Answer {
+        let mut settings = self.api(admin, "GET", "/settings", Value::Null).ok();
+        change(&mut settings);
+        self.api(admin, "PUT", "/settings", settings)
+    }
+
+    fn shut_down(mut self) -> tempfile::TempDir {
+        let _ = self.stop.take().unwrap().send(());
+        let start = Instant::now();
+        self.runtime.block_on(self.task.take().unwrap()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(6), "stopping took {:?}", start.elapsed());
+        self.runtime.shutdown_timeout(Duration::from_secs(3));
+        self.dir
+    }
+}
+
+impl Client {
+    fn with(mut self, name: &str, value: &str) -> Self {
+        self.headers.retain(|h| h.0 != name);
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn from(self, ip: &str) -> Self {
+        self.with("x-forwarded-for", ip)
+    }
+}
+
+#[test]
+fn accounts_sessions_and_roles() {
+    let s = Server::new();
+    let nobody = Client::default();
+    let status = s.api(&nobody, "GET", "/status", Value::Null).ok();
+    assert_eq!((&status["setup_needed"], &status["account"]), (&json!(true), &Value::Null));
+    let wrong = json!({ "code": "WRONG", "name": "x", "password": PASSWORD });
+    assert_eq!(s.api(&nobody, "POST", "/setup", wrong).code(), (403, "wrong_code".into()));
+    let weak = json!({ "code": "ABCDEFGH", "name": "x", "password": "short" });
+    assert_eq!(s.api(&nobody, "POST", "/setup", weak).code(), (422, "weak_password".into()));
+    let admin = s.admin();
+    let again = json!({ "code": "ABCDEFGH", "name": "y", "password": PASSWORD });
+    assert_eq!(s.api(&nobody, "POST", "/setup", again).status, 403, "works only once");
+
+    // Another website can make the browser send the cookie, but not the header.
+    let forged = Client { headers: vec![admin.headers[0].clone()] };
+    assert_eq!(s.api(&forged, "POST", "/library/scan", Value::Null).code(), (403, "csrf".into()));
+    assert_eq!(s.api(&forged, "GET", "/library", Value::Null).status, 200);
+    assert_eq!(s.api(&admin, "POST", "/library/scan", Value::Null).status, 202);
+
+    let id = s.station(&admin);
+    let other =
+        s.api(&admin, "POST", "/stations", json!({ "name": "Pool" })).ok()["id"].as_i64().unwrap();
+    let mut clients = Vec::new();
+    for role in ["viewer", "operator", "manager"] {
+        let user = json!({ "name": role, "password": PASSWORD, "role": role, "stations": [id] });
+        assert_eq!(s.api(&admin, "POST", "/users", user).status, 201);
+        let login = s.api(&nobody, "POST", "/login", json!({ "name": role, "password": PASSWORD }));
+        clients.push(s.session(&login));
+    }
+    let key = json!({ "name": "Home Assistant", "role": "operator", "stations": null });
+    let key = s.api(&admin, "POST", "/api-keys", key).ok()["key"].as_str().unwrap().to_owned();
+    clients.push(Client::default().with("authorization", &format!("Bearer {key}")));
+
+    // What each of them may do: viewer, operator, manager, API key of an operator.
+    let sound =
+        s.api(&admin, "GET", &format!("/stations/{id}/dsp"), Value::Null).ok()["active"].clone();
+    let table: Vec<(&str, String, Value, [bool; 4])> = vec![
+        ("GET", format!("/stations/{id}"), Value::Null, [true, true, true, true]),
+        ("GET", format!("/stations/{id}/queue"), Value::Null, [true, true, true, true]),
+        (
+            "PUT",
+            format!("/stations/{id}/volume"),
+            json!({ "volume": 0.5 }),
+            [false, true, true, true],
+        ),
+        ("POST", format!("/stations/{id}/skip"), Value::Null, [false, true, true, true]),
+        ("GET", format!("/stations/{id}/listeners"), Value::Null, [false, true, true, true]),
+        (
+            "PUT",
+            format!("/stations/{id}/dsp"),
+            json!({ "settings": sound, "save": false }),
+            [false, false, true, false],
+        ),
+        (
+            "POST",
+            format!("/stations/{id}/playlists"),
+            json!({ "name": "New" }),
+            [false, false, true, false],
+        ),
+        ("POST", "/folders".into(), json!({ "path": "New" }), [false, false, true, false]),
+        ("GET", format!("/stations/{id}/access"), Value::Null, [false; 4]),
+        ("GET", "/users".into(), Value::Null, [false; 4]),
+        ("GET", "/settings".into(), Value::Null, [false; 4]),
+        ("GET", "/webhooks".into(), Value::Null, [false; 4]),
+        ("POST", "/backups".into(), Value::Null, [false; 4]),
+        ("DELETE", format!("/stations/{id}"), Value::Null, [false; 4]),
+    ];
+    for (method, path, body, allowed) in table {
+        for (client, allowed) in clients.iter().zip(allowed) {
+            let status = s.api(client, method, &path, body.clone()).status;
+            assert_eq!(status < 300, allowed, "{method} {path}: {status}");
+            assert!(allowed || status == 403, "{method} {path}: {status}");
+        }
+        assert_eq!(s.api(&nobody, method, &path, body).status, 401, "{method} {path}");
+    }
+    // Stations of others are invisible.
+    assert_eq!(s.api(&clients[2], "GET", &format!("/stations/{other}"), Value::Null).status, 404);
+    assert_eq!(
+        s.api(&clients[2], "GET", "/stations", Value::Null).ok().as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        s.api(&clients[3], "GET", "/stations", Value::Null).ok().as_array().unwrap().len(),
+        2
+    );
+
+    // Changing the password ends other sessions.
+    let change = json!({ "current": PASSWORD, "new": "battery staple" });
+    let answer = s.api(&clients[2], "PUT", "/password", change);
+    assert_eq!(s.api(&clients[2], "GET", "/library", Value::Null).status, 401);
+    let renewed = s.session(&answer);
+    assert_eq!(s.api(&renewed, "GET", "/library", Value::Null).status, 200);
+    assert_eq!(s.api(&renewed, "POST", "/logout", Value::Null).status, 204);
+    assert_eq!(s.api(&renewed, "GET", "/library", Value::Null).status, 401);
+
+    // Guessing gets slow.
+    let guess = json!({ "name": "Boss", "password": "guess guess" });
+    let results: Vec<u16> =
+        (0..12).map(|_| s.api(&nobody, "POST", "/login", guess.clone()).status).collect();
+    assert_eq!((results[0], results[11]), (401, 429));
+    let right = json!({ "name": "Boss", "password": PASSWORD });
+    assert_eq!(s.api(&nobody, "POST", "/login", right).status, 429);
+    s.shut_down();
+}
+
+/// Every way to audio and to information about a station goes through the same rules.
+#[test]
+fn rules_apply_to_every_route() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    assert_eq!(s.settings(&admin, |v| v["trusted_proxies"] = json!(["127.0.0.1"])).status, 200);
+    let access = |v: Value| s.api(&admin, "PUT", &format!("/stations/{id}/access"), v);
+    let outputs = ["mp3", "opus"];
+    s.wait("HLS", || {
+        s.call(&Client::default(), "GET", "/hls/lobby/mp3/index.m3u8", "").status == 200
+    });
+
+    let routes = |query: &str| {
+        let client = Client::default().from("203.0.113.5");
+        let text = |a: Answer| String::from_utf8(a.body).unwrap();
+        // Known only to somebody who got a playlist earlier.
+        let playlist = {
+            let live = s.app.live(id).unwrap();
+            live.engine().unwrap().hls("mp3").unwrap().playlist("").unwrap()
+        };
+        let segment = playlist.lines().rfind(|l| l.ends_with(".mp3")).unwrap().to_owned();
+        let mut result = Vec::new();
+        for o in outputs {
+            let (head, _) =
+                s.stream(&format!("/listen/lobby/{o}{query}"), "X-Forwarded-For: 203.0.113.5\r\n");
+            result.push(head.split(' ').nth(1).unwrap().parse::<u16>().unwrap());
+        }
+        for path in [
+            "/listen/lobby.m3u".to_owned(),
+            "/listen/lobby.pls".into(),
+            "/hls/lobby/live.m3u8".into(),
+            "/hls/lobby/mp3/index.m3u8".into(),
+            format!("/hls/lobby/mp3/{segment}"),
+            "/api/v1/public/lobby".into(),
+            "/api/v1/public/lobby/requests".into(),
+        ] {
+            let answer = s.call(&client, "GET", &format!("{path}{query}"), "");
+            result.push(answer.status);
+            if answer.status == 200 && !query.is_empty() && path.ends_with(".m3u8") {
+                assert!(text(answer).contains("?token=s3cret"), "{path} must pass the token on");
+            }
+        }
+        result
+    };
+    let all = |status: u16| vec![status; 9];
+    assert_eq!(routes(""), all(200));
+
+    access(json!({ "policy": { "exclusive": true, "allow": ["10.0.0.0/8"] } })).ok();
+    assert_eq!(routes(""), all(403), "only listed addresses");
+    access(json!({ "policy": { "exclusive": true, "allow": ["203.0.113.0/24"] } })).ok();
+    assert_eq!(routes(""), all(200));
+    access(json!({ "policy": { "block": ["203.0.113.5"] } })).ok();
+    assert_eq!(routes(""), all(403), "blocked address");
+    access(json!({ "token": "s3cret" })).ok();
+    assert_eq!(routes(""), all(403), "token missing");
+    assert_eq!(routes("?token=wrong"), all(403));
+    assert_eq!(routes("?token=s3cret"), all(200));
+    // Without a database, the country is unknown, and unknown countries are not on a list.
+    access(json!({ "policy": { "country_mode": "allow", "countries": ["ES"] } })).ok();
+    assert_eq!(routes(""), all(403));
+    let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok();
+    assert!(alerts.as_array().unwrap().iter().any(|a| a["kind"] == "geoip_missing"));
+    assert_eq!(access(json!({ "policy": { "allow": ["everybody"] } })).status, 422);
+
+    // Somebody who listens is disconnected as soon as the rules forbid it.
+    access(json!({})).ok();
+    let (_, mut stream) = s.stream("/listen/lobby/mp3", "X-Forwarded-For: 203.0.113.9\r\n");
+    s.wait("listener", || s.status(&admin, id)["listeners"] == 1);
+    access(json!({ "policy": { "block": ["203.0.113.9"] } })).ok();
+    let mut rest = Vec::new();
+    stream.read_to_end(&mut rest).unwrap();
+    s.wait("no listener", || s.status(&admin, id)["listeners"] == 0);
+
+    // Limits
+    access(json!({ "max_listeners": 2, "max_listeners_per_ip": 1 })).ok();
+    let head = |ip: &str| s.stream("/listen/lobby/mp3", &format!("X-Forwarded-For: {ip}\r\n"));
+    let (one, _keep) = head("198.51.100.1");
+    let (same, _) = head("198.51.100.1");
+    let (two, _keep2) = head("198.51.100.2");
+    let (three, _) = head("198.51.100.3");
+    let ok = |h: &str| h.starts_with("HTTP/1.0 200");
+    assert_eq!([ok(&one), ok(&same), ok(&two), ok(&three)], [true, false, true, false]);
+    s.shut_down();
+}
+
+#[test]
+fn panel_rules_and_proxies() {
+    let s = Server::new();
+    let admin = s.admin();
+    s.station(&admin);
+    // A header from somebody who is not a declared proxy changes nothing, but causes a hint.
+    let liar = admin.clone().from("8.8.8.8");
+    let rules = json!({ "exclusive": true, "allow": ["127.0.0.0/8", "192.168.0.0/16"] });
+    assert_eq!(s.settings(&liar, |v| v["panel_access"] = rules.clone()).status, 200);
+    assert_eq!(s.api(&liar, "GET", "/library", Value::Null).status, 200);
+    let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok();
+    assert!(alerts.as_array().unwrap().iter().any(|a| a["kind"] == "undeclared_proxy"));
+
+    assert_eq!(s.settings(&admin, |v| v["trusted_proxies"] = json!(["127.0.0.1"])).status, 200);
+    let outside = Client::default().from("8.8.8.8");
+    let inside = Client::default().from("8.8.8.8, 192.168.1.7");
+    for path in ["/", "/api/v1/status", "/api/v1/openapi.json", "/api/v1/events", "/stations"] {
+        assert_eq!(s.call(&outside, "GET", path, "").status, 403, "{path}");
+        assert_ne!(s.call(&inside, "GET", path, "").status, 403, "{path}");
+    }
+    // Listeners are not affected.
+    assert_eq!(s.call(&outside, "GET", "/api/v1/public/lobby", "").status, 200);
+    assert_eq!(s.call(&outside, "GET", "/healthz", "").status, 200);
+    // Nobody can lock themselves out.
+    let mine = admin.clone().from("192.168.1.7");
+    let lockout = s.settings(&mine, |v| v["panel_access"]["allow"] = json!(["10.0.0.0/8"]));
+    assert_eq!(lockout.code(), (409, "lockout".into()));
+    let everybody = s.settings(&mine, |v| v["trusted_proxies"] = json!(["0.0.0.0/0"]));
+    assert_eq!(everybody.status, 422);
+
+    // Addresses are correct behind a proxy with HTTPS.
+    let https =
+        outside.with("x-forwarded-proto", "https").with("x-forwarded-host", "radio.example.com");
+    let m3u = String::from_utf8(s.call(&https, "GET", "/listen/lobby.m3u", "").body).unwrap();
+    assert!(m3u.contains("\nhttps://radio.example.com/listen/lobby/mp3\n"), "{m3u}");
+    let login = json!({ "name": "Boss", "password": PASSWORD });
+    let https = https.from("192.168.1.8");
+    assert!(s.api(&https, "POST", "/login", login).header("set-cookie").contains("; Secure"));
+    s.shut_down();
+}
+
+#[test]
+fn streams_carry_audio_and_titles() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let (head, mut stream) = s.stream("/listen/lobby/mp3", "Icy-MetaData: 1\r\n");
+    assert!(head.contains("icy-metaint: 16000") && head.contains("icy-name: Lobby"), "{head}");
+    let mut block = vec![0; 16_001];
+    stream.read_exact(&mut block).unwrap();
+    assert!(block.windows(2).any(|w| w[0] == 0xFF && w[1] & 0xE0 == 0xE0), "MP3 frames");
+    let mut title = vec![0; block[16_000] as usize * 16];
+    stream.read_exact(&mut title).unwrap();
+    let title = String::from_utf8(title).unwrap();
+    assert!(title.starts_with("StreamTitle='Artist ") && title.contains(" - Song "), "{title}");
+
+    let (_, mut opus) = s.stream("/listen/lobby/opus", "");
+    let mut start = [0; 4];
+    opus.read_exact(&mut start).unwrap();
+    assert_eq!(&start, b"OggS");
+    drop((stream, opus));
+
+    // Raw audio for Snapcast: real time, 48 kHz, 16 bit, stereo.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let pcm = |allow: &str| json!({ "pcm": { "enabled": true, "port": port, "allow": [allow] } });
+    let path = format!("/stations/{id}/access");
+    let open = json!({ "pcm": { "enabled": true, "port": port, "allow": [] } });
+    assert_eq!(s.api(&admin, "PUT", &path, open).status, 422, "never open to everybody");
+    s.api(&admin, "PUT", &path, pcm("127.0.0.1")).ok();
+    let mut raw = None;
+    s.wait("raw audio", || {
+        raw = TcpStream::connect(("127.0.0.1", port)).ok();
+        raw.is_some()
+    });
+    let mut raw = raw.unwrap();
+    raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut second = vec![0; 192_000];
+    raw.read_exact(&mut second).unwrap();
+    let began = Instant::now();
+    raw.read_exact(&mut second).unwrap();
+    raw.read_exact(&mut second).unwrap();
+    let took = began.elapsed().as_secs_f32();
+    assert!((1.7..2.3).contains(&took), "two seconds of audio took {took}");
+    assert!(second.chunks(2).any(|b| i16::from_le_bytes([b[0], b[1]]).abs() > 1000));
+    s.api(&admin, "PUT", &path, pcm("10.0.0.1")).ok();
+    s.wait("refusal", || {
+        let Ok(mut c) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.read(&mut [0; 16]).map_or(true, |n| n == 0)
+    });
+
+    // A paused station keeps its listeners.
+    let (_, mut stream) = s.stream("/listen/lobby/mp3", "");
+    let paused = s.api(&admin, "POST", &format!("/stations/{id}/pause"), Value::Null).ok();
+    assert_eq!(paused["paused"], true);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut data = vec![0; 100_000];
+    stream.read_exact(&mut data).unwrap();
+    s.shut_down();
+}
+
+#[test]
+fn events_arrive_over_the_websocket() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let connect = |origin: Option<&str>, meters: bool| {
+        let query = if meters { format!("?meters={id}") } else { String::new() };
+        let mut request =
+            format!("ws://{}/api/v1/events{query}", s.address).into_client_request().unwrap();
+        request.headers_mut().insert("cookie", admin.headers[0].1.parse().unwrap());
+        if let Some(origin) = origin {
+            request.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        s.runtime.block_on(tokio_tungstenite::connect_async(request)).map(|c| c.0)
+    };
+    assert!(connect(Some("https://evil.example"), false).is_err(), "other websites are refused");
+    let mut socket = connect(Some(&format!("http://{}", s.address)), true).unwrap();
+    let mut next = |kind: &str| {
+        for _ in 0..200 {
+            let message = s.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+            });
+            if let Ok(v) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default())
+                && v["type"] == kind
+            {
+                return v;
+            }
+        }
+        panic!("no event of type {kind}");
+    };
+    assert_eq!(next("hello")["stations"][0]["name"], "Lobby");
+    assert!(next("meters")["meters"]["output"].is_object() || next("meters")["meters"].is_object());
+    s.api(&admin, "PUT", &format!("/stations/{id}/volume"), json!({ "volume": 0.25 })).ok();
+    let mut volume = next("station")["station"]["volume"].clone();
+    while volume != 0.25 {
+        volume = next("station")["station"]["volume"].clone();
+    }
+    let track = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0]["id"].clone();
+    let path = format!("/stations/{id}/queue");
+    s.api(&admin, "POST", &path, json!({ "track": track })).ok();
+    next("queue");
+    let queue = s.api(&admin, "GET", &path, Value::Null).ok();
+    assert_eq!((&queue[0]["track"], &queue[0]["source"]["type"]), (&track, &json!("queue")));
+    let current = s.status(&admin, id)["now"]["history"].as_i64().unwrap();
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("the queued track", || {
+        let now = &s.status(&admin, id)["now"];
+        now["history"].as_i64().unwrap_or(0) > current && now["track"] == track
+    });
+    let history = s.api(&admin, "GET", &format!("/stations/{id}/history"), Value::Null).ok();
+    assert_eq!((&history[0]["track"], &history[1]["ending"]), (&track, &json!("skipped")));
+    s.shut_down();
+}
+
+#[test]
+fn uploads_continue_and_files_are_managed() {
+    let s = Server::new();
+    let admin = s.admin();
+    s.station(&admin);
+    let source = s.dir.path().join("upload.wav");
+    tone(source.clone(), 1234.0, 9.0);
+    let data = std::fs::read(source).unwrap();
+
+    let begin = |folder: &str, name: &str| {
+        s.api(
+            &admin,
+            "POST",
+            "/uploads",
+            json!({ "folder": folder, "name": name, "size": data.len() }),
+        )
+    };
+    assert_eq!(begin("../..", "x.wav").status, 422);
+    assert_eq!(begin("", "virus.exe").status, 415);
+    let id = begin("New/Deep", "../X - Y.wav").ok()["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/uploads/{id}");
+    let half = data.len() / 2;
+    let first = s.call(&admin, "PATCH", &format!("{path}?offset=0"), &data[..half]);
+    assert_eq!(first.ok()["offset"], half);
+    assert_eq!(s.call(&admin, "PATCH", &format!("{path}?offset=0"), &data[..half]).status, 409);
+    assert_eq!(s.call(&admin, "GET", &path, "").ok()["offset"], half);
+    let done = s.call(&admin, "PATCH", &format!("{path}?offset={half}"), &data[half..]).ok();
+    let track = done["track"].as_i64().unwrap();
+    let get = |id: i64| s.api(&admin, "GET", &format!("/tracks/{id}"), Value::Null).ok();
+    assert_eq!(get(track)["path"], "New/Deep/_X - Y.wav");
+    assert_eq!(get(track)["artist"], "X");
+
+    // Tags end up in the file, and the file stays the same track.
+    let tags = json!({ "title": "Título", "artist": "Ella", "year": "1999" });
+    assert_eq!(
+        s.api(&admin, "PUT", &format!("/tracks/{track}/tags"), tags).ok()["title"],
+        "Título"
+    );
+    let media = s.dir.path().join("media");
+    let relative = get(track)["path"].as_str().unwrap().to_owned();
+    assert_eq!(
+        rustycast_media::Tags::read(&media.join(&relative)).unwrap().artist.as_deref(),
+        Some("Ella")
+    );
+    let found = s.api(&admin, "GET", "/tracks?search=titul", Value::Null).ok();
+    assert_eq!(found["total"], 1, "search ignores accents");
+
+    // Cue points
+    s.wait("analysis", || get(track)["analysis"] == "ready" || get(track)["duration"].is_number());
+    let cue = |v: Value| s.api(&admin, "PUT", &format!("/tracks/{track}/cue"), v);
+    assert_eq!(cue(json!({ "cue_in": 5.0, "cue_out": 2.0 })).status, 422);
+    assert_eq!(
+        cue(json!({ "cue_in": 1.0, "cue_out": 7.0, "mix_at": 6.0 })).ok()["manual"]["cue_in"],
+        1.0
+    );
+
+    // Listening in the browser needs ranges.
+    let part = s.call(
+        &admin.clone().with("range", "bytes=0-3"),
+        "GET",
+        &format!("/api/v1/tracks/{track}/audio"),
+        "",
+    );
+    assert_eq!((part.status, &part.body[..]), (206, &b"RIFF"[..]));
+
+    // Moving, deleting and restoring
+    let ids = json!({ "tracks": [track] });
+    s.api(&admin, "POST", "/tracks/move", json!({ "tracks": [track], "folder": "Songs" })).ok();
+    assert!(get(track)["path"].as_str().unwrap().starts_with("Songs/"));
+    s.api(&admin, "POST", "/folders/rename", json!({ "from": "Songs", "to": "Música" })).ok();
+    let path = get(track)["path"].as_str().unwrap().to_owned();
+    assert!(path.starts_with("Música/") && media.join(&path).exists());
+    s.api(&admin, "POST", "/tracks/trash", ids.clone()).ok();
+    assert!(!media.join(&path).exists() && get(track)["trashed_at"].is_number());
+    s.api(&admin, "POST", "/tracks/restore", ids.clone()).ok();
+    assert!(media.join(&path).exists());
+    assert_eq!(get(track)["path"], path.as_str());
+    s.api(&admin, "POST", "/tracks/trash", ids.clone()).ok();
+    s.api(&admin, "POST", "/tracks/purge", ids).ok();
+    assert_eq!(s.api(&admin, "GET", &format!("/tracks/{track}"), Value::Null).status, 404);
+    assert_eq!(std::fs::read_dir(s.dir.path().join("trash")).unwrap().count(), 0);
+    let folders = s.api(&admin, "GET", "/folders", Value::Null).ok();
+    assert!(
+        folders.as_array().unwrap().iter().any(|f| f["path"] == "New/Deep"),
+        "empty folders are shown"
+    );
+    assert_eq!(s.api(&admin, "POST", "/folders/delete", json!({ "path": "Música" })).status, 409);
+    assert_eq!(s.api(&admin, "POST", "/folders/delete", json!({ "path": "New/Deep" })).status, 204);
+    s.shut_down();
+}
+
+#[test]
+fn changes_on_disk_are_noticed_and_a_missing_disk_harms_nothing() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let media = s.dir.path().join("media");
+    let stats = || s.api(&admin, "GET", "/library", Value::Null).ok();
+    let tracks = || s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"].clone();
+    let before = tracks()[0].clone();
+
+    // Renamed outside of the panel: still the same track.
+    let old = media.join(before["path"].as_str().unwrap());
+    std::fs::rename(old, media.join("renamed.wav")).unwrap();
+    let after = || s.api(&admin, "GET", &format!("/tracks/{}", before["id"]), Value::Null).ok();
+    s.wait("rename", || after()["path"] == "renamed.wav");
+    assert_eq!((&stats()["tracks"], &stats()["missing"]), (&json!(6), &json!(0)));
+
+    // The disk disappears and comes back.
+    std::fs::rename(&media, s.dir.path().join("unmounted")).unwrap();
+    std::fs::create_dir(&media).unwrap();
+    s.app.scan.notify();
+    s.wait("alert", || {
+        let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok();
+        alerts.as_array().unwrap().iter().any(|a| a["kind"] == "media_unavailable")
+    });
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        (&stats()["tracks"], &stats()["missing"]),
+        (&json!(6), &json!(0)),
+        "nothing is forgotten"
+    );
+    std::fs::remove_dir(&media).unwrap();
+    std::fs::rename(s.dir.path().join("unmounted"), &media).unwrap();
+    s.app.scan.notify();
+    s.wait("playing again", || s.status(&admin, id)["state"] == "playing");
+
+    // A deleted file is marked, and recovers when it returns.
+    std::fs::rename(media.join("renamed.wav"), s.dir.path().join("away.wav")).unwrap();
+    s.wait("missing", || stats()["missing"] == 1);
+    std::fs::rename(s.dir.path().join("away.wav"), media.join("renamed.wav")).unwrap();
+    s.wait("return", || stats()["missing"] == 0);
+    s.shut_down();
+}
+
+#[test]
+fn guests_request_songs_within_limits() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let guest = Client::default();
+    let post = |c: &Client, track: &Value| {
+        s.api(c, "POST", "/public/lobby/requests", json!({ "track": track }))
+    };
+    assert_eq!(
+        s.api(&guest, "GET", "/public/lobby/tracks", Value::Null).status,
+        404,
+        "off by default"
+    );
+
+    let mut station = s.api(&admin, "GET", &format!("/stations/{id}/settings"), Value::Null).ok();
+    station["settings"]["requests"] = json!({ "enabled": true, "moderated": true, "per_device_hour": 2, "per_ip_hour": 3, "songs_between": 0 });
+    s.api(&admin, "PUT", &format!("/stations/{id}/settings"), station.clone()).ok();
+    let page = s.api(&guest, "GET", "/public/lobby", Value::Null).ok();
+    assert_eq!((&page["requests"], &page["requests_open"]), (&json!(true), &json!(true)));
+    let playing = page["now"]["id"].clone();
+    let list = s.api(&guest, "GET", "/public/lobby/tracks?search=song", Value::Null).ok();
+    let free: Vec<Value> = list["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .filter(|t| *t != playing)
+        .collect();
+    assert_eq!(free.len(), 5);
+
+    assert_eq!(post(&guest, &free[0]).code(), (409, "cookies_needed".into()));
+    let device = || {
+        let answer = s.api(&guest, "GET", "/public/lobby/requests", Value::Null);
+        Client::default().with("cookie", answer.header("set-cookie").split(';').next().unwrap())
+    };
+    let (one, two) = (device(), device());
+    assert_eq!(post(&one, &playing).code().1, "track_played");
+    assert_eq!(post(&one, &free[0]).ok()["status"], "pending");
+    assert_eq!(post(&two, &free[0]).code().1, "already_waiting");
+    assert_eq!(post(&one, &free[1]).status, 201);
+    assert_eq!(post(&one, &free[2]).code().1, "limit_reached", "per device");
+    assert_eq!(post(&two, &free[2]).status, 201);
+    assert_eq!(post(&two, &free[3]).code().1, "limit_reached", "per address");
+    assert_eq!(post(&two, &json!(99_999)).status, 404);
+
+    // Nothing plays before somebody approves it.
+    let open =
+        s.api(&admin, "GET", &format!("/stations/{id}/requests?open=true"), Value::Null).ok();
+    assert_eq!(open.as_array().unwrap().len(), 3);
+    let request =
+        open.as_array().unwrap().iter().find(|r| r["track"] == free[0]).unwrap()["id"].clone();
+    let decide = |id_: &Value, what: &str| {
+        s.api(&admin, "POST", &format!("/stations/{id}/requests/{id_}/{what}"), Value::Null)
+    };
+    decide(&request, "approve").ok();
+    s.wait("approved request in the queue", || {
+        let queue = s.api(&admin, "GET", &format!("/stations/{id}/queue"), Value::Null).ok();
+        queue[0]["track"] == free[0] && queue[0]["source"]["type"] == "request"
+    });
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("the request", || s.status(&admin, id)["now"]["track"] == free[0]);
+    let mine = s.api(&one, "GET", "/public/lobby/requests", Value::Null).ok();
+    let mine = mine.as_array().unwrap().iter().find(|r| r["id"] == request).unwrap();
+    assert_eq!(mine["status"], "playing");
+    assert_eq!(decide(&request, "reject").status, 409, "too late");
+
+    // Without a public page, there is nothing to see.
+    station["settings"]["public_page"] = json!(false);
+    s.api(&admin, "PUT", &format!("/stations/{id}/settings"), station).ok();
+    assert_eq!(s.api(&guest, "GET", "/public/lobby", Value::Null).status, 404);
+    s.shut_down();
+}
+
+#[test]
+fn webhooks_are_signed_and_backups_can_be_restored() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    // Receives one request per connection.
+    let receiver = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", receiver.local_addr().unwrap());
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in receiver.incoming() {
+            let mut stream = stream.unwrap();
+            let mut data = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                data.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&data).into_owned();
+                let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                    let length = head.lines().find_map(|l| {
+                        l.to_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(|v| v.parse::<usize>().unwrap())
+                    });
+                    body.len() >= length.unwrap_or(0)
+                });
+                if n == 0 || complete {
+                    let _ = sender.send(text);
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let bad = json!({ "name": "x", "url": "file:///etc/passwd", "events": ["alert"] });
+    assert_eq!(s.api(&admin, "POST", "/webhooks", bad).status, 422);
+    let hook = json!({ "name": "HA", "url": url, "events": ["track_changed"] });
+    let hook = s.api(&admin, "POST", "/webhooks", hook).ok();
+    s.api(&admin, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    let request = received.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (head, body) = request.split_once("\r\n\r\n").unwrap();
+    let body: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        (&body["event"], &body["station"]["slug"]),
+        (&json!("track_changed"), &json!("lobby"))
+    );
+    assert!(head.to_lowercase().contains("x-rustycast-signature: sha256="));
+    s.wait("result", || {
+        let list = s.api(&admin, "GET", "/webhooks", Value::Null).ok();
+        list[0]["last_status"].as_str().is_some_and(|t| t.starts_with("204"))
+    });
+    let test = s.api(&admin, "POST", &format!("/webhooks/{}/test", hook["id"]), Value::Null).ok();
+    assert_eq!(test["ok"], true);
+
+    // History as a table
+    let csv = s.call(&admin, "GET", &format!("/api/v1/stations/{id}/history.csv"), "");
+    let text = String::from_utf8(csv.body).unwrap();
+    assert!(text.lines().count() >= 3 && text.contains(",Artist "), "{text}");
+
+    let info = s.api(&admin, "POST", "/backups", Value::Null).ok();
+    let name = info["name"].as_str().unwrap().to_owned();
+    assert_eq!(s.call(&admin, "GET", "/api/v1/backups/..%2Frustycast.db", "").status, 404);
+    let copy = s.call(&admin, "GET", &format!("/api/v1/backups/{name}"), "");
+    assert!(copy.body.starts_with(b"SQLite format 3"));
+    s.api(&admin, "DELETE", &format!("/stations/{id}"), Value::Null).ok();
+    assert_eq!(s.call(&Client::default(), "GET", "/listen/lobby/mp3", "").status, 404);
+    let config = s.app.config.clone();
+    let dir = s.shut_down();
+
+    backup::restore(&config, &config.backup_dir().join(name)).unwrap();
+    assert_eq!(Store::open(config.database()).unwrap().stations().unwrap().len(), 1);
+    let s = Server::open(dir);
+    s.wait("restored station", || {
+        s.call(&Client::default(), "GET", "/api/v1/public/lobby", "").status == 200
+            && s.call(&Client::default(), "GET", "/api/v1/public/lobby", "").json()["state"]
+                == "playing"
+    });
+    s.shut_down();
+}

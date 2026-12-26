@@ -769,15 +769,18 @@ impl Live {
     pub fn upcoming(&self, count: usize) -> ApiResult<Vec<UpcomingTrack>> {
         let app = self.app().ok_or_else(ApiError::not_found)?;
         let mut at = Timestamp::now();
+        let mut on_air = None;
         if let Some(current) = &*lock(&self.current)
             && let Some(engine) = self.engine()
         {
+            on_air = Some(current.instance);
             let left = current.now.duration.unwrap_or(0.0) - engine.now().borrow().position;
             at += jiff::SignedDuration::from_millis((left.clamp(0.0, 36_000.0) * 1000.0) as i64);
         }
         let (planned, names) = self.with_program(&app, |p| {
             let mut planned = Vec::new();
             if let Some((instance, _)) = &p.prepared
+                && Some(*instance) != on_air
                 && let Some((_, play)) = lock(&self.plays).iter().find(|(i, _)| i == instance)
             {
                 planned.push((at, play.decision));
@@ -807,7 +810,7 @@ impl Live {
                 track: d.track,
                 title: track.title,
                 artist: track.artist,
-                seconds: d.seconds as f64,
+                seconds: (d.seconds as f64 * 10.0).round() / 10.0,
                 source: d.source,
                 playlist: d
                     .source
