@@ -34,6 +34,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(resume))
         .routes(routes!(volume))
         .routes(routes!(set_manual, end_manual))
+        .routes(routes!(set_mood, end_mood))
         .routes(routes!(dsp, set_dsp))
         .routes(routes!(apply_preset))
         .routes(routes!(presets, save_preset))
@@ -400,6 +401,51 @@ async fn end_manual(
     .await
 }
 
+#[derive(Deserialize, ToSchema)]
+struct Mood {
+    /// One of the `moods` of the station.
+    mood: String,
+}
+
+async fn change_mood(
+    app: Arc<App>,
+    auth: Auth,
+    id: i64,
+    mood: Option<String>,
+) -> ApiResult<Json<StationStatus>> {
+    auth.station(Role::Operator, id)?;
+    app.blocking(move |a| {
+        let live = live(a, id)?;
+        live.set_mood(mood.as_deref())?;
+        auth.audit(a, "station.mood", mood.unwrap_or_default());
+        Ok::<_, ApiError>(Json(live.status()))
+    })
+    .await
+}
+
+/// Leave out the playlists of other moods. Heard from the next track on.
+#[utoipa::path(put, path = "/stations/{station}/mood", tag = "control", params(("station" = i64, Path)),
+    responses((status = OK, body = StationStatus)))]
+async fn set_mood(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<Mood>,
+) -> ApiResult<Json<StationStatus>> {
+    change_mood(app, auth, id, Some(body.mood)).await
+}
+
+/// Use the playlists of all moods.
+#[utoipa::path(delete, path = "/stations/{station}/mood", tag = "control", params(("station" = i64, Path)),
+    responses((status = OK, body = StationStatus)))]
+async fn end_mood(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<StationStatus>> {
+    change_mood(app, auth, id, None).await
+}
+
 #[derive(Serialize, ToSchema)]
 struct Sound {
     /// In use now, which can come from the schedule.
@@ -526,6 +572,7 @@ async fn save_preset(
         .blocking(move |a| -> ApiResult<_> {
             let id = a.store.save_preset(&name, &body.settings)?;
             a.lives().iter().for_each(|l| l.refresh_sound());
+            a.emit(Event::Presets);
             Ok(id)
         })
         .await?;
@@ -551,7 +598,9 @@ async fn delete_preset(
         if a.store.is_preset_used(&id.to_string())? {
             return Err(ApiError::conflict("a playlist uses this preset"));
         }
-        Ok(a.store.delete_preset(id)?)
+        a.store.delete_preset(id)?;
+        a.emit(Event::Presets);
+        Ok(())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

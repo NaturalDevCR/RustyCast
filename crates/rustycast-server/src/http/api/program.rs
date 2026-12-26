@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use jiff::Timestamp;
-use rustycast_scheduler::{PlaylistKind, StepContent};
+use rustycast_scheduler::{PlaylistKind, StepContent, same_mood};
 use rustycast_store::{
     Clockwheel, ClockwheelSettings, HistoryEntry, Playlist, PlaylistEntry, PlaylistSettings,
     RequestStatus, Role, SongRequest,
@@ -26,6 +26,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(playlists, create_playlist))
         .routes(routes!(update_playlist, delete_playlist))
+        .routes(routes!(set_enabled))
         .routes(routes!(set_folders))
         .routes(routes!(unlink))
         .routes(routes!(entries, add_tracks))
@@ -83,8 +84,24 @@ fn check_playlist(s: &PlaylistSettings) -> ApiResult<()> {
     if !(-100..=100).contains(&s.priority) {
         return Err(ApiError::invalid("the priority goes from -100 to 100"));
     }
+    if s.moods.len() > 20 || s.moods.iter().any(|m| m.chars().count() > 40) {
+        return Err(ApiError::invalid("a playlist has up to 20 moods of up to 40 characters"));
+    }
     check_color(&s.color)?;
     check_windows(&s.windows)
+}
+
+/// Leaves out empty and repeated names.
+fn clean_moods(s: &mut PlaylistSettings) {
+    let mut moods: Vec<String> = Vec::new();
+    for mood in &s.moods {
+        let mood = mood.split(|c: char| c.is_whitespace() || c.is_control());
+        let mood = mood.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        if !mood.is_empty() && !moods.iter().any(|m| same_mood(m, &mood)) {
+            moods.push(mood);
+        }
+    }
+    s.moods = moods;
 }
 
 /// Needs the database, unlike [`check_playlist`].
@@ -120,10 +137,11 @@ async fn create_playlist(
     State(app): State<Arc<App>>,
     auth: Auth,
     Path(id): Path<i64>,
-    Json(body): Json<NewPlaylist>,
+    Json(mut body): Json<NewPlaylist>,
 ) -> ApiResult<(StatusCode, Json<Playlist>)> {
     auth.station(Role::Manager, id)?;
     let name = valid_name(&body.name)?.to_owned();
+    clean_moods(&mut body.settings);
     check_playlist(&body.settings)?;
     let playlist = app
         .blocking(move |a| -> ApiResult<_> {
@@ -151,22 +169,27 @@ async fn create_playlist(
 async fn change_playlist(
     app: Arc<App>,
     auth: Auth,
+    role: Role,
     (station, id): (i64, i64),
     action: &'static str,
     f: impl FnOnce(&App) -> ApiResult<()> + Send + 'static,
 ) -> ApiResult<Json<Playlist>> {
-    auth.station(Role::Manager, station)?;
+    auth.station(role, station)?;
     app.blocking(move |a| {
         playlist_of(a, station, id)?;
         f(a)?;
         let playlist = a.store.playlist(id)?;
         auth.audit(a, action, &playlist.name);
+        let live = live(a, station)?;
+        if !playlist.enabled && live.status().manual.is_some_and(|m| m.playlist == id) {
+            live.set_manual(None)?;
+        }
         if playlist.shared_with.is_empty() {
-            live(a, station)?.invalidate();
+            live.invalidate();
         } else {
             a.library_changed();
         }
-        live(a, station)?.refresh_sound();
+        live.refresh_sound();
         Ok::<_, ApiError>(Json(playlist))
     })
     .await
@@ -179,7 +202,7 @@ async fn change_tracks(
     ids: (i64, i64),
     f: impl FnOnce(&App) -> ApiResult<()> + Send + 'static,
 ) -> ApiResult<Json<Playlist>> {
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
+    change_playlist(app, auth, Role::Manager, ids, "playlist.update", move |a| {
         if a.store.playlist(ids.1)?.source.is_some() {
             return Err(ApiError::conflict("this playlist plays the tracks of another one"));
         }
@@ -197,7 +220,7 @@ async fn unlink(
     auth: Auth,
     Path(ids): Path<(i64, i64)>,
 ) -> ApiResult<Json<Playlist>> {
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
+    change_playlist(app, auth, Role::Manager, ids, "playlist.update", move |a| {
         Ok(a.store.unlink_playlist(ids.1)?)
     })
     .await
@@ -209,13 +232,34 @@ async fn update_playlist(
     State(app): State<Arc<App>>,
     auth: Auth,
     Path(ids): Path<(i64, i64)>,
-    Json(body): Json<PlaylistBody>,
+    Json(mut body): Json<PlaylistBody>,
 ) -> ApiResult<Json<Playlist>> {
     let name = valid_name(&body.name)?.to_owned();
+    clean_moods(&mut body.settings);
     check_playlist(&body.settings)?;
-    change_playlist(app, auth, ids, "playlist.update", move |a| {
+    change_playlist(app, auth, Role::Manager, ids, "playlist.update", move |a| {
         check_preset(a, &body.settings)?;
         Ok(a.store.update_playlist(ids.1, &name, body.enabled, &body.settings)?)
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct Enabled {
+    enabled: bool,
+}
+
+/// Turn a playlist on or off, and leave everything else as it is.
+#[utoipa::path(put, path = "/stations/{station}/playlists/{playlist}/enabled", tag = "playlists",
+    params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Playlist)))]
+async fn set_enabled(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(ids): Path<(i64, i64)>,
+    Json(body): Json<Enabled>,
+) -> ApiResult<Json<Playlist>> {
+    change_playlist(app, auth, Role::Operator, ids, "playlist.update", move |a| {
+        Ok(a.store.set_playlist_enabled(ids.1, body.enabled)?)
     })
     .await
 }

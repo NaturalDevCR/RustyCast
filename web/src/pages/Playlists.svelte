@@ -25,6 +25,7 @@
 
   $effect(() => {
     void live.libraryVersion
+    void live.playlists.get(id)
     const params = { path: { station: id } }
     attempt(
       async () => (list = await ok(api.GET('/api/v1/stations/{station}/playlists', { params }))),
@@ -73,6 +74,9 @@
           <span class="hint block">{kindText(p.settings.kind)}</span>
           {#if p.settings.windows?.length}
             <span class="hint num block truncate">{hours(p.settings.windows)}</span>
+          {/if}
+          {#if p.settings.moods?.length}
+            <span class="hint block truncate">{t('moods')}: {p.settings.moods.join(', ')}</span>
           {/if}
         </span>
         <span class="num mt-auto border-t border-line pt-3 text-sm text-soft">

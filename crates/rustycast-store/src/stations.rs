@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use rustycast_dsp::DspSettings;
-use rustycast_scheduler::State;
+use rustycast_scheduler::{State, same_mood};
 
 use crate::db::{Json, Result, found, unique};
 use crate::folders::members;
@@ -247,6 +247,32 @@ impl Store {
                 "UPDATE playlist SET name = ?2, enabled = ?3, settings = ?4 WHERE id = ?1",
                 params![id, name, enabled, Json(settings)],
             )?)
+        })
+    }
+
+    pub fn set_playlist_enabled(&self, id: i64, enabled: bool) -> Result<()> {
+        self.write(|t| {
+            found(
+                t.execute("UPDATE playlist SET enabled = ?2 WHERE id = ?1", params![id, enabled])?,
+            )
+        })
+    }
+
+    /// All moods of the playlists of a station, each in one spelling.
+    pub fn moods(&self, station: i64) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT DISTINCT m.value FROM playlist, json_each(playlist.settings, '$.moods') m
+                 WHERE station = ?1 ORDER BY m.value COLLATE NOCASE, m.value",
+            )?;
+            let mut moods: Vec<String> = Vec::new();
+            for mood in s.query_map([station], |r| r.get::<_, String>(0))? {
+                let mood = mood?;
+                if !moods.iter().any(|m| same_mood(m, &mood)) {
+                    moods.push(mood);
+                }
+            }
+            Ok(moods)
         })
     }
 

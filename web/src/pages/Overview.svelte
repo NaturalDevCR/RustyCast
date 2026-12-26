@@ -63,7 +63,7 @@
               {s.now?.title ?? '–'}
             </span>
             <span class="block truncate text-soft">{s.now?.artist}</span>
-            {#if s.manual}<span class="tag mt-1">{s.manual.name}</span>{/if}
+            {#if s.manual ?? s.mood}<span class="tag mt-1">{s.manual?.name ?? s.mood}</span>{/if}
           </span>
         </a>
         <div class="mt-4 h-1 overflow-hidden rounded-full bg-ink/12">

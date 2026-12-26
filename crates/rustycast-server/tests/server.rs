@@ -659,6 +659,119 @@ fn playlists_can_have_their_own_sound() {
     s.shut_down();
 }
 
+/// The messages of the WebSocket, for somebody with an API key.
+fn events(s: &Server, key: &str) -> impl FnMut(&str) -> Value + use<> {
+    let mut request = format!("ws://{}/api/v1/events", s.address).into_client_request().unwrap();
+    request.headers_mut().insert("authorization", format!("Bearer {key}").parse().unwrap());
+    let connect = tokio_tungstenite::connect_async(request);
+    let (mut socket, _) = s.runtime.block_on(connect).unwrap();
+    let handle = s.runtime.handle().clone();
+    move |kind: &str| loop {
+        let message = handle
+            .block_on(async { tokio::time::timeout(Duration::from_secs(20), socket.next()).await });
+        let message = message.expect(kind).unwrap().unwrap();
+        let Ok(text) = message.to_text() else { continue };
+        match serde_json::from_str::<Value>(text) {
+            Ok(event) if event["type"] == kind => return event,
+            _ => continue,
+        }
+    }
+}
+
+#[test]
+fn moods_choose_among_playlists() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let key = |role: &str| {
+        let body = json!({ "name": role, "role": role });
+        s.api(&admin, "POST", "/api-keys", body).ok()["key"].as_str().unwrap().to_owned()
+    };
+    let (operator, viewer) = (key("operator"), key("viewer"));
+    let mut next = events(&s, &operator);
+    assert_eq!(next("hello")["name"], "RustyCast");
+    let bearer = |key: &str| Client::default().with("authorization", &format!("Bearer {key}"));
+    let (operator, viewer) = (bearer(&operator), bearer(&viewer));
+
+    let lists = format!("/stations/{id}/playlists");
+    let all = s.api(&admin, "GET", &lists, Value::Null).ok()[0].clone();
+    let rename = |playlist: &Value, moods: Value| {
+        let mut body = playlist.clone();
+        body["settings"]["moods"] = moods;
+        s.api(&admin, "PUT", &format!("{lists}/{}", playlist["id"]), body)
+    };
+    let saved = rename(&all, json!(["  Calm ", "calm", ""])).ok();
+    assert_eq!(saved["settings"]["moods"], json!(["Calm"]));
+    next("playlists");
+    let other = json!({ "name": "Loud", "settings": { "moods": ["Party"] } });
+    let loud = s.api(&admin, "POST", &lists, other).ok();
+    let folders = format!("{lists}/{}/folders", loud["id"]);
+    s.api(&admin, "PUT", &folders, json!({ "folders": ["Songs"] })).ok();
+    assert_eq!(rename(&loud, json!(["x".repeat(41)])).status, 422);
+
+    let mood = format!("/stations/{id}/mood");
+    let status = s.status(&admin, id);
+    assert_eq!((&status["mood"], &status["moods"]), (&Value::Null, &json!(["Calm", "Party"])));
+    assert_eq!(s.api(&viewer, "PUT", &mood, json!({ "mood": "Party" })).status, 403);
+    assert_eq!(s.api(&operator, "PUT", &mood, json!({ "mood": "Sad" })).status, 422);
+    let status = s.api(&operator, "PUT", &mood, json!({ "mood": "party" })).ok();
+    assert_eq!(status["mood"], "Party");
+    while next("station")["station"]["mood"] != "Party" {}
+    let planned = || {
+        let queue = s.api(&admin, "GET", &format!("/stations/{id}/queue"), Value::Null).ok();
+        let lists = queue.as_array().unwrap().iter().map(|u| u["playlist"].to_string());
+        lists.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(planned(), [r#""Loud""#.to_owned()].into());
+    s.api(&operator, "POST", &format!("/stations/{id}/skip"), Value::Null).ok();
+    s.wait("the mood", || s.status(&admin, id)["now"]["playlist"] == "Loud");
+
+    // A playlist chosen by hand comes first, and ends when it is turned off.
+    let manual = format!("/stations/{id}/manual");
+    s.api(&operator, "PUT", &manual, json!({ "playlist": all["id"], "minutes": 60 })).ok();
+    assert!(planned().contains(r#""All""#));
+    let enabled = |client: &Client, playlist: &Value, enabled: bool| {
+        let path = format!("{lists}/{}/enabled", playlist["id"]);
+        s.api(client, "PUT", &path, json!({ "enabled": enabled }))
+    };
+    assert_eq!(enabled(&viewer, &all, false).status, 403);
+    let off = enabled(&operator, &all, false).ok();
+    assert_eq!((&off["enabled"], &off["settings"]["moods"]), (&json!(false), &json!(["Calm"])));
+    assert_eq!(s.status(&admin, id)["manual"], Value::Null);
+    enabled(&operator, &all, true).ok();
+
+    // It survives a restart, but not the loss of its last playlist.
+    drop(next);
+    let s = Server::open(s.shut_down());
+    assert_eq!(s.status(&admin, id)["mood"], "Party");
+    let path = format!("/stations/{id}/playlists/{}", loud["id"]);
+    s.api(&admin, "DELETE", &path, Value::Null).ok();
+    let status = s.status(&admin, id);
+    assert_eq!((&status["mood"], &status["moods"]), (&Value::Null, &json!(["Calm"])));
+    s.api(&operator, "PUT", &mood, json!({ "mood": "Calm" })).ok();
+    assert_eq!(s.api(&operator, "DELETE", &mood, Value::Null).ok()["mood"], Value::Null);
+    s.shut_down();
+}
+
+#[test]
+fn presets_and_the_name_of_the_server_are_announced() {
+    let s = Server::new();
+    let admin = s.admin();
+    let body = json!({ "name": "Viewer", "role": "viewer" });
+    let key = s.api(&admin, "POST", "/api-keys", body).ok()["key"].as_str().unwrap().to_owned();
+    let mut next = events(&s, &key);
+    next("hello");
+    let settings = s.api(&admin, "GET", "/presets", Value::Null).ok()[0]["settings"].clone();
+    let preset = json!({ "name": "Mine", "settings": settings });
+    let id = s.api(&admin, "POST", "/presets", preset).ok()["id"].clone();
+    next("presets");
+    s.api(&admin, "DELETE", &format!("/presets/{id}"), Value::Null).ok();
+    next("presets");
+    s.settings(&admin, |x| x["name"] = json!("Upstairs")).ok();
+    assert_eq!(next("server")["name"], "Upstairs");
+    s.shut_down();
+}
+
 #[test]
 fn uploads_continue_and_files_are_managed() {
     let s = Server::new();

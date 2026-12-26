@@ -157,6 +157,9 @@ pub struct PlaylistSettings {
     pub color: String,
     /// `id` of the sound preset for its tracks. Without one, the sound of the station applies.
     pub preset: Option<String>,
+    /// While the station is in another mood, the playlist is left out. Empty means that it fits
+    /// all moods.
+    pub moods: Vec<String>,
 }
 
 impl Default for PlaylistSettings {
@@ -171,6 +174,7 @@ impl Default for PlaylistSettings {
             requestable: true,
             color: String::new(),
             preset: None,
+            moods: Vec::new(),
         }
     }
 }

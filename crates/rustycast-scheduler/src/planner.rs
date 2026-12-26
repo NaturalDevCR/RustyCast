@@ -139,6 +139,9 @@ pub struct State {
     /// Playlist that somebody switched to, and until when.
     #[serde(default)]
     pub manual: Option<(i64, Option<Timestamp>)>,
+    /// Leaves out the playlists of other moods.
+    #[serde(default)]
+    pub mood: Option<String>,
     /// Tracks of each shuffled playlist that have played in this round.
     #[serde(default)]
     rounds: BTreeMap<i64, HashSet<i64>>,
@@ -199,6 +202,7 @@ impl State {
             random: seed,
             since: now,
             manual: None,
+            mood: None,
             rounds: BTreeMap::new(),
             positions: BTreeMap::new(),
             songs_since: BTreeMap::new(),
@@ -278,7 +282,7 @@ impl Planner {
     pub fn interrupts(&mut self, rules: &Rules, now: Timestamp) -> bool {
         let time = local(now, &rules.timezone);
         for p in &rules.playlists {
-            if !p.interrupt || p.tracks.is_empty() {
+            if !p.interrupt || p.tracks.is_empty() || !self.suits_mood(p) {
                 continue;
             }
             if let Some(slot) = self.hourly_due(p, now, time)
@@ -320,7 +324,16 @@ impl Planner {
             .or_else(|| self.requested(rules, inputs, now, time))
             .or_else(|| self.manual(rules, now))
             .or_else(|| self.scheduled(rules, inputs, now, time))
-            .or_else(|| self.rotation(rules, now, time))?;
+            .or_else(|| self.rotation(rules, now, time))
+            .or_else(|| {
+                // Something of another mood is better than silence.
+                let mood = self.state.mood.take()?;
+                let decision = self
+                    .scheduled(rules, inputs, now, time)
+                    .or_else(|| self.rotation(rules, now, time));
+                self.state.mood = Some(mood);
+                decision
+            })?;
         self.current = Some(decision.source);
         Some(decision)
     }
@@ -343,6 +356,24 @@ impl Planner {
             );
         }
         result
+    }
+
+    fn suits_mood(&self, p: &Playlist) -> bool {
+        self.state.mood.as_ref().is_none_or(|mood| {
+            p.moods.is_empty() || p.moods.iter().any(|m| crate::same_mood(m, mood))
+        })
+    }
+
+    /// Whether there is anything in a clockwheel for the mood.
+    fn wheel_suits_mood(&self, rules: &Rules, wheel: &crate::Clockwheel) -> bool {
+        let mut lists = wheel.steps.iter().filter_map(|s| match s.content {
+            StepContent::Playlist { playlist } => rules.playlists.iter().find(|p| p.id == playlist),
+            StepContent::Requests => None,
+        });
+        match lists.next() {
+            Some(first) => self.suits_mood(first) || lists.any(|p| self.suits_mood(p)),
+            None => true,
+        }
     }
 
     fn forget(&mut self, rules: &Rules, now: Timestamp) {
@@ -513,7 +544,7 @@ impl Planner {
         let (slot, p) = rules
             .playlists
             .iter()
-            .filter(|p| !p.tracks.is_empty())
+            .filter(|p| !p.tracks.is_empty() && self.suits_mood(p))
             .filter_map(|p| Some((self.hourly_due(p, now, time)?, p)))
             .min_by_key(|(slot, p)| (*slot, p.id))?;
         self.state.slots.insert(p.id, slot);
@@ -533,7 +564,9 @@ impl Planner {
                 }
                 _ => false,
             };
-            due && !p.tracks.is_empty() && active_since(&p.windows, time).is_some()
+            due && !p.tracks.is_empty()
+                && self.suits_mood(p)
+                && active_since(&p.windows, time).is_some()
         });
         // Playlists seen for the first time begin to count now.
         for p in &rules.playlists {
@@ -613,10 +646,12 @@ impl Planner {
             .playlists
             .iter()
             .filter(|p| p.kind == PlaylistKind::Scheduled && !p.tracks.is_empty())
+            .filter(|p| self.suits_mood(p))
             .filter_map(|p| {
                 Some((p.priority, active_since(&p.windows, time)?, Program::Playlist(p)))
             });
-        let wheels = rules.clockwheels.iter().filter(|w| !w.steps.is_empty()).filter_map(|w| {
+        let wheels = rules.clockwheels.iter().filter(|w| !w.steps.is_empty());
+        let wheels = wheels.filter(|w| self.wheel_suits_mood(rules, w)).filter_map(|w| {
             Some((w.priority, active_since(&w.windows, time)?, Program::Clockwheel(w)))
         });
         // With equal priority, the one that started last is the more specific one.
@@ -651,7 +686,8 @@ impl Planner {
                 }
                 StepContent::Requests => self.take_request(inputs, now),
                 StepContent::Playlist { playlist } => {
-                    rules.playlists.iter().find(|p| p.id == playlist).and_then(|p| {
+                    let list = rules.playlists.iter().find(|p| p.id == playlist);
+                    list.filter(|p| self.suits_mood(p)).and_then(|p| {
                         let source = Source::Clockwheel { clockwheel: wheel.id, playlist };
                         self.play_from(rules, p, source, now)
                     })
@@ -670,7 +706,8 @@ impl Planner {
         let mut playlists: Vec<(&Playlist, u64)> = rules
             .playlists
             .iter()
-            .filter(|p| !p.tracks.is_empty() && active_since(&p.windows, time).is_some())
+            .filter(|p| !p.tracks.is_empty() && self.suits_mood(p))
+            .filter(|p| active_since(&p.windows, time).is_some())
             .filter_map(|p| match p.kind {
                 PlaylistKind::Rotation { weight } => Some((p, weight.max(1) as u64)),
                 _ => None,
