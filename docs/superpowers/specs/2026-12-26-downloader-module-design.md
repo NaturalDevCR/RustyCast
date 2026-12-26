@@ -88,7 +88,7 @@ Sin el módulo en `ready`, las rutas de descargas responden `409` con el código
 |---|---|---|
 | yt-dlp estable | `yt-dlp/yt-dlp` | `yt-dlp_linux.zip`, `yt-dlp_linux_aarch64.zip` |
 | yt-dlp nightly | `yt-dlp/yt-dlp-nightly-builds` | los mismos |
-| FFmpeg y ffprobe | `yt-dlp/FFmpeg-Builds` | `ffmpeg-master-latest-linux64-gpl.tar.xz`, `…-linuxarm64-…` |
+| FFmpeg y ffprobe | `yt-dlp/FFmpeg-Builds`, etiqueta `latest` | `ffmpeg-master-latest-linux64-gpl.tar.xz`, `…-linuxarm64-…` |
 | QuickJS-ng | `quickjs-ng/quickjs` | `qjs-linux-x86_64`, `qjs-linux-aarch64` |
 
 Son releases de GitHub. Se usa el ZIP de yt-dlp porque el ejecutable de un solo archivo se descomprime en cada arranque.
@@ -375,7 +375,7 @@ Cada fase tiene su propio plan y termina con algo utilizable.
 - Con un video de prueba y `--simulate`, yt-dlp tardó **8 segundos** en total, con los retos de JavaScript incluidos, y eligió el formato 251 (Opus, 106 kbps). No hubo avisos ni errores, y YouTube no pidió confirmar que no es un robot.
 - La unidad usó 5,0 s de CPU y llegó a un máximo de 349,5 MB de memoria en toda la prueba (versiones, conversiones y consulta). No es la medida de memoria de la fase 2.
 - Dentro del contenedor las restricciones sí se aplican: en una unidad igual se comprobó `NoNewPrivs`, filtro de llamadas al sistema activo, solo `CAP_NET_BIND_SERVICE`, memoria de escritura y ejecución denegada, `unshare` denegado, `/usr` de solo lectura y `/home` y `/root` inaccesibles.
-- **`releases/latest` de `yt-dlp/FFmpeg-Builds` no sirve.** Ese día devolvía una release fechada (`autobuild-2026-12-26-18-48`) con otros nombres de archivo, y la descarga daba 404. Los nombres de la sección 4 están en la etiqueta `latest`: hay que pedir `releases/tags/latest` (API) o `releases/download/latest/…`. El plan de la fase 1 todavía usa `releases/latest` para FFmpeg.
+- **`releases/latest` de `yt-dlp/FFmpeg-Builds` no sirve.** Ese día devolvía una release fechada (`autobuild-2026-12-26-18-48`) con otros nombres de archivo, y la descarga daba 404. Los nombres de la sección 4 están en la etiqueta `latest`: hay que pedir `releases/tags/latest` (API) o `releases/download/latest/…`. El plan de la fase 1 ya lo tiene en cuenta.
 
 **Sin verificar:**
 

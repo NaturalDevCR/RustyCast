@@ -29,6 +29,7 @@ Aún no se descarga música. Eso es la fase 2.
 - Los ZIP de yt-dlp no contienen enlaces simbólicos. Rechazarlos no rompe nada. Tienen un ejecutable en la raíz y la carpeta `_internal/`, unos 95 MB descomprimidos.
 - El `.tar.xz` de FFmpeg usa un diccionario de 256 MiB. Descomprimirlo dentro del servidor podría dejar sin memoria a un contenedor de 512 MB y cortar la radio. Por eso se descomprime en un proceso aparte (`rustycast unpack`), que el sistema cierra antes que a la radio.
 - La API de GitHub entrega el SHA-256 de cada archivo en `digest`.
+- FFmpeg se lee de `releases/tags/latest`. Su `releases/latest` devuelve a veces una compilación fechada con otros nombres de archivo (tarea 1).
 
 ## Archivos
 
@@ -89,7 +90,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp" "$dir" "$unit"; systemctl daemon-reload' EXIT
 gh=https://github.com
 curl -fsSL -o "$tmp/yt.zip" "$gh/yt-dlp/yt-dlp/releases/latest/download/$yt.zip"
-curl -fsSL -o "$tmp/ff.tar.xz" "$gh/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-$ff-gpl.tar.xz"
+curl -fsSL -o "$tmp/ff.tar.xz" "$gh/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-$ff-gpl.tar.xz"
 curl -fsSL -o "$tmp/qjs" "$gh/quickjs-ng/quickjs/releases/latest/download/$js"
 
 getent passwd rustycast >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin rustycast
@@ -575,7 +576,8 @@ pub fn run(
 ```rust
 pub struct Asset { pub name: String, pub size: u64, pub sha256: String, pub url: String }
 pub struct Release { pub version: String, pub published_at: i64, pub assets: Vec<Asset> }
-pub fn latest(origin: &str, repository: &str) -> Result<Release, ToolError>;
+/// `release` is a path like `yt-dlp/yt-dlp/releases/latest`.
+pub fn latest(origin: &str, release: &str) -> Result<Release, ToolError>;
 pub fn fetch(asset: &Asset, to: &Path, cancelled: Cancelled, progress: &mut dyn FnMut(u64, u64)) -> Result<(), ToolError>;
 // fake
 pub struct Behavior { pub yt_dlp: String, pub starts: bool, pub youtube: bool, pub corrupt: bool }
@@ -583,7 +585,8 @@ impl Fake { pub fn start(address: &str) -> Self; pub fn url(&self) -> String; pu
 ```
 
 - [ ] **Paso 1: `fake.rs`.** Un servidor HTTP mínimo con `TcpListener` y un hilo por conexión. Rutas:
-  - `GET /repos/{owner}/{repo}/releases/latest`: JSON con `tag_name`, `published_at` y `assets[]` (`name`, `size`, `digest: "sha256:…"`, `browser_download_url`). Para FFmpeg, `tag_name` es `latest`, como en el original.
+  - `GET /repos/{owner}/{repo}/releases/latest`: JSON con `tag_name`, `published_at` y `assets[]` (`name`, `size`, `digest: "sha256:…"`, `browser_download_url`). 
+  - `GET /repos/yt-dlp/FFmpeg-Builds/releases/tags/latest`: lo mismo, con `tag_name` `latest`. Su `releases/latest` devuelve, como el original, una compilación fechada (`autobuild-2026-12-12-18-48`) cuyos archivos se llaman `ffmpeg-N-1-gabc-linux64-gpl.tar.xz`. Así, una prueba falla si alguien vuelve a pedir esa.
   - `GET /files/{repo}/{versión}/{nombre}`: contenido. Con `corrupt`, cambia el último byte después de calcular el `digest`.
 
   `published_at` sale de la versión: `2026.12.12` es `2026-12-12T00:00:00Z`. Nightly publica `2026.12.22.232701`. Archivos, con los nombres de todas las plataformas de la tarea 4:
@@ -649,7 +652,7 @@ use rustycast_downloads::release::{fetch, latest};
 #[test]
 fn a_release_is_read_and_fetched() {
     let fake = Fake::start("127.0.0.1:0");
-    let release = latest(&fake.url(), "yt-dlp/yt-dlp").unwrap();
+    let release = latest(&fake.url(), "yt-dlp/yt-dlp/releases/latest").unwrap();
     assert_eq!((release.version.as_str(), release.published_at), ("2026.12.12", 1_797_033_600));
     let asset = release.assets.iter().find(|a| a.name == "yt-dlp_linux.zip").unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -663,14 +666,16 @@ fn a_release_is_read_and_fetched() {
 #[test]
 fn builds_without_a_version_are_named_after_their_day() {
     let fake = Fake::start("127.0.0.1:0");
-    assert_eq!(latest(&fake.url(), "yt-dlp/FFmpeg-Builds").unwrap().version, "2026-12-12");
+    let release = latest(&fake.url(), "yt-dlp/FFmpeg-Builds/releases/tags/latest").unwrap();
+    assert_eq!(release.version, "2026-12-12");
+    assert!(release.assets.iter().any(|a| a.name == "ffmpeg-master-latest-linux64-gpl.tar.xz"));
 }
 
 #[test]
 fn damaged_and_cancelled_downloads_leave_nothing() {
     let fake = Fake::start("127.0.0.1:0");
     fake.set(|b| b.corrupt = true);
-    let release = latest(&fake.url(), "yt-dlp/yt-dlp").unwrap();
+    let release = latest(&fake.url(), "yt-dlp/yt-dlp/releases/latest").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let to = dir.path().join("x.zip");
     let e = fetch(&release.assets[0], &to, &|| false, &mut |_, _| {}).unwrap_err();
@@ -748,8 +753,9 @@ fn is_version(v: &str) -> bool {
         && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
 }
 
-pub fn latest(origin: &str, repository: &str) -> Result<Release, ToolError> {
-    let url = format!("{origin}/repos/{repository}/releases/latest");
+/// `release` is a path like `yt-dlp/yt-dlp/releases/latest`.
+pub fn latest(origin: &str, release: &str) -> Result<Release, ToolError> {
+    let url = format!("{origin}/repos/{release}");
     let mut response = agent(30)
         .get(url)
         .header("accept", "application/vnd.github+json")
@@ -1060,12 +1066,16 @@ impl Tool {
         }
     }
 
-    fn repository(self, channel: Channel) -> &'static str {
+    /// Where the newest release is.
+    fn release(self, channel: Channel) -> &'static str {
         match (self, channel) {
-            (Self::YtDlp, Channel::Stable) => "yt-dlp/yt-dlp",
-            (Self::YtDlp, Channel::Nightly) => "yt-dlp/yt-dlp-nightly-builds",
-            (Self::Ffmpeg, _) => "yt-dlp/FFmpeg-Builds",
-            (Self::Quickjs, _) => "quickjs-ng/quickjs",
+            (Self::YtDlp, Channel::Stable) => "yt-dlp/yt-dlp/releases/latest",
+            (Self::YtDlp, Channel::Nightly) => {
+                "yt-dlp/yt-dlp-nightly-builds/releases/latest"
+            }
+            // Its newest release can be a build with other file names. This tag always moves along.
+            (Self::Ffmpeg, _) => "yt-dlp/FFmpeg-Builds/releases/tags/latest",
+            (Self::Quickjs, _) => "quickjs-ng/quickjs/releases/latest",
         }
     }
 
@@ -1205,7 +1215,7 @@ impl Tools {
 }
 ```
 
-  `latest` llama a `release::latest(&self.origin, tool.repository(channel))`. `needed` es `Tool::ALL` sin `Ffmpeg` cuando `self.system.is_some()`. `keep` borra las carpetas de `root/<tool>/` cuyo nombre no está en la lista. `remove` borra `root` y acepta que no exista.
+  `latest` llama a `release::latest(&self.origin, tool.release(channel))`. `needed` es `Tool::ALL` sin `Ffmpeg` cuando `self.system.is_some()`. `keep` borra las carpetas de `root/<tool>/` cuyo nombre no está en la lista. `remove` borra `root` y acepta que no exista.
 
 - [ ] **Paso 5: `check.rs`**
 
