@@ -52,7 +52,11 @@ impl ToolError {
 
 impl From<std::io::Error> for ToolError {
     fn from(e: std::io::Error) -> Self {
-        if e.kind() == std::io::ErrorKind::StorageFull { Self::DiskFull } else { Self::Io(e) }
+        use std::io::ErrorKind as K;
+        match e.kind() {
+            K::StorageFull | K::QuotaExceeded => Self::DiskFull,
+            _ => Self::Io(e),
+        }
     }
 }
 

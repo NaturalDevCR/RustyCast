@@ -27,11 +27,14 @@ pub struct Behavior {
     pub youtube: bool,
     /// Files differ in their last byte from what their checksums say.
     pub corrupt: bool,
+    /// yt-dlp warns like this about YouTube, and goes on all the same.
+    pub warning: Option<String>,
 }
 
 impl Default for Behavior {
     fn default() -> Self {
-        Self { yt_dlp: STABLE.into(), starts: true, youtube: true, corrupt: false }
+        let (yt_dlp, starts, youtube) = (STABLE.into(), true, true);
+        Self { yt_dlp, starts, youtube, corrupt: false, warning: None }
     }
 }
 
@@ -216,8 +219,12 @@ done
 exit 2
 "#,
         starts = if b.starts { "" } else { "echo 'cannot start' >&2; exit 1" },
-        youtube =
-            if b.youtube { "echo opus; exit 0" } else { "echo 'ERROR: page changed' >&2; exit 1" },
+        youtube = if b.youtube {
+            let warning = b.warning.as_ref().map(|w| format!("echo 'WARNING: {w}' >&2; "));
+            format!("{}echo opus; exit 0", warning.unwrap_or_default())
+        } else {
+            "echo 'ERROR: page changed' >&2; exit 1".into()
+        },
     )
 }
 

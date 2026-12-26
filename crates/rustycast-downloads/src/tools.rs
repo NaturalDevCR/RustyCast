@@ -4,7 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -59,8 +59,9 @@ pub struct Tools {
     origin: String,
     system: Option<PathBuf>,
     unpacker: Option<PathBuf>,
-    /// Installations share the folder that they work in.
-    installing: Mutex<()>,
+    /// Held while the folder is changed: installations share the one that they work in, and
+    /// nothing may be deleted under them.
+    busy: Mutex<()>,
 }
 
 /// Space that is left alone, like for uploads.
@@ -115,6 +116,28 @@ impl Tool {
     }
 }
 
+/// The first part that a version of a tool lacks, if it is not complete.
+fn lacks<'a>(tool: Tool, program: &'a str, version: &Path) -> Option<&'a str> {
+    let has = |name: &str| version.join(name).is_file();
+    let filled = |name: &str| {
+        std::fs::read_dir(version.join(name)).is_ok_and(|mut entries| entries.next().is_some())
+    };
+    match tool {
+        _ if !has(program) => Some(program),
+        Tool::Ffmpeg if !has("ffprobe") => Some("ffprobe"),
+        Tool::YtDlp if !filled("_internal") => Some("_internal"),
+        _ => None,
+    }
+}
+
+/// Deletes a folder with all in it, or a link but not where it leads. It may be gone already.
+fn clear(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn is_program(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -124,17 +147,26 @@ fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-/// Why the unpacker did not succeed, from how it ended and what it wrote.
+/// Why the unpacker did not succeed, from how it ended and what it wrote. See [`Tools::new`].
 fn unpacking_failed(e: ProcessError) -> ToolError {
     match e {
-        ProcessError::Failed { code: None, .. } => {
-            ToolError::Archive("there is not enough memory to unpack it".into())
+        ProcessError::Failed { code: Some(1), .. } => {
+            let line = e.to_string();
+            if line == ToolError::DiskFull.to_string() {
+                ToolError::DiskFull
+            } else if let Some(why) =
+                line.strip_prefix(&ToolError::Archive(String::new()).to_string())
+            {
+                ToolError::Archive(why.into())
+            } else {
+                ToolError::Io(std::io::Error::other(line))
+            }
         }
-        ProcessError::Failed { ref stderr, .. }
-            if stderr.contains(&ToolError::DiskFull.to_string()) =>
-        {
-            ToolError::DiskFull
-        }
+        // A signal ended it. Which one is not known here.
+        ProcessError::Failed { code: None, .. } => ToolError::Archive(
+            "unpacking was stopped, perhaps because there is not enough memory".into(),
+        ),
+        ProcessError::Failed { .. } => ToolError::Archive(format!("the unpacker failed: {e}")),
         ProcessError::Start(_) | ProcessError::Wait(_) | ProcessError::Cancelled => e.into(),
         e => ToolError::Archive(e.to_string()),
     }
@@ -148,8 +180,15 @@ fn find_ffmpeg(path: &OsStr) -> Option<PathBuf> {
 }
 
 impl Tools {
-    /// `path` replaces the search path of the system. `unpacker` is a program that understands
-    /// `unpack <archive> <folder>`; without it, archives are unpacked in this process.
+    /// `path` replaces the search path of the system.
+    ///
+    /// `unpacker` is a program that is run as `unpacker unpack <archive> <folder>`, both paths
+    /// absolute; without one, archives are unpacked in this process. It has to call
+    /// [`unpack`](crate::archive::unpack) with them and then:
+    ///
+    /// - on success, exit with status 0;
+    /// - on failure, write the `Display` text of the [`ToolError`] as the last line of its standard
+    ///   error, and exit with status 1. That text alone, without "Error:" or a time before it.
     pub fn new(
         root: PathBuf,
         origin: String,
@@ -159,7 +198,7 @@ impl Tools {
         let path = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
         let (system, root) = (find_ffmpeg(&path), absolute(root));
         let unpacker = unpacker.map(absolute);
-        Self { system, root, origin, unpacker, installing: Mutex::new(()) }
+        Self { system, root, origin, unpacker, busy: Mutex::new(()) }
     }
 
     /// The folder of a version. A version is only ever one name, so this stays inside the folder of
@@ -176,7 +215,12 @@ impl Tools {
         self.root.join(tool.name()).is_symlink()
     }
 
-    /// The new version appears completely or not at all. The one in use is not touched.
+    /// The new version appears completely or not at all. Other versions are not touched.
+    ///
+    /// A version that is there and complete is left as it is: all its programs, and for yt-dlp a
+    /// folder `_internal` with something in it. Damage deeper inside that folder is not seen here.
+    /// Whoever finds that the check of a tool fails has to delete it with `keep(tool, &[])` before
+    /// installing again.
     pub fn install(
         &self,
         tool: Tool,
@@ -191,30 +235,30 @@ impl Tools {
             .find(|a| a.name == name)
             .ok_or_else(|| ToolError::Download(format!("{name} is missing")))?;
         let target = self.folder(tool, &release.version)?;
-        let _one = self.installing.lock().unwrap_or_else(PoisonError::into_inner);
-        // Beside the folders of the tools, so that renaming works and nothing is mistaken for one.
-        // What an interrupted installation left there goes first.
-        let work = self.root.join("new");
-        let _ = std::fs::remove_dir_all(&work);
+        let _one = self.lock();
+        // What an interrupted installation or deletion left goes first.
+        self.clear_leftovers();
         if self.is_link(tool) {
             return Err(std::io::Error::other("the folder of the tool is a link").into());
         }
-        if target.join(program).is_file() {
+        if lacks(tool, program, &target).is_none() {
             return Ok(());
         }
         // Incomplete: something deleted a part of it.
-        let _ = std::fs::remove_dir_all(&target);
+        self.discard(&target)?;
+        // Beside the folders of the tools, so that renaming works and nothing is mistaken for one.
+        let work = self.root.join("new");
         std::fs::create_dir_all(&work)?;
         std::fs::create_dir_all(self.root.join(tool.name()))?;
-        let result = self.build(asset, program, &work, &target, cancelled, progress);
+        let result = self.build(tool, asset, &work, &target, cancelled, progress);
         let _ = std::fs::remove_dir_all(&work);
         result
     }
 
     fn build(
         &self,
+        tool: Tool,
         asset: &Asset,
-        program: &str,
         work: &Path,
         target: &Path,
         cancelled: Cancelled,
@@ -225,6 +269,7 @@ impl Tools {
         if stat.f_bavail.saturating_mul(stat.f_frsize) < needed {
             return Err(ToolError::DiskFull);
         }
+        let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
         let file = work.join(&asset.name);
         fetch(asset, &file, cancelled, progress)?;
         // Unpacking in this process cannot be interrupted, so it is asked before and after.
@@ -242,8 +287,8 @@ impl Tools {
         } else {
             unpack(&file, &out)?;
         }
-        if !out.join(program).is_file() {
-            return Err(ToolError::Archive(format!("{program} is missing")));
+        if let Some(part) = lacks(tool, program, &out) {
+            return Err(ToolError::Archive(format!("{part} is missing")));
         }
         // Whatever the archive says.
         std::fs::set_permissions(out.join(program), Permissions::from_mode(0o755))?;
@@ -253,30 +298,69 @@ impl Tools {
 
     /// Where the programs are. `version` tells which one of each tool to use.
     pub fn toolbox(&self, version: &dyn Fn(Tool) -> Option<String>) -> Result<Toolbox, ToolError> {
-        let find = |tool: Tool, program: &str| {
-            let v = version(tool)
-                .ok_or_else(|| ToolError::Test(format!("{} is missing", tool.name())))?;
-            let path = self.folder(tool, &v)?.join(program);
-            if path.is_file() {
-                Ok(path)
-            } else {
-                Err(ToolError::Test(format!("{} is missing", tool.name())))
+        let find = |tool: Tool| {
+            let missing = || ToolError::Test(format!("{} is missing", tool.name()));
+            let folder = self.folder(tool, &version(tool).ok_or_else(missing)?)?;
+            let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
+            match lacks(tool, program, &folder) {
+                None => Ok((folder.join(program), folder)),
+                Some(_) => Err(missing()),
             }
         };
-        let own = |tool: Tool| find(tool, tool.asset().ok_or(ToolError::Unsupported)?.1);
         let (ffmpeg, ffprobe) = match &self.system {
             Some(dir) => (dir.join("ffmpeg"), dir.join("ffprobe")),
-            None => (find(Tool::Ffmpeg, "ffmpeg")?, find(Tool::Ffmpeg, "ffprobe")?),
+            None => {
+                let (ffmpeg, folder) = find(Tool::Ffmpeg)?;
+                (ffmpeg, folder.join("ffprobe"))
+            }
         };
+        let (yt_dlp, quickjs) = (find(Tool::YtDlp)?.0, find(Tool::Quickjs)?.0);
         let home = self.root.join("home");
         std::fs::create_dir_all(&home)?;
-        Ok(Toolbox {
-            yt_dlp: own(Tool::YtDlp)?,
-            quickjs: own(Tool::Quickjs)?,
-            ffmpeg,
-            ffprobe,
-            home,
-        })
+        Ok(Toolbox { yt_dlp, quickjs, ffmpeg, ffprobe, home })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Moves a version or the folder of a tool into the trash, so that it is gone at once and is
+    /// never seen half deleted. What is not there needs nothing.
+    fn move_to_trash(&self, path: &Path) -> std::io::Result<()> {
+        if path.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        let trash = self.root.join("trash");
+        // Through a link, things would be moved out of the folder.
+        if trash.is_symlink() {
+            clear(&trash)?;
+        }
+        std::fs::create_dir_all(&trash)?;
+        // Something that could not be deleted earlier may still be there.
+        let mut n = 0u32;
+        let mut to = trash.join("0");
+        while to.symlink_metadata().is_ok() {
+            n += 1;
+            to = trash.join(n.to_string());
+        }
+        std::fs::rename(path, to)
+    }
+
+    fn discard(&self, path: &Path) -> std::io::Result<()> {
+        self.move_to_trash(path)?;
+        clear(&self.root.join("trash"))
+    }
+
+    fn clear_leftovers(&self) {
+        for name in ["new", "trash"] {
+            let _ = clear(&self.root.join(name));
+        }
+    }
+
+    /// Clears what an interrupted installation or deletion left. For the start of the server.
+    pub fn tidy(&self) {
+        let _one = self.lock();
+        self.clear_leftovers();
     }
 }
 
@@ -295,21 +379,28 @@ impl Tools {
 
     /// Deletes all versions of a tool except these.
     pub fn keep(&self, tool: Tool, versions: &[&str]) {
+        let _one = self.lock();
         if self.is_link(tool) {
             return;
         }
         let Ok(entries) = std::fs::read_dir(self.root.join(tool.name())) else { return };
-        for entry in entries.flatten() {
+        // All names first: the folder changes while its entries move away.
+        let entries: Vec<_> = entries.flatten().collect();
+        for entry in entries {
             if !versions.iter().any(|v| entry.file_name() == *v) {
-                let _ = std::fs::remove_dir_all(entry.path());
+                let _ = self.discard(&entry.path());
             }
         }
     }
 
+    /// Deletes all tools and the folder itself.
     pub fn remove(&self) -> std::io::Result<()> {
-        match std::fs::remove_dir_all(&self.root) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        let _one = self.lock();
+        for tool in Tool::ALL {
+            self.move_to_trash(&self.root.join(tool.name()))?;
         }
+        // First the trash: if the folder itself is a link, deleting it leaves what is in it.
+        clear(&self.root.join("trash"))?;
+        clear(&self.root)
     }
 }

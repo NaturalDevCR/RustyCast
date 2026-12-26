@@ -2,7 +2,7 @@
 
 use std::fs::Permissions;
 use std::fs::{File, OpenOptions, create_dir_all};
-use std::io::{BufReader, ErrorKind, Read, copy};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -12,9 +12,12 @@ const MAX_FILES: usize = 5000;
 const MAX_SIZE: u64 = 1 << 30;
 /// All of a tar, with the parts that are skipped. FFmpeg comes with more than is taken.
 const MAX_TAR: u64 = 4 << 30;
+/// Memory for unpacking `xz`, in KiB. FFmpeg needs a dictionary of 256 MiB and a little more.
+const MAX_MEMORY: u32 = 257 << 10;
 
+/// The reason is one line, even if it holds a name from the archive.
 fn bad(e: impl std::fmt::Display) -> ToolError {
-    ToolError::Archive(e.to_string())
+    ToolError::Archive(e.to_string().replace(char::is_control, " "))
 }
 
 /// A name that is there already, or used for a file and a folder, or too long, is the fault of the
@@ -28,6 +31,25 @@ fn not_written(e: std::io::Error) -> ToolError {
     }
 }
 
+/// Writes up to `limit` bytes of an entry. Only what goes wrong while reading is the fault of the
+/// archive.
+fn pour(from: &mut dyn Read, to: &mut dyn Write, limit: u64) -> Result<u64, ToolError> {
+    let mut from = from.take(limit);
+    let mut buffer = vec![0; 64 << 10];
+    let mut written = 0;
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(written),
+            Ok(n) => {
+                to.write_all(&buffer[..n])?;
+                written += n as u64;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(bad(e)),
+        }
+    }
+}
+
 fn put(from: &mut dyn Read, to: &Path, program: bool, left: &mut u64) -> Result<(), ToolError> {
     create_dir_all(to.parent().ok_or_else(|| bad("no folder"))?).map_err(not_written)?;
     let mode = if program { 0o755 } else { 0o644 };
@@ -35,10 +57,7 @@ fn put(from: &mut dyn Read, to: &Path, program: bool, left: &mut u64) -> Result<
     let mut file = file.map_err(not_written)?;
     // Not less than that, whatever the mask of the process says.
     file.set_permissions(Permissions::from_mode(mode))?;
-    let written = copy(&mut from.take(*left + 1), &mut file).map_err(|e| match e.kind() {
-        ErrorKind::StorageFull => ToolError::DiskFull,
-        _ => bad(e),
-    })?;
+    let written = pour(from, &mut file, *left + 1)?;
     *left = left.checked_sub(written).ok_or_else(|| bad("too large"))?;
     // Or a power cut could leave empty files in a version that looks complete.
     file.sync_all()?;
@@ -73,7 +92,8 @@ fn unzip(file: BufReader<File>, to: &Path) -> Result<(), ToolError> {
 
 /// Takes only `ffmpeg` and `ffprobe`. The rest is as large and is not needed.
 fn untar(file: BufReader<File>, to: &Path) -> Result<(), ToolError> {
-    let mut tar = tar::Archive::new(lzma_rust2::XzReader::new(file, true).take(MAX_TAR));
+    let xz = lzma_rust2::XzReader::new_mem_limit(file, true, MAX_MEMORY);
+    let mut tar = tar::Archive::new(xz.take(MAX_TAR));
     let mut left = MAX_SIZE;
     let mut found = 0;
     for (i, entry) in tar.entries().map_err(bad)?.enumerate() {
@@ -234,5 +254,70 @@ mod tests {
         assert_eq!(left, 2);
         let e = put(&mut &b"abc"[..], &dir.path().join("b"), false, &mut left).unwrap_err();
         assert!(matches!(e, ToolError::Archive(_)), "{e:?}");
+    }
+
+    /// Changes the size of the dictionary that the first block of a `.tar.xz` announces.
+    fn announce(archive: &Path, code: u8) {
+        let mut xz = std::fs::read(archive).unwrap();
+        // After the 12 bytes of the stream: size of the header, flags, filter, length, dictionary.
+        let end = 12 + (usize::from(xz[12]) + 1) * 4 - 4;
+        assert_eq!(xz[13..16], [0, 0x21, 1]);
+        xz[16] = code;
+        let mut crc = flate2::Crc::new();
+        crc.update(&xz[12..end]);
+        xz[end..end + 4].copy_from_slice(&crc.sum().to_le_bytes());
+        std::fs::write(archive, xz).unwrap();
+    }
+
+    #[test]
+    fn a_large_dictionary_is_refused() {
+        // 32 stands for 256 MiB, as FFmpeg has it, and 33 for 384 MiB.
+        let dir = tar_with([FFMPEG, FFPROBE]);
+        announce(&dir.path().join("a.tar.xz"), 32);
+        unpack(&dir.path().join("a.tar.xz"), &dir.path().join("out")).unwrap();
+        let dir = tar_with([FFMPEG, FFPROBE]);
+        announce(&dir.path().join("a.tar.xz"), 33);
+        let why = refused(&dir, "a.tar.xz");
+        assert!(why.contains("mem"), "{why}");
+    }
+
+    struct Fails(ErrorKind);
+
+    impl Read for Fails {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+    }
+
+    impl Write for Fails {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_disk_and_the_archive_are_told_apart() {
+        for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            let e = pour(&mut &b"abc"[..], &mut Fails(kind), 9).unwrap_err();
+            assert!(matches!(e, ToolError::DiskFull), "{e:?}");
+            assert!(matches!(ToolError::from(std::io::Error::from(kind)), ToolError::DiskFull));
+        }
+        let e = pour(&mut &b"abc"[..], &mut Fails(ErrorKind::PermissionDenied), 9).unwrap_err();
+        assert!(matches!(e, ToolError::Io(_)), "{e:?}");
+        let e = pour(&mut Fails(ErrorKind::InvalidData), &mut Vec::new(), 9).unwrap_err();
+        assert!(matches!(e, ToolError::Archive(_)), "{e:?}");
+        let mut to = Vec::new();
+        assert_eq!(pour(&mut &b"abc"[..], &mut to, 2).unwrap(), 2);
+        assert_eq!(to, b"ab");
+    }
+
+    #[test]
+    fn a_reason_is_one_line() {
+        let dir = zip_with(|z| z.start_file("../a\nb", SimpleFileOptions::default()).unwrap());
+        assert_eq!(refused(&dir, "a.zip"), "../a b");
     }
 }

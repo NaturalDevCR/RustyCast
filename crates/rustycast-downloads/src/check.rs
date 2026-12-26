@@ -13,6 +13,21 @@ const QUICK: Limits = Limits { total: Duration::from_secs(60), silence: Duration
 const ONLINE: Limits =
     Limits { total: Duration::from_secs(180), silence: Duration::from_secs(120) };
 
+/// Whether yt-dlp says in this line that it went on without QuickJS. These are only warnings for
+/// it. See also `deploy/linux/check-tools.sh`.
+fn without_quickjs(line: &str) -> bool {
+    let unsolved =
+        line.split_once("Error solving ").is_some_and(|(_, rest)| rest.contains("challenge"));
+    unsolved
+        || [
+            "Signature solving failed",
+            "n challenge solving failed",
+            "No supported JavaScript runtime",
+        ]
+        .iter()
+        .any(|warning| line.contains(warning))
+}
+
 /// yt-dlp with everything turned off that could load foreign code or settings.
 pub fn yt_dlp(tools: &Toolbox) -> Command {
     let mut c = command(&tools.yt_dlp, &tools.home);
@@ -71,6 +86,9 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
     let mut c = yt_dlp(tools);
     c.args(["--simulate", "-f", "bestaudio", "--print", "%(acodec)s", "--", VIDEO]);
     let out = run(c, ONLINE, cancelled, &mut |_| {})?;
+    if let Some(line) = out.stderr.lines().find(|line| without_quickjs(line)) {
+        return Err(ToolError::Test(format!("yt-dlp could not use QuickJS: {line}")));
+    }
     if out.stdout.trim().is_empty() {
         return Err(ToolError::Test("YouTube offers no audio".into()));
     }

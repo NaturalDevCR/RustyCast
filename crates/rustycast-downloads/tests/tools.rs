@@ -4,6 +4,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
@@ -470,16 +471,31 @@ fn the_unpacker_tells_why_it_failed() {
         script(&unpacker, body, 0o755);
         t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err()
     };
-    let e = why("kill -9 $$");
-    assert!(matches!(&e, ToolError::Archive(w) if w.contains("memory")), "{e}");
+    for signal in ["KILL", "SEGV"] {
+        let e = why(&format!("kill -{signal} $$"));
+        assert!(
+            matches!(&e, ToolError::Archive(w) if w.contains("perhaps") && w.contains("memory")),
+            "{e}"
+        );
+    }
     let e = why("echo 'the disk is full' >&2; exit 1");
     assert!(matches!(e, ToolError::DiskFull), "{e}");
-    let e = why("echo 'bad entry' >&2; exit 1");
+    let e = why("echo noise >&2; echo 'the archive is not as expected: bad entry' >&2; exit 1");
     assert!(matches!(&e, ToolError::Archive(w) if w == "bad entry"), "{e}");
+    assert_eq!(e.to_string(), "the archive is not as expected: bad entry");
+    let e = why("echo 'Permission denied (os error 13)' >&2; exit 1");
+    assert!(matches!(e, ToolError::Io(_)), "{e:?}");
+    assert_eq!(e.to_string(), "Permission denied (os error 13)");
+    let e = why("echo boom >&2; exit 101");
+    assert!(matches!(&e, ToolError::Archive(w) if w.contains("boom")), "{e}");
     let e = why("exit 0");
     assert!(matches!(&e, ToolError::Archive(w) if w.contains("is missing")), "{e}");
     // A program that the archive did not mark as one.
-    script(&unpacker, &format!("[ $1 = unpack ] && mkdir $3 && : > $3/{}", program()), 0o755);
+    let body = format!(
+        "[ $1 = unpack ] && mkdir -p $3/_internal && : > $3/_internal/x && : > $3/{}",
+        program()
+    );
+    script(&unpacker, &body, 0o755);
     t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap();
     let made = dir.path().join("tools/yt_dlp/2026.12.12").join(program());
     assert_eq!(made.metadata().unwrap().permissions().mode() & 0o777, 0o755);
@@ -562,4 +578,190 @@ fn tools_and_channels_are_written_as_their_names() {
     }
     assert_eq!(serde_json::to_value(Channel::default()).unwrap(), "stable");
     assert_eq!(serde_json::to_value(Channel::Nightly).unwrap(), "nightly");
+}
+
+/// Whether `install` downloads and replaces a version after `damage`.
+fn repairs(tool: Tool, damage: impl FnOnce(&Path)) {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let version = install(&t, tool).version;
+    let folder = dir.path().join("tools").join(tool.name()).join(&version);
+    let whole = inside(&folder);
+    damage(&folder);
+    let set = |x| Some(if x == tool { version.clone() } else { "none".into() });
+    assert!(t.toolbox(&set).is_err());
+    let before = fake.requests();
+    install(&t, tool);
+    assert!(fake.requests() > before + 1, "nothing was downloaded");
+    assert_eq!(inside(&folder), whole);
+    assert!(!dir.path().join("tools/trash").exists());
+}
+
+#[test]
+fn a_version_of_yt_dlp_without_its_folder_is_replaced() {
+    repairs(Tool::YtDlp, |v| std::fs::remove_dir_all(v.join("_internal")).unwrap());
+    repairs(Tool::YtDlp, |v| std::fs::remove_file(v.join("_internal/base_library.txt")).unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_version_of_ffmpeg_without_ffprobe_is_replaced() {
+    repairs(Tool::Ffmpeg, |v| std::fs::remove_file(v.join("ffprobe")).unwrap());
+}
+
+#[test]
+fn an_archive_that_lacks_a_part_is_not_installed() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let unpacker = dir.path().join("unpacker");
+    script(&unpacker, &format!("mkdir $3 && : > $3/{}", program()), 0o755);
+    let t = Tools::new(dir.path().join("tools"), fake.url(), Some("".into()), Some(unpacker));
+    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let e = t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err();
+    assert!(matches!(&e, ToolError::Archive(w) if w.contains("_internal")), "{e}");
+    assert_eq!(inside(&dir.path().join("tools/yt_dlp")), [""; 0]);
+}
+
+/// A folder inside `version` whose content cannot be deleted, except by root.
+fn lock(version: &Path) -> std::path::PathBuf {
+    let folder = version.join("_internal");
+    std::fs::set_permissions(&folder, Permissions::from_mode(0o555)).unwrap();
+    folder
+}
+
+/// Lets the temporary folder be deleted, wherever the locked folder has moved to.
+fn unlock(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::set_permissions(entry.path(), Permissions::from_mode(0o755)).unwrap();
+            unlock(&entry.path());
+        }
+    }
+}
+
+#[test]
+fn a_version_goes_away_at_once() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let version = dir.path().join("tools/yt_dlp").join(install(&t, Tool::YtDlp).version);
+    lock(&version);
+    t.keep(Tool::YtDlp, &[]);
+    assert!(!version.exists(), "half a version is left");
+    unlock(dir.path());
+    t.tidy();
+    assert!(!dir.path().join("tools/trash").exists());
+
+    install(&t, Tool::YtDlp);
+    lock(&version);
+    // It may fail, but the tool is gone all the same.
+    let _ = t.remove();
+    assert!(!dir.path().join("tools/yt_dlp").exists(), "half a tool is left");
+    unlock(dir.path());
+    t.remove().unwrap();
+    assert!(!dir.path().join("tools").exists());
+}
+
+#[test]
+fn leftovers_are_cleared() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let root = dir.path().join("tools");
+    t.tidy();
+    assert!(!root.exists());
+    let version = install(&t, Tool::YtDlp).version;
+    let leave = || {
+        for folder in ["new/out", "trash/0/_internal"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+    };
+    leave();
+    t.tidy();
+    assert_eq!(inside(&root), ["yt_dlp"]);
+    assert_eq!(inside(&root.join("yt_dlp")), [version]);
+    leave();
+    install(&t, Tool::YtDlp);
+    assert_eq!(inside(&root), ["yt_dlp"]);
+}
+
+#[test]
+fn a_linked_trash_leads_nowhere() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("precious"), "").unwrap();
+    let version = dir.path().join("tools/yt_dlp").join(install(&t, Tool::YtDlp).version);
+    symlink(&outside, dir.path().join("tools/trash")).unwrap();
+    t.keep(Tool::YtDlp, &[]);
+    assert!(!version.exists());
+    symlink(&outside, dir.path().join("tools/trash")).unwrap();
+    t.tidy();
+    assert_eq!(inside(&outside), ["precious"]);
+}
+
+#[test]
+fn nothing_is_deleted_while_a_tool_is_installed() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = &tools(&fake, dir.path());
+    for delete in [(|t| t.keep(Tool::Quickjs, &[])) as fn(&Tools), |t| t.remove().unwrap()] {
+        let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+        let (inside_tx, inside_rx) = channel();
+        let (go_tx, go_rx) = channel::<()>();
+        let (done_tx, done_rx) = channel();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let mut first = true;
+                let mut wait = |_, _| {
+                    if std::mem::take(&mut first) {
+                        inside_tx.send(()).unwrap();
+                        let _ = go_rx.recv_timeout(Duration::from_secs(20));
+                    }
+                };
+                t.install(Tool::YtDlp, &release, &|| false, &mut wait).unwrap();
+            });
+            inside_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            s.spawn(move || {
+                delete(t);
+                done_tx.send(()).unwrap();
+            });
+            let early = done_rx.recv_timeout(Duration::from_millis(300));
+            go_tx.send(()).unwrap();
+            assert!(early.is_err(), "it did not wait");
+            done_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        });
+        t.remove().unwrap();
+    }
+}
+
+#[test]
+fn youtube_needs_quickjs() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let system = system_ffmpeg(dir.path(), 0o755);
+    let t = Tools::new(dir.path().join("tools"), fake.url(), Some(system.into()), None);
+    let quickjs = install(&t, Tool::Quickjs).version;
+    let check = |version: &str, warning: &str| {
+        fake.set(|b| (b.yt_dlp, b.warning) = (version.into(), Some(warning.into())));
+        let yt_dlp = install(&t, Tool::YtDlp).version;
+        let version = |x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() });
+        check::youtube(&t.toolbox(&version).unwrap(), &|| false)
+    };
+    for (i, warning) in [
+        "[youtube] x: Signature solving failed: Some formats may be missing",
+        "[youtube] x: n challenge solving failed: Some formats may be missing",
+        "[youtube] [jsc] Error solving n challenge request using \"quickjs\" provider",
+        "[youtube] No supported JavaScript runtime could be found",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = check(&format!("2026.12.2{i}"), warning).unwrap_err();
+        assert!(matches!(&e, ToolError::Test(w) if w.contains("QuickJS")), "{warning}: {e}");
+    }
+    check("2026.12.29", "[youtube] x: Some formats are missing for another reason").unwrap();
 }
