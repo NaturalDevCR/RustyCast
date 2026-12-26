@@ -858,6 +858,8 @@ fn webhooks_are_signed_and_backups_can_be_restored() {
 
     let info = s.api(&admin, "POST", "/backups", Value::Null).ok();
     let name = info["name"].as_str().unwrap().to_owned();
+    let files = std::fs::read_dir(s.app.config.backup_dir()).unwrap();
+    assert_eq!(files.count(), 1, "nothing is left beside the backup");
     assert_eq!(s.call(&admin, "GET", "/api/v1/backups/..%2Frustycast.db", "").status, 404);
     let copy = s.call(&admin, "GET", &format!("/api/v1/backups/{name}"), "");
     assert!(copy.body.starts_with(b"SQLite format 3"));

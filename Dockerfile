@@ -27,7 +27,7 @@ RUN if [ -n "$FFMPEG" ]; then \
     fi \
     && useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin rustycast \
     && mkdir /data /media/music && chown rustycast: /data /media/music
-COPY LICENSE THIRD-PARTY.md /usr/share/doc/rustycast/
+COPY LICENSE THIRD-PARTY.md THIRD-PARTY-LICENSES.txt /usr/share/doc/rustycast/
 COPY --from=build /rustycast /usr/local/bin/rustycast
 USER rustycast
 ENV RUSTYCAST_DATA_DIR=/data RUSTYCAST_MEDIA_DIR=/media/music

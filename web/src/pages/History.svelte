@@ -87,13 +87,9 @@
 <section class="panel grid gap-3 p-4">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2>{t('audience')}</h2>
-    <div class="flex gap-1" role="group" aria-label={t('audience.range')}>
+    <div class="segments" role="group" aria-label={t('audience.range')}>
       {#each [1, 7, 30] as d (d)}
-        <button
-          class="btn {days === d ? 'btn-primary' : ''}"
-          aria-pressed={days === d}
-          onclick={() => (days = d)}
-        >
+        <button aria-pressed={days === d} onclick={() => (days = d)}>
           {d === 1 ? '24 h' : t('days.n', { n: d })}
         </button>
       {/each}

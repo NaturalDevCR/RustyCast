@@ -11,7 +11,7 @@ RustyCast itself is under the [MIT license](LICENSE). The executable also contai
 | [SQLite](https://sqlite.org) | Public domain | Database |
 | [Svelte](https://svelte.dev), [Tailwind CSS](https://tailwindcss.com) | MIT | Interface |
 | [Lucide](https://lucide.dev) | ISC | Icons |
-| [Barlow](https://github.com/jpt/barlow) | OFL-1.1 | Typeface |
+| [Geist](https://github.com/vercel/geist-font) | OFL-1.1 | Typeface |
 
 None of them has been modified.
 

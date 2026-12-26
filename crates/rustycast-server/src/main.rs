@@ -13,7 +13,7 @@ type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Resu
 
 /// Radio stations for places with music: hotels, bars, restaurants and shops.
 #[derive(Parser)]
-#[command(version)]
+#[command(name = "rustycast", version)]
 struct Cli {
     /// Folder for the database, settings and caches.
     #[arg(long, env = "RUSTYCAST_DATA_DIR", default_value = "data", global = true)]

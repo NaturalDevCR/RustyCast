@@ -110,6 +110,9 @@ impl Store {
         let source = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let backup = rusqlite::backup::Backup::new(&source, &mut target)?;
         backup.run_to_completion(1000, Duration::from_millis(5), None)?;
+        drop(backup);
+        // A single file, without a write-ahead log beside it.
+        target.pragma_update(None, "journal_mode", "DELETE")?;
         Ok(())
     }
 
