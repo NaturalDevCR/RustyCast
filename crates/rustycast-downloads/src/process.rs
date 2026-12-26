@@ -208,12 +208,17 @@ fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
 }
 
 /// Waits for the end. `on_line` receives each line of the standard output without its end.
+///
+/// Nothing is started if `cancelled` says so already.
 pub fn run(
     mut command: Command,
     limits: Limits,
     cancelled: Cancelled,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Output, ProcessError> {
+    if cancelled() {
+        return Err(ProcessError::Cancelled);
+    }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut group = Group { child: spawn(&mut command)?, reaped: false };
     group.step_back();
@@ -279,6 +284,7 @@ mod tests {
     use super::*;
     use rustix::process::{kill_process, test_kill_process};
     use std::panic::AssertUnwindSafe;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const LIMITS: Limits =
         Limits { total: Duration::from_secs(20), silence: Duration::from_secs(20) };
@@ -376,6 +382,14 @@ mod tests {
     }
 
     #[test]
+    fn nothing_starts_after_cancelling() {
+        let folder = tempfile::tempdir().unwrap();
+        let e = run(sh_in(folder.path(), "echo > ran"), LIMITS, &|| true, &mut |_| {});
+        assert!(matches!(e, Err(ProcessError::Cancelled)), "{e:?}");
+        assert!(!folder.path().join("ran").exists());
+    }
+
+    #[test]
     fn cancelling_ends_background_processes() {
         let folder = tempfile::tempdir().unwrap();
         let pid = folder.path().join("pid");
@@ -390,8 +404,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (go, pid) = (folder.path().join("go"), folder.path().join("pid"));
         let script = format!("while [ ! -e go ]; do sleep 0.05; done; {LEAVE_ONE}");
-        // The program is still there when `run` looks, and ends while `cancelled` answers.
+        // The program is still there when `run` looks, and ends while `cancelled` answers. Asked
+        // before the start, it says no: otherwise there would be no program.
+        let started = AtomicBool::new(false);
         let cancelled = || {
+            if !started.swap(true, Ordering::SeqCst) {
+                return false;
+            }
             std::fs::write(&go, "").unwrap();
             while number(&pid).is_none() {
                 std::thread::sleep(STEP);
