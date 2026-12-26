@@ -1,6 +1,8 @@
 use std::io::{Cursor, Read};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
 use rustycast_downloads::fake::Fake;
@@ -63,13 +65,37 @@ fn a_file_appears_only_after_it_is_verified() {
 
 #[test]
 fn nothing_is_asked_after_cancelling() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/f", listener.local_addr().unwrap());
+    let asset = Asset { name: "f".into(), size: 1, sha256: "0".repeat(64), url };
+    let dir = tempfile::tempdir().unwrap();
+    let e = fetch(&asset, &dir.path().join("x"), &|| true, &mut |_, _| {}).unwrap_err();
+    assert!(matches!(e, ToolError::Cancelled));
+    // A request made on another thread would need a moment to arrive.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        let e = listener.accept().expect_err("something connected");
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_fake_redirects_files_like_github() {
     let fake = Fake::start("127.0.0.1:0");
     let release = latest(&fake.url(), YT_DLP).unwrap();
+    let asset = &release.assets[0];
+    let direct: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).build().new_agent();
+    let answer = direct.get(&asset.url).call().unwrap();
+    assert_eq!(answer.status().as_u16(), 302);
+    let location = answer.headers()["location"].to_str().unwrap().to_owned();
+    assert!(location.starts_with(&fake.url()) && location != asset.url, "{location}");
+    assert_eq!(get(&location).len() as u64, asset.size);
+    let before = fake.requests();
     let dir = tempfile::tempdir().unwrap();
-    let to = dir.path().join("x.zip");
-    let e = fetch(&release.assets[0], &to, &|| true, &mut |_, _| {}).unwrap_err();
-    assert!(matches!(e, ToolError::Cancelled));
-    assert_eq!(fake.requests(), 1);
+    fetch(asset, &dir.path().join("x"), &|| false, &mut |_, _| {}).unwrap();
+    assert_eq!(fake.requests(), before + 2);
 }
 
 #[test]

@@ -97,13 +97,19 @@ fn serve(mut stream: TcpStream, state: &State, origin: &str) {
         _ => "",
     };
     let behavior = state.behavior.lock().unwrap().clone();
-    let (status, body) = match answer(path, &behavior, origin) {
-        Some(body) => ("200 OK", body),
-        None => ("404 Not Found", Vec::new()),
-    };
+    // Like GitHub, the address of a file leads to another one that serves it.
+    let (status, location, body) =
+        match (answer(path, &behavior, origin), path.strip_prefix("/files/")) {
+            (Some(_), Some(file)) => {
+                ("302 Found", format!("location: {origin}/served/{file}\r\n"), Vec::new())
+            }
+            (Some(body), None) => ("200 OK", String::new(), body),
+            (None, _) => ("404 Not Found", String::new(), Vec::new()),
+        };
     let length = body.len();
-    let head =
-        format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+    let head = format!(
+        "HTTP/1.1 {status}\r\n{location}content-length: {length}\r\nconnection: close\r\n\r\n"
+    );
     let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
 }
 
@@ -142,7 +148,7 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
                 serde_json::json!({ "tag_name": tag, "published_at": published, "assets": assets });
             Some(release.to_string().into_bytes())
         }
-        ["", "files", repo, version, name] if files(repo, version).contains(&name) => {
+        ["", "files" | "served", repo, version, name] if files(repo, version).contains(&name) => {
             let mut content = file(repo, version, name, behavior);
             if behavior.corrupt
                 && let Some(last) = content.last_mut()

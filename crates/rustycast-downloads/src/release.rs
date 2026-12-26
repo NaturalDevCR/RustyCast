@@ -66,6 +66,30 @@ fn failed(e: impl std::fmt::Display) -> ToolError {
     ToolError::Download(e.to_string())
 }
 
+/// The host of an address, with its port if it has one.
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// What went wrong with a request, in words that help. `file` is the name of the file that was
+/// asked for, if it was one.
+fn refused(url: &str, file: Option<&str>, e: ureq::Error) -> ToolError {
+    let host = host(url);
+    failed(match (e, file) {
+        // GitHub answers both when an address has asked too often.
+        (ureq::Error::StatusCode(403 | 429), _) => {
+            format!("{host} limits the number of requests, try again later")
+        }
+        // The `latest` build of FFmpeg is replaced every day and is gone meanwhile.
+        (ureq::Error::StatusCode(404), Some(name)) => {
+            format!("{name} is missing at the moment, try again in a few minutes")
+        }
+        (ureq::Error::StatusCode(code), _) => format!("{host} answered with status {code}"),
+        (e, _) => format!("{host}: {e}"),
+    })
+}
+
 /// Versions become names of folders.
 fn is_version(v: &str) -> bool {
     (1..=40).contains(&v.len())
@@ -80,13 +104,15 @@ pub fn latest(origin: &str, release: &str) -> Result<Release, ToolError> {
         .get(&url)
         .header("accept", "application/vnd.github+json")
         .call()
-        .map_err(failed)?;
-    let text = response.body_mut().with_config().limit(8 << 20).read_to_string().map_err(failed)?;
+        .map_err(|e| refused(&url, None, e))?;
+    let body = response.body_mut().with_config().limit(8 << 20);
+    let text = body.read_to_string().map_err(|e| refused(&url, None, e))?;
     parse(origin, &text)
 }
 
 fn parse(origin: &str, text: &str) -> Result<Release, ToolError> {
-    let answer: Answer = serde_json::from_str(text).map_err(failed)?;
+    let answer: Answer = serde_json::from_str(text)
+        .map_err(|e| failed(format!("{} did not answer with a release: {e}", host(origin))))?;
     // FFmpeg replaces the same release again and again.
     let version = if answer.tag_name == "latest" {
         answer.published_at.strftime("%Y-%m-%d").to_string()
@@ -150,13 +176,15 @@ fn fetch_within(
 /// Asks for the file and sends it in blocks, the last one empty. Runs on a thread of its own, since
 /// reading blocks for as long as the server is silent. The thread ends when nobody listens any more,
 /// or at the latest with the time limit of the request.
-fn receive(url: String, limit: u64, blocks: SyncSender<Result<Vec<u8>, ToolError>>) {
+fn receive(asset: Asset, limit: u64, blocks: SyncSender<Result<Vec<u8>, ToolError>>) {
+    let url = &asset.url;
     let result = (|| {
-        let mut response = agent(&url, 3600).get(&url).call().map_err(failed)?;
+        let answer = agent(url, 3600).get(url).call();
+        let mut response = answer.map_err(|e| refused(url, Some(&asset.name), e))?;
         let mut body = response.body_mut().as_reader().take(limit);
         let mut buffer = vec![0; 64 << 10];
         loop {
-            let n = body.read(&mut buffer).map_err(failed)?;
+            let n = body.read(&mut buffer).map_err(|e| failed(format!("{}: {e}", host(url))))?;
             if blocks.send(Ok(buffer[..n].to_vec())).is_err() || n == 0 {
                 return Ok(());
             }
@@ -183,8 +211,8 @@ fn fetch_inner(
     let mut file = std::fs::File::create(to)?;
     let (blocks, arriving) = sync_channel(4);
     // One byte more than announced shows that something is wrong.
-    let (url, limit) = (asset.url.clone(), asset.size + 1);
-    std::thread::Builder::new().spawn(move || receive(url, limit, blocks))?;
+    let (wanted, limit) = (asset.clone(), asset.size + 1);
+    std::thread::Builder::new().spawn(move || receive(wanted, limit, blocks))?;
     let (mut hash, mut done, mut last) = (Sha256::new(), 0, Instant::now());
     loop {
         if cancelled() {
@@ -194,10 +222,12 @@ fn fetch_inner(
             Ok(block) => block?,
             Err(RecvTimeoutError::Timeout) if last.elapsed() < silence => continue,
             Err(RecvTimeoutError::Timeout) => {
-                let seconds = silence.as_secs();
-                return Err(failed(format!("nothing arrived for {seconds} seconds")));
+                let (seconds, host) = (silence.as_secs(), host(&asset.url));
+                return Err(failed(format!("nothing arrived for {seconds} seconds from {host}")));
             }
-            Err(RecvTimeoutError::Disconnected) => return Err(failed("it stopped unexpectedly")),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(failed(format!("{} stopped unexpectedly", host(&asset.url))));
+            }
         };
         if block.is_empty() {
             break;
@@ -323,6 +353,62 @@ mod tests {
         let (result, taken) = end_of(asset, None, Duration::from_millis(600));
         result.unwrap();
         assert!(taken >= Duration::from_secs(1), "{taken:?}");
+    }
+
+    fn answering(status: &'static str) -> Asset {
+        server(move |stream| {
+            let head = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\n\r\n");
+            stream.write_all(head.as_bytes()).unwrap();
+        })
+    }
+
+    fn host(url: &str) -> &str {
+        url.split('/').nth(2).unwrap()
+    }
+
+    fn why(result: Result<impl std::fmt::Debug, ToolError>) -> String {
+        let Err(ToolError::Download(why)) = result else { panic!("{result:?}") };
+        why
+    }
+
+    /// The texts of a release and of a file that are answered with `status`.
+    fn both(status: &'static str) -> [(String, String); 2] {
+        let asset = answering(status);
+        let origin = asset.url.trim_end_matches("/f");
+        let release = (why(latest(origin, "a/b/releases/latest")), host(origin).to_owned());
+        let asset = answering(status);
+        let host = host(&asset.url).to_owned();
+        [release, (why(end_of(asset, None, LONG).0), host)]
+    }
+
+    #[test]
+    fn a_limit_of_requests_is_explained() {
+        for status in ["403 Forbidden", "429 Too Many Requests"] {
+            for (why, host) in both(status) {
+                assert_eq!(why, format!("{host} limits the number of requests, try again later"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_file_may_come_back() {
+        let [(release, host), (file, _)] = both("404 Not Found");
+        assert_eq!(release, format!("{host} answered with status 404"));
+        assert_eq!(file, "f is missing at the moment, try again in a few minutes");
+    }
+
+    #[test]
+    fn other_failures_name_the_host() {
+        for (why, host) in both("500 Internal Server Error") {
+            assert_eq!(why, format!("{host} answered with status 500"));
+        }
+        // Nobody listens there.
+        let origin = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let why = why(latest(&origin, "a/b/releases/latest"));
+        assert!(why.starts_with(&format!("{}: ", host(&origin))), "{why}");
     }
 
     fn release(files: &[(&str, Option<&str>, &str)]) -> String {
