@@ -1406,9 +1406,9 @@ mod tests {
 ```
 
 - [ ] **Paso 2: verlas fallar e implementar.** Reglas:
-  - Una línea útil tiene 7 campos separados por tabulador, tras quitar `\r` y el prefijo `#HttpOnly_`, que se conserva al guardar. Campo 2 y 4: `TRUE` o `FALSE`. Campo 5: entero, también con decimales. Se ignoran líneas vacías y otras que empiecen por `#`. Cualquier otra línea es `CookieError::Format`.
+  - Una línea útil tiene 7 campos separados por tabulador, tras quitar `\r` y el prefijo `#HttpOnly_`, que se conserva al guardar. Campo 2 y 4: `TRUE` o `FALSE`. Campo 5: entero, también con decimales, o vacío, que se lee como `0`. Se ignoran líneas vacías y otras que empiecen por `#`. Cualquier otra línea es `CookieError::Format`.
   - Un dominio pertenece a un sitio si, sin el punto inicial y en minúsculas, es igual al del sitio o termina en `.` más el del sitio.
-  - `logged_in` y `expires_at` salen de la cookie de sesión: `LOGIN_INFO` o `__Secure-3PSID` en YouTube, `oauth_token` en SoundCloud. Caducidad `0` es `None`. Una sesión caducada cuenta como `logged_in: false`.
+  - `logged_in` y `expires_at` salen de la cookie de sesión: `LOGIN_INFO` en YouTube, `oauth_token` en SoundCloud. En YouTube solo cuenta `LOGIN_INFO`: YouTube la borra al terminar la sesión y deja las demás, y yt-dlp juzga por ella. Caducidad `0` es `None`. Una sesión caducada cuenta como `logged_in: false`.
   - El archivo se escribe en `cookies.txt.new` con `create_new` y modo `0600`, `sync_all` y `rename`. Empieza por `# Netscape HTTP Cookie File`, que yt-dlp exige.
   - `Cookies` tiene un `Mutex<()>` que protege guardar y conservar. `CookieCopy` guarda el SHA-256 del archivo original. `keep` compara, reemplaza solo las líneas de ese sitio y devuelve `false` si el original cambió, si la copia ya no es válida o si perdió la sesión.
   - Las copias se llaman `cookies-<16 hex aleatorios>.txt`, con `create_new` y modo `0600`. Para el azar, leer 8 bytes de `/dev/urandom`. `Drop` borra la copia.

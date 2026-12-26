@@ -68,11 +68,14 @@ impl Site {
         }
     }
 
-    /// The names of the cookies that hold the session of somebody who is logged in.
-    fn session(self) -> &'static [&'static str] {
+    /// The name of the cookie that holds the session of somebody who is logged in.
+    ///
+    /// For YouTube only this one tells: YouTube clears it when the session ends, while other
+    /// cookies of the account stay. yt-dlp judges by it too.
+    fn session(self) -> &'static str {
         match self {
-            Self::Youtube => &["LOGIN_INFO", "__Secure-3PSID"],
-            Self::Soundcloud => &["oauth_token"],
+            Self::Youtube => "LOGIN_INFO",
+            Self::Soundcloud => "oauth_token",
         }
     }
 }
@@ -117,7 +120,7 @@ impl<'a> Cookie<'a> {
     }
 
     fn is_session_of(&self, site: Site) -> bool {
-        self.site() == Some(site) && site.session().contains(&self.name)
+        self.site() == Some(site) && self.name == site.session()
     }
 
     fn live(&self, now: i64) -> bool {
@@ -137,8 +140,12 @@ impl<'a> Cookie<'a> {
     }
 }
 
-/// A time in a file. Some programs write decimals, or -1 for a cookie that does not expire.
+/// A time in a file. Some programs write decimals, and nothing or -1 for a cookie that does not
+/// expire.
 fn seconds(text: &str) -> Option<i64> {
+    if text.is_empty() {
+        return Some(0);
+    }
     let (whole, decimals) = match text.split_once('.') {
         Some((whole, decimals)) => (whole, Some(decimals)),
         None => (text, None),
@@ -317,7 +324,7 @@ impl CookieCopy<'_> {
 
     /// Stores what yt-dlp has renewed in place of the cookies of this site. `false`, and nothing
     /// changes, if the stored file has changed since the copy was made, if the copy is no longer
-    /// valid, or if it has lost a session cookie.
+    /// valid, or if it has lost the session.
     pub fn keep(self) -> io::Result<bool> {
         let _one = self.from.lock();
         let Some(current) = self.from.read()? else { return Ok(false) };
@@ -328,10 +335,10 @@ impl CookieCopy<'_> {
         let (Ok(old), Ok(new)) = (parse(&current), parse(&renewed)) else { return Ok(false) };
         let ours = |c: &&Cookie<'_>| c.site() == Some(self.site);
         let now = now();
-        let has = |cookies: &[Cookie<'_>], name| {
-            cookies.iter().any(|c| c.is_session_of(self.site) && c.name == name && c.live(now))
+        let logged_in = |cookies: &[Cookie<'_>]| {
+            cookies.iter().any(|c| c.is_session_of(self.site) && c.live(now))
         };
-        let lost = self.site.session().iter().any(|&name| has(&old, name) && !has(&new, name));
+        let lost = logged_in(&old) && !logged_in(&new);
         if lost || !new.iter().any(|c| ours(&c)) {
             return Ok(false);
         }
@@ -491,7 +498,10 @@ mod tests {
             ("LOGIN_INFO", "1000000000", false, Some(1_000_000_000)),
             ("LOGIN_INFO", "0", true, None),
             ("LOGIN_INFO", "-1", true, None),
-            ("__Secure-3PSID", "1900000000.987", true, Some(1_900_000_000)),
+            ("LOGIN_INFO", "1900000000.987", true, Some(1_900_000_000)),
+            ("LOGIN_INFO", "", true, None),
+            // It stays when YouTube ends the session.
+            ("__Secure-3PSID", "1900000000", false, None),
             ("OTHER", "1900000000", false, None),
             ("oauth_token", "1900000000", false, None),
         ] {
@@ -499,9 +509,9 @@ mod tests {
             assert_eq!(saved, youtube(logged_in, expires_at), "{name} {expires}");
             assert_eq!(c.sites(), saved, "{name} {expires}");
         }
-        // One of two is enough, and it says how long.
+        // Of several, the one that works longest says how long.
         let two = line(".youtube.com", "1000000000", "LOGIN_INFO", "v")
-            + &line(".youtube.com", "1900000000", "__Secure-3PSID", "v");
+            + &line("www.youtube.com", "1900000000", "LOGIN_INFO", "v");
         assert_eq!(c.save(&two).unwrap(), youtube(true, Some(1_900_000_000)));
     }
 
@@ -519,6 +529,13 @@ mod tests {
              .youtube.com\tTRUE\t/\tTRUE\t1900000000\tLOGIN_INFO\ta b=\"é\"\n\
              youtube.com\tFALSE\t/\tFALSE\t0\tB\t\n"
         );
+    }
+
+    #[test]
+    fn an_empty_time_is_that_of_a_session_cookie() {
+        let (dir, c) = store();
+        c.save(&line(".youtube.com", "", "LOGIN_INFO", "v")).unwrap();
+        assert!(stored(&dir).contains("\tTRUE\t0\tLOGIN_INFO\tv\n"));
     }
 
     #[test]
@@ -559,7 +576,6 @@ mod tests {
         for bad in [
             ".youtube.com\tyes\t/\tTRUE\t0\ta\tsecret",
             ".youtube.com\tTRUE\t/\ttrue\t0\ta\tsecret",
-            ".youtube.com\tTRUE\t/\tTRUE\t\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\tsoon\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\t1e9\ta\tsecret",
             ".youtube.com\tTRUE\t/\tTRUE\t1.\ta\tsecret",
@@ -728,6 +744,27 @@ mod tests {
         assert!(all.contains("renewed") && all.contains("secret-sc") && !all.contains("YSC"));
         assert!(!all.contains("new-google") && !all.contains("planted"));
         assert_eq!(c.sites()[0].expires_at, Some(1_950_000_000));
+    }
+
+    #[test]
+    fn a_copy_as_yt_dlp_saves_it_is_kept() {
+        let (dir, c) = store();
+        c.save(FILE).unwrap();
+        let copy = c.copy_for(Site::Youtube, dir.path()).unwrap().unwrap();
+        // Without the mark of HttpOnly, with 0 for session cookies, and with what it has collected.
+        let saved = "# Netscape HTTP Cookie File\n\
+            # This file is generated by yt-dlp.  Do not edit.\n\n"
+            .to_owned()
+            + &line(".youtube.com", "1900000000", "LOGIN_INFO", "secret-yt")
+            + &line(".youtube.com", "0", "YSC", "session")
+            + &line(".google.com", "1900000000", "SID", "new-google")
+            + &line("accounts.google.com", "0", "LSID", "new-account");
+        std::fs::write(copy.path(), saved).unwrap();
+        assert!(copy.keep().unwrap());
+        let all = stored(&dir);
+        assert!(all.contains("\t0\tYSC\tsession\n") && all.contains("secret-sc"));
+        assert!(!all.contains("google") && !all.contains("new-account"));
+        assert_eq!(c.sites()[0], youtube(true, Some(1_900_000_000))[0]);
     }
 
     #[test]
