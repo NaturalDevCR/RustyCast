@@ -7,6 +7,7 @@
     unit = 'dB',
     from = min,
     hot,
+    mark,
   }: {
     label: string
     value: number | undefined
@@ -17,6 +18,8 @@
     from?: number
     /** From here on the bar warns. */
     hot?: number
+    /** A line across the bar, such as a threshold. */
+    mark?: number
   } = $props()
 
   const at = (v: number) => ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * 100
@@ -40,5 +43,8 @@
       style:left="{Math.min(a, b)}%"
       style:width="{Math.abs(b - a)}%"
     ></div>
+    {#if mark !== undefined}
+      <div class="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-ink" style:left="{at(mark)}%"></div>
+    {/if}
   </div>
 </div>

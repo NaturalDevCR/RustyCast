@@ -110,6 +110,31 @@ test('the sound changes at once and is saved on request', async () => {
   ).toBeVisible()
 })
 
+test('bands of the equalizer can be dynamic, and a playlist has its own sound', async () => {
+  await expect(page.getByText('Before the equalizer')).toBeVisible()
+  await page.getByRole('slider', { name: 'Band 4', exact: true }).focus()
+  await page.getByRole('checkbox', { name: /^Dynamic/ }).check()
+  const range = page.getByRole('slider', { name: 'Range' }).first()
+  await expect(range).toHaveAttribute('aria-valuenow', '-6')
+  await range.press('ArrowDown')
+  await expect(range).toHaveAttribute('aria-valuenow', '-6.5')
+  await button('Save as preset').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill('Evening')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'Preset' }).selectOption('neutral')
+
+  await page.getByRole('navigation').getByRole('link', { name: 'Playlists' }).click()
+  await page.getByRole('link', { name: /^Day/ }).click()
+  await button('Settings').click()
+  await dialog.getByRole('combobox', { name: /^Sound/ }).selectOption('Evening')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole('navigation').getByRole('link', { name: 'Sound' }).click()
+  await expect(page.getByText('“Day” is playing with its own preset: Evening')).toBeVisible()
+})
+
 test('files are managed like on a computer', async () => {
   await go('Music library')
   const row = (name: RegExp) => page.getByRole('row', { name })

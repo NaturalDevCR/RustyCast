@@ -215,6 +215,10 @@ impl Eq {
         std::array::from_fn(|i| self.0[i].change_db)
     }
 
+    pub fn level_db(&self) -> [f32; EQ_BANDS] {
+        std::array::from_fn(|i| gain_to_db(self.0[i].peak).max(-100.0))
+    }
+
     /// `input` is a copy of `audio`.
     pub fn process(&mut self, audio: &mut [f32], input: &[f32]) {
         self.0.iter_mut().for_each(|b| b.process(audio, input));

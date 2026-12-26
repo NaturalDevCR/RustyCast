@@ -25,6 +25,8 @@ pub struct Meters {
     pub agc_gain_db: f32,
     /// What the dynamics of the equalizer add to the gain of every band.
     pub eq_change_db: [f32; EQ_BANDS],
+    /// Level around the frequency of every dynamic band, which its threshold is compared with.
+    pub eq_level_db: [f32; EQ_BANDS],
     pub band_reduction_db: [f32; COMP_BANDS],
     pub limiter_reduction_db: f32,
 }
@@ -150,6 +152,7 @@ impl Chain {
             short_term_lufs: self.loudness.short_term(),
             agc_gain_db: if self.settings.bypass { 0.0 } else { self.agc.gain_db() },
             eq_change_db: if self.settings.bypass { [0.0; EQ_BANDS] } else { self.eq.change_db() },
+            eq_level_db: self.eq.level_db(),
             band_reduction_db: self.multiband.reduction_db(),
             limiter_reduction_db: self.limiter.take_reduction_db(),
         }

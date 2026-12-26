@@ -357,7 +357,9 @@ fn dynamic_bands_only_move_when_it_is_loud() {
 fn dynamic_bands_show_what_they_do() {
     let mut chain = Chain::new(dynamic(-9.0, -30.0));
     chain.process(&mut sine(1_000.0, 0.5, 1.0));
-    let change = chain.take_meters().eq_change_db;
+    let meters = chain.take_meters();
+    assert_close(meters.eq_level_db[5], -6.0, 0.5, "level at the band");
+    let change = meters.eq_change_db;
     assert_close(change[5], -8.0, 1.0, "the band moves");
     assert!(change.iter().enumerate().all(|(i, c)| i == 5 || *c == 0.0), "{change:?}");
     // It comes back after its release time.

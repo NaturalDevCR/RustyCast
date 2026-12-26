@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import { api, ok, type S } from '../lib/api'
   import { draft } from '../lib/full'
-  import { t } from '../lib/i18n.svelte'
+  import { presetName, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import { ask } from '../ui/ask.svelte'
@@ -37,6 +37,7 @@
     jingle: false,
     requestable: true,
     color: '',
+    preset: null,
   }
   let name = $state(untrack(() => playlist?.name ?? ''))
   let enabled = $state(untrack(() => playlist?.enabled ?? true))
@@ -50,6 +51,9 @@
       return settings
     }),
   )
+
+  let presets = $state.raw<S['PresetInfo'][]>([])
+  attempt(async () => (presets = await ok(api.GET('/api/v1/presets'))))
 
   /** Lists of other stations, whose tracks a new one can play. */
   let source = $state<number | null>(null)
@@ -176,6 +180,12 @@
         <option value="shuffled">{t('order.shuffled')}</option>
         <option value="weighted">{t('order.weighted')}</option>
         <option value="sequential">{t('order.sequential')}</option>
+      </select>
+    </Field>
+    <Field label={t('nav.sound')} hint={t('playlist.sound_hint')}>
+      <select class="input" bind:value={s.preset}>
+        <option value={null}>{t('playlist.sound_station')}</option>
+        {#each presets as p (p.id)}<option value={p.id}>{presetName(p.name)}</option>{/each}
       </select>
     </Field>
     {#if s.kind.type !== 'manual'}
