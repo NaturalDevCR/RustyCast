@@ -196,6 +196,47 @@ test('files are managed like on a computer', async () => {
   await expect(row(/Tone/)).toHaveCount(3)
   await button('Undo').click()
   await expect(row(/Tone/)).toHaveCount(6)
+
+  // Several names at once, and back again
+  await row(/Tone 220/).click()
+  await row(/Tone 330/).click({ modifiers: ['Shift'] })
+  await page.keyboard.press('F2')
+  const names = page.getByRole('dialog', { name: 'Rename' })
+  await names.getByLabel('File names').fill('{title}')
+  await names.getByLabel('File names').press('Home')
+  await names.getByRole('button', { name: 'Insert: Number' }).click()
+  await expect(names.getByLabel('File names')).toHaveValue('{n}{title}')
+  await expect(names.getByRole('cell', { name: '01Tone 220.wav' })).toBeVisible()
+  // Nothing is applied that has not been seen.
+  let release = () => {}
+  const held = new Promise<void>((done) => (release = done))
+  const asked: boolean[] = []
+  await page.route('**/api/v1/tracks/names', async (route) => {
+    asked.push(route.request().postDataJSON().dry_run)
+    await held
+    await route.continue()
+  })
+  await names.getByLabel('File names').fill('{n} {title}')
+  const apply = names.getByRole('button', { name: /^Rename/ })
+  await expect(apply).toHaveAttribute('aria-disabled', 'true')
+  await names.getByLabel('File names').press('Enter')
+  release()
+  await expect(names.getByRole('cell', { name: '01 Tone 220.wav' })).toBeVisible()
+  expect(asked).toEqual([true])
+  await page.unroute('**/api/v1/tracks/names')
+  // A refused format says why, and cannot be applied either.
+  await names.getByLabel('File names').fill('{album}')
+  await expect(names.getByRole('status')).toContainText('needs the number or the title')
+  await expect(apply).toHaveAttribute('aria-disabled', 'true')
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  await names.getByLabel('File names').fill('{n}{title}')
+  await expect(names.getByRole('cell', { name: '01Tone 220.wav' })).toBeVisible()
+  await names.getByRole('button', { name: 'Rename (3)' }).click()
+  await expect(page.getByText('3 files renamed')).toBeVisible()
+  await expect(page.getByText('01Tone 220.wav')).toBeVisible()
+  await button('Undo').click()
+  await expect(page.getByText('01Tone 220.wav')).toHaveCount(0)
+  await expect(row(/Tone/)).toHaveCount(6)
   await row(/Tone 220/).dragTo(tree.getByRole('button', { name: 'Soft', exact: true }))
   await row(/^Soft/).dragTo(row(/^Mornings/))
   await expect(row(/^Soft/)).toHaveCount(0)

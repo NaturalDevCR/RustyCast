@@ -46,6 +46,7 @@
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
   import FolderStations from './FolderStations.svelte'
+  import RenameTracks from './RenameTracks.svelte'
   import TrackDialog from './TrackDialog.svelte'
   import UploadList from './UploadList.svelte'
 
@@ -91,9 +92,14 @@
   ])
   const folders = $derived([...chosen].filter((k) => k[0] === 'f').map((k) => k.slice(2)))
   const ids = $derived([...chosen].filter((k) => k[0] === 't').map((k) => Number(k.slice(2))))
+  /** As they are shown, and not as they were chosen. */
+  const ordered = $derived((tracks ?? []).filter((x) => chosen.has(`t:${x.id}`)).map((x) => x.id))
+  const several = $derived(manager && view !== 'trash' && !folders.length && ids.length > 1)
   let anchor = $state('')
 
-  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | null>(null)
+  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | 'names' | null>(
+    null,
+  )
   let open = $state.raw<S['Track'] | null>(null)
   let menu = $state.raw<{ x: number; y: number; entries: Entry[] } | null>(null)
   /** The entry whose name is being changed. */
@@ -208,7 +214,10 @@
       ArrowUp: () => (e.altKey || e.metaKey ? up() : step(-1, e)),
       Backspace: () => (e.metaKey ? remove() : up()),
       Delete: remove,
-      F2: () => chosen.size === 1 && rename([...chosen][0]!),
+      F2: () => {
+        if (chosen.size === 1) rename([...chosen][0]!)
+        else if (several) dialog = 'names'
+      },
       Escape: () => chosen.clear(),
     }
     if (command && e.key === 'a') act.a = () => keys.forEach((k) => chosen.add(k))
@@ -396,6 +405,23 @@
       await work(() => ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } })))
     }
   }
+  /** Many files have new names. */
+  function renamed(names: S['NewName'][]) {
+    const done = names.filter((n) => !n.problem && n.from !== n.to)
+    const failed = names.filter((n) => n.problem).map((n) => leaf(n.from))
+    toasts.show(t('names.done', { n: done.length }))
+    if (failed.length) toasts.show(`${t('tags.failed')}: ${failed.slice(0, 5).join(', ')}`, true)
+    if (done.length)
+      undo = async () => {
+        // Backwards: some names were only free because of the one before.
+        for (const n of [...done].reverse()) {
+          const [params, body] = [{ path: { track: n.track } }, { name: leaf(n.from) }]
+          await ok(api.PUT('/api/v1/tracks/{track}/name', { params, body }))
+        }
+      }
+    chosen.clear()
+    reload()
+  }
   async function create() {
     const into = folder
     const name = free(t('folder.new'), found.get(into)?.inside.map((b) => leaf(b.path)) ?? [])
@@ -446,6 +472,7 @@
       { label: t('library.to_playlist'), icon: ListPlus, run: () => (dialog = 'playlist') },
       { label: t('library.move_to'), icon: FolderInput, run: () => (dialog = 'move') },
       ...(one ? [{ label: t('rename'), icon: PencilLine, run: () => rename(one) }] : []),
+      ...(several ? [{ label: t('rename'), icon: PencilLine, run: () => (dialog = 'names') }] : []),
       ...(songs
         ? [
             { label: t('library.tags'), icon: Tags, run: () => (dialog = 'tags') },
@@ -938,6 +965,8 @@
           : toasts.show(t('folder.not_there'), true)}
     />
   </Dialog>
+{:else if dialog === 'names'}
+  <RenameTracks tracks={ordered} onclose={() => (dialog = null)} ondone={renamed} />
 {:else if dialog === 'tags'}
   <BulkTags tracks={ids} onclose={() => (dialog = null)} ondone={load} />
 {:else if dialog === 'playlist'}
