@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use rustycast_media::{
-    AnalysisError, FingerprintIndex, Rhythm, Tags, analyze, content_hash, detect_rhythm, similarity,
+    Analysis, AnalysisError, FingerprintIndex, Rhythm, Tags, analyze, content_hash, detect_rhythm,
+    similarity,
 };
 use rustycast_store::{AnalysisResult, CuePoints, StoreError};
 
@@ -71,7 +72,7 @@ fn work(app: &Weak<App>, shared: &Shared) {
             continue;
         };
         let result = match job {
-            Job::Analyze => analyze_one(&app, shared, id, &path).map(|()| Outcome::Done),
+            Job::Analyze => analyze_one(&app, shared, id, &path),
             Job::Rhythm => find_rhythm(&app, id, &path),
         };
         lock(&shared.busy).retain(|b| *b != id);
@@ -103,31 +104,57 @@ fn work(app: &Weak<App>, shared: &Shared) {
     }
 }
 
-fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), StoreError> {
+fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<Outcome, StoreError> {
     let file = app.config.media_dir.join(path);
     if !file.exists() {
-        // The next scan finds out what happened to it.
-        app.scan.notify();
-        return app.store.mark_missing(&[id]);
+        return file_gone(app, id, &file);
     }
     let run = std::panic::AssertUnwindSafe(|| analyze(&file, || app.is_stopping()));
     let a = match std::panic::catch_unwind(run) {
         Ok(Ok(a)) => a,
-        Ok(Err(AnalysisError::Cancelled)) => return Ok(()),
-        Ok(Err(e)) => return app.store.mark_failed(id, &e.to_string()),
-        Err(_) => return app.store.mark_failed(id, "the decoder crashed on this file"),
+        Ok(Err(AnalysisError::Cancelled)) => return Ok(Outcome::Done),
+        Ok(Err(e)) => return give_up(app, id, &file, &e.to_string()),
+        Err(_) => return give_up(app, id, &file, "the decoder crashed on this file"),
     };
     if a.duration < 0.1 {
-        return app.store.mark_failed(id, "the file contains no audio");
+        return give_up(app, id, &file, "the file contains no audio");
     }
-    let tags = Tags::read(&file).unwrap_or_default();
+    save_analysis(app, shared, id, &file, a)
+}
+
+/// A song only failed if its file is still there. Otherwise that was the reason for the error.
+fn give_up(app: &App, id: i64, file: &Path, error: &str) -> Result<Outcome, StoreError> {
+    {
+        let _files = lock(&app.files);
+        if file.exists() {
+            if belongs_at(app, id, file)? {
+                app.store.mark_failed(id, error)?;
+            }
+            return Ok(Outcome::Done);
+        }
+    }
+    file_gone(app, id, file)
+}
+
+fn save_analysis(
+    app: &App,
+    shared: &Shared,
+    id: i64,
+    file: &Path,
+    a: Analysis,
+) -> Result<Outcome, StoreError> {
+    let tags = Tags::read(file).unwrap_or_default();
+    let content_hash = match content_hash(file) {
+        Ok(hash) => hash.to_vec(),
+        Err(e) => return give_up(app, id, file, &e.to_string()),
+    };
     let result = AnalysisResult {
         duration: a.duration,
         lufs: a.lufs,
         true_peak: a.true_peak_db,
         cue: CuePoints { cue_in: Some(a.cue_in), cue_out: Some(a.cue_out), mix_at: Some(a.mix_at) },
         waveform: a.waveform,
-        content_hash: content_hash(&file)?.to_vec(),
+        content_hash,
         fingerprint: a.fingerprint,
         rhythm: a.rhythm,
         tag_bpm: tags.bpm,
@@ -135,7 +162,7 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
     };
     match app.store.save_analysis(id, &result) {
         // Deleted in the meantime.
-        Err(StoreError::NotFound) => return Ok(()),
+        Err(StoreError::NotFound) => return Ok(Outcome::Done),
         other => other?,
     }
 
@@ -156,14 +183,24 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
     }
     index.add(id, &result.fingerprint);
     app.store.save_duplicates(id, &similar)?;
-    Ok(())
+    Ok(Outcome::Done)
 }
 
-/// What became of a rhythm job.
+/// What became of a job.
 enum Outcome {
     Done,
     /// The media folder is not there, so nothing was changed.
     MediaAway,
+}
+
+/// False if the panel renamed, moved, trashed or deleted the song since the job started. Only
+/// certain while `app.files` is locked.
+fn belongs_at(app: &App, id: i64, file: &Path) -> Result<bool, StoreError> {
+    match app.store.track(id) {
+        Ok(t) => Ok(t.trashed_at.is_none() && app.config.media_dir.join(&t.path) == file),
+        Err(StoreError::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// A file that is not there is only missing if the rest of the media folder is, and if it is
@@ -175,12 +212,7 @@ fn file_gone(app: &App, id: i64, file: &Path) -> Result<Outcome, StoreError> {
     // The panel may have renamed, moved or trashed the song since the job started. The lock keeps
     // that from happening between this look and the mark.
     let _files = lock(&app.files);
-    let track = match app.store.track(id) {
-        Err(StoreError::NotFound) => return Ok(Outcome::Done),
-        other => other?,
-    };
-    if track.trashed_at.is_some() || app.config.media_dir.join(&track.path) != file || file.exists()
-    {
+    if !belongs_at(app, id, file)? || file.exists() {
         return Ok(Outcome::Done);
     }
     // The next scan finds out what happened to it.
@@ -226,7 +258,10 @@ fn save_rhythm(app: &App, id: i64, file: &Path, rhythm: &Rhythm) -> Result<Outco
 
 #[cfg(test)]
 mod tests {
-    use rustycast_store::FileInfo;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
+    use rustycast_store::{AnalysisState, FileInfo};
 
     use super::*;
     use crate::config::Config;
@@ -325,5 +360,149 @@ mod tests {
     #[test]
     fn a_file_that_went_away_is_missing_and_keeps_its_tempo() {
         assert_eq!(save_without_the_file(true), (Some(128.0), true));
+    }
+
+    fn state(app: &App, id: i64) -> (AnalysisState, bool) {
+        let track = app.store.track(id).unwrap();
+        (track.analysis, track.missing)
+    }
+
+    /// What the decoder found in a song before its file was taken away.
+    fn decoded() -> Analysis {
+        Analysis {
+            duration: 10.0,
+            lufs: None,
+            true_peak_db: -1.0,
+            cue_in: 0.0,
+            cue_out: 10.0,
+            mix_at: 9.0,
+            waveform: Vec::new(),
+            fingerprint: Vec::new(),
+            rhythm: Rhythm::default(),
+        }
+    }
+
+    /// What the analysis does after the file was taken away, once for every moment at which it can
+    /// find out: before it starts, in the decoder, and when the result is saved.
+    fn analyze_after(take_away: impl Fn(&App, i64)) -> [(bool, AnalysisState, bool); 3] {
+        let shared = Shared::default();
+        ["start", "decoder", "result"].map(|moment| {
+            let (_dir, app, id) = library();
+            take_away(&app, id);
+            let file = app.config.media_dir.join("a.wav");
+            let outcome = match moment {
+                "start" => analyze_one(&app, &shared, id, "a.wav"),
+                "decoder" => give_up(&app, id, &file, "No such file or directory"),
+                _ => save_analysis(&app, &shared, id, &file, decoded()),
+            };
+            let outcome = outcome.unwrap();
+            let (analysis, missing) = state(&app, id);
+            (matches!(outcome, Outcome::MediaAway), analysis, missing)
+        })
+    }
+
+    #[test]
+    fn a_new_song_waits_for_the_disk() {
+        let unmounted = analyze_after(|app, _| {
+            let media = &app.config.media_dir;
+            std::fs::rename(media, media.with_extension("away")).unwrap();
+            std::fs::create_dir(media).unwrap();
+        });
+        assert_eq!(unmounted, [(true, AnalysisState::Pending, false); 3]);
+    }
+
+    #[test]
+    fn a_new_song_that_was_moved_meanwhile_stays_pending() {
+        let moved = analyze_after(|app, id| {
+            crate::library::rename_track(app, id, "b.wav").unwrap();
+        });
+        assert_eq!(moved, [(false, AnalysisState::Pending, false); 3]);
+    }
+
+    #[test]
+    fn a_new_song_that_was_trashed_meanwhile_stays_pending() {
+        let trashed = analyze_after(|app, id| {
+            crate::library::trash_tracks(app, &[id]).unwrap();
+        });
+        assert_eq!(trashed, [(false, AnalysisState::Pending, false); 3]);
+    }
+
+    #[test]
+    fn a_new_song_that_is_really_gone_is_missing() {
+        let gone = analyze_after(|app, _| {
+            std::fs::remove_file(app.config.media_dir.join("a.wav")).unwrap();
+        });
+        assert_eq!(gone, [(false, AnalysisState::Pending, true); 3]);
+    }
+
+    #[test]
+    fn a_damaged_song_that_is_still_there_has_failed() {
+        let (_dir, app, id) = library();
+        analyze_one(&app, &Shared::default(), id, "a.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Failed, false));
+    }
+
+    #[test]
+    fn a_song_does_not_fail_because_of_the_file_that_took_its_name() {
+        let (_dir, app, id) = library();
+        crate::library::rename_track(&app, id, "b.wav").unwrap();
+        std::fs::write(app.config.media_dir.join("a.wav"), b"x").unwrap();
+        analyze_one(&app, &Shared::default(), id, "a.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false));
+    }
+
+    /// Waits until the thread is done with a song, and then stops the thread.
+    fn finish(app: &App, id: i64) -> (AnalysisState, bool) {
+        let start = Instant::now();
+        while state(app, id) == (AnalysisState::Pending, false) {
+            assert!(start.elapsed() < Duration::from_secs(30), "never analyzed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.stopping.store(true, Ordering::Release);
+        app.analyze.notify();
+        state(app, id)
+    }
+
+    #[test]
+    fn the_thread_sleeps_while_the_disk_is_away() {
+        let (_dir, app, id) = library();
+        let media = &app.config.media_dir;
+        let away = media.with_extension("away");
+        std::fs::rename(media, &away).unwrap();
+        analyze_tracks(&app).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false));
+        // A thread that kept trying would find the damaged song at once.
+        std::fs::rename(&away, media).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false));
+        app.analyze.notify();
+        assert_eq!(finish(&app, id), (AnalysisState::Failed, false));
+    }
+
+    /// One second of a square wave.
+    fn wav() -> Vec<u8> {
+        let mut wav = b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        for n in [8000u32, 16_000] {
+            wav.extend(n.to_le_bytes());
+        }
+        wav.extend(b"\x02\0\x10\0data\x80\x3e\0\0");
+        wav.extend((0..8000).flat_map(|i| if i / 20 % 2 == 0 { [0, 32] } else { [0, 224] }));
+        wav
+    }
+
+    #[test]
+    fn a_song_that_is_being_moved_is_analyzed_in_its_new_place() {
+        let (_dir, app, id) = library();
+        let media = &app.config.media_dir;
+        // The panel holds this lock while it changes first the disk and then the database.
+        let files = lock(&app.files);
+        std::fs::remove_file(media.join("a.wav")).unwrap();
+        std::fs::write(media.join("b.wav"), wav()).unwrap();
+        analyze_tracks(&app).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        app.store.move_track(id, "b.wav").unwrap();
+        drop(files);
+        assert_eq!(finish(&app, id), (AnalysisState::Done, false));
     }
 }
