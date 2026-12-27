@@ -1,0 +1,67 @@
+<script module lang="ts">
+  export type Filters = {
+    bpm_min?: number
+    bpm_max?: number
+    key?: string
+    compatible?: boolean
+  }
+</script>
+
+<script lang="ts">
+  import { lang, t } from '../lib/i18n.svelte'
+  import { KEYS, keyName } from '../lib/keys'
+  import Field from '../ui/Field.svelte'
+
+  let { filters = $bindable() }: { filters: Filters } = $props()
+
+  // An empty number field is null, which the address must not contain.
+  const number = (e: Event) => {
+    const value = (e.currentTarget as HTMLInputElement).valueAsNumber
+    return Number.isFinite(value) ? value : undefined
+  }
+</script>
+
+<div class="flex flex-wrap items-end gap-3 border-b border-line p-3">
+  <Field label={t('library.bpm_min')} class="w-24">
+    <input
+      class="input num"
+      type="number"
+      min="20"
+      max="300"
+      value={filters.bpm_min ?? ''}
+      onchange={(e) => (filters = { ...filters, bpm_min: number(e) })}
+    />
+  </Field>
+  <Field label={t('library.bpm_max')} class="w-24">
+    <input
+      class="input num"
+      type="number"
+      min="20"
+      max="300"
+      value={filters.bpm_max ?? ''}
+      onchange={(e) => (filters = { ...filters, bpm_max: number(e) })}
+    />
+  </Field>
+  <Field label={t('track.key')} class="w-44">
+    <select
+      class="input"
+      value={filters.key ?? ''}
+      onchange={(e) => (filters = { ...filters, key: e.currentTarget.value || undefined })}
+    >
+      <option value="">{t('library.key_any')}</option>
+      {#each KEYS as code (code)}<option value={code}>
+          {code} · {keyName(code, lang.code)}
+        </option>{/each}
+    </select>
+  </Field>
+  <label class="flex min-h-9 items-center gap-2">
+    <input
+      type="checkbox"
+      disabled={!filters.key}
+      checked={!!filters.compatible}
+      onchange={(e) => (filters = { ...filters, compatible: e.currentTarget.checked })}
+    />
+    {t('library.compatible')}
+  </label>
+  <button class="btn" onclick={() => (filters = {})}>{t('library.filters_clear')}</button>
+</div>

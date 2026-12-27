@@ -58,6 +58,88 @@ test('music is uploaded and analyzed', async () => {
   await expect(button(/^Concert pitch/)).toBeVisible()
 })
 
+test('songs are found by tempo and key', async () => {
+  await go('Music library')
+  await page.getByLabel('Search by title').fill('')
+  await button(/^Tone 262/).dblclick()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('BPM').fill('62')
+  await dialog.getByRole('button', { name: 'Twice the tempo' }).click()
+  await dialog.getByRole('combobox', { name: 'Key' }).selectOption('8A')
+  await dialog.getByRole('button', { name: 'Save tempo and key' }).click()
+  await expect(dialog.getByText('Corrected by hand')).toHaveCount(2)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await button('Tempo and key').click()
+  await page.getByLabel('BPM from').fill('120')
+  await page.getByLabel('BPM to').fill('126')
+  await page.getByLabel('BPM to').press('Tab')
+  await expect(page.getByRole('row')).toHaveCount(2)
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toContainText('124')
+  await page.getByRole('combobox', { name: 'Key' }).selectOption('9A')
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toHaveCount(0)
+  await page.getByLabel('Include compatible keys').check()
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  await button(/^Clear$/).click()
+  await expect(page.getByRole('row')).toHaveCount(7)
+  await button('Tempo and key').click()
+
+  await button(/^Tone 262/).dblclick()
+  // The cue points have a button of the same name.
+  await dialog
+    .getByRole('form', { name: 'Tempo and key' })
+    .getByRole('button', { name: 'Back to automatic' })
+    .click()
+  await expect(dialog.getByText('Not detected')).toHaveCount(2)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+})
+
+test('a tempo that nobody touched is not sent as a correction', async () => {
+  const found = await page.request.get('/api/v1/tracks?search=Tone%20330')
+  const [{ id }] = (await found.json()).tracks
+  await button(/^Tone 330/).dblclick()
+  const dialog = page.getByRole('dialog')
+  const saveKey = async (key: string) => {
+    await dialog.getByRole('combobox', { name: 'Key' }).selectOption(key)
+    const sent = page.waitForRequest((r) => r.url().endsWith(`/tracks/${id}/rhythm`))
+    await dialog.getByRole('button', { name: 'Save tempo and key' }).click()
+    return (await sent).postDataJSON()
+  }
+  expect(await saveKey('5A')).toEqual({ bpm: null, key: '5A' })
+
+  // The song changes meanwhile, and another part of the dialog brings the news.
+  await page.request.put(`/api/v1/tracks/${id}/rhythm`, {
+    headers: { 'X-RustyCast': '1' },
+    data: { bpm: 117.35, key: '5A' },
+  })
+  await dialog.getByRole('slider', { name: 'Start' }).press('Shift+ArrowRight')
+  await dialog.getByRole('button', { name: 'Save cue points' }).click()
+  await expect(dialog.getByLabel('BPM')).toHaveValue('117.35')
+  expect(await saveKey('6A')).toEqual({ bpm: 117.35, key: '6A' })
+
+  // The cue points have a button of the same name.
+  await dialog
+    .getByRole('form', { name: 'Tempo and key' })
+    .getByRole('button', { name: 'Back to automatic' })
+    .click()
+  await expect(dialog.getByText('Not detected')).toHaveCount(2)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+})
+
+test('a new folder is in sight although songs were filtered', async () => {
+  await button('Tempo and key').click()
+  await page.getByLabel('BPM from').fill('120')
+  await page.getByLabel('BPM from').press('Tab')
+  await expect(page.getByText('Nothing found.')).toBeVisible()
+  await button('New folder').click()
+  await expect(page.getByRole('textbox', { name: 'Name' })).toBeVisible()
+  await expect(page.getByLabel('BPM from')).toHaveValue('')
+  await page.getByRole('textbox', { name: 'Name' }).press('Escape')
+  await page.keyboard.press('Delete')
+  await expect(page.getByRole('row')).toHaveCount(7)
+  await button('Tempo and key').click()
+})
+
 test('a station plays the folder of a playlist', async () => {
   await button('New station').click()
   await page.getByRole('dialog').getByLabel('Name').fill('Lobby')

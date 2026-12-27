@@ -1,0 +1,109 @@
+<script lang="ts">
+  import { untrack } from 'svelte'
+  import { api, ok, type S } from '../lib/api'
+  import { lang, t } from '../lib/i18n.svelte'
+  import { KEYS, keyName } from '../lib/keys'
+  import { attempt } from '../lib/toast.svelte'
+  import Field from '../ui/Field.svelte'
+
+  let {
+    track,
+    manager,
+    onsaved,
+  }: { track: S['Track']; manager: boolean; onsaved: (track: S['Track']) => void } = $props()
+
+  const valuesOf = (x: S['Track']) => ({ bpm: x.tempo.value ?? null, key: x.key.value ?? '' })
+  // What the fields were filled with. Only what differs from it was touched.
+  let shown = untrack(() => valuesOf(track))
+  let bpm = $state<number | null>(shown.bpm)
+  let key = $state(shown.key)
+
+  // Other parts of the dialog bring newer values. Fields that nobody touched follow them.
+  $effect.pre(() => {
+    const next = valuesOf(track)
+    untrack(() => {
+      if (bpm === shown.bpm) bpm = next.bpm
+      if (key === shown.key) key = next.key
+      shown = next
+    })
+  })
+
+  const origin = (v: S['Tempo'] | S['TrackKey']) =>
+    t(`rhythm.from.${v.source ?? 'none'}`) + (v.doubtful ? ` (${t('track.doubtful')})` : '')
+  const scaled = (by: number) => {
+    const value = Math.round((bpm ?? 0) * by * 100) / 100
+    return value >= 20 && value <= 300 ? value : null
+  }
+
+  const save = (body: S['RhythmEdit']) =>
+    attempt(async () => {
+      const params = { path: { track: track.id } }
+      const saved = await ok(api.PUT('/api/v1/tracks/{track}/rhythm', { params, body }))
+      bpm = saved.tempo.value ?? null
+      key = saved.key.value ?? ''
+      onsaved(saved)
+    }, t('saved'))
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault()
+    // What nobody touched stays automatic.
+    save({
+      bpm: bpm === shown.bpm ? track.tempo.manual : bpm,
+      key: key === shown.key ? track.key.manual : key || null,
+    })
+  }
+</script>
+
+<form class="grid gap-3 border-t border-line pt-4" aria-label={t('rhythm.title')} onsubmit={submit}>
+  <h3>{t('rhythm.title')}</h3>
+  <div class="grid gap-4 sm:grid-cols-2">
+    <div class="flex items-start gap-2">
+      <Field label={t('track.bpm')} hint={origin(track.tempo)} class="grow">
+        <input
+          class="input num"
+          type="number"
+          min="20"
+          max="300"
+          step="0.01"
+          disabled={!manager}
+          bind:value={bpm}
+        />
+      </Field>
+      {#if manager}
+        {#each [{ by: 0.5, text: '÷2', label: t('rhythm.half') }, { by: 2, text: '×2', label: t('rhythm.double') }] as b (b.by)}
+          <button
+            type="button"
+            class="btn mt-6"
+            aria-label={b.label}
+            title={b.label}
+            disabled={scaled(b.by) == null}
+            onclick={() => (bpm = scaled(b.by))}
+          >
+            {b.text}
+          </button>
+        {/each}
+      {/if}
+    </div>
+    <Field label={t('track.key')} hint={origin(track.key)}>
+      <select class="input" disabled={!manager} bind:value={key}>
+        <option value="">{t('rhythm.unknown')}</option>
+        {#each KEYS as code (code)}<option value={code}>
+            {code} · {keyName(code, lang.code)}
+          </option>{/each}
+      </select>
+    </Field>
+  </div>
+  {#if manager}
+    <div class="flex flex-wrap justify-end gap-2">
+      <button
+        type="button"
+        class="btn"
+        disabled={track.tempo.manual == null && track.key.manual == null}
+        onclick={() => save({ bpm: null, key: null })}
+      >
+        {t('rhythm.reset')}
+      </button>
+      <button class="btn btn-primary">{t('rhythm.save')}</button>
+    </div>
+  {/if}
+</form>
