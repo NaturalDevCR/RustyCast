@@ -286,7 +286,7 @@ pub(super) fn download(
     state(DownloadState::Converting)?;
     let expected = got.song.duration;
     let extension = convert(
-        tools,
+        &tools.sound(),
         &got.file,
         &folder.0,
         options.format,

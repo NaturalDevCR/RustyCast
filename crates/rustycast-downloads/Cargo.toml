@@ -33,6 +33,7 @@ unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 rustycast-downloads = { path = ".", features = ["fake"] }
+rustycast-media.workspace = true
 tempfile = "3"
 
 [lints]

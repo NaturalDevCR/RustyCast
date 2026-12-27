@@ -6,7 +6,7 @@ use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::mp4::{AtomData, AtomIdent, Mp4File};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag, TagExt};
+use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 use serde::{Deserialize, Serialize};
 
 use crate::MusicalKey;
@@ -175,7 +175,19 @@ impl Tags {
     }
 
     pub fn write(path: &Path, edit: &TagEdit) -> Result<(), TagError> {
+        Self::write_numbered(path, edit, None)
+    }
+
+    /// Also writes the place of a song in its album, if there is one.
+    pub fn write_numbered(
+        path: &Path,
+        edit: &TagEdit,
+        number: Option<u32>,
+    ) -> Result<(), TagError> {
         Self::rewrite(path, |tag| {
+            if let Some(number) = number {
+                tag.set_track(number);
+            }
             for (value, key) in [
                 (&edit.title, ItemKey::TrackTitle),
                 (&edit.artist, ItemKey::TrackArtist),

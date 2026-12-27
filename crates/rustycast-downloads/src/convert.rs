@@ -1,14 +1,15 @@
 //! Makes the file that goes into the library, with FFmpeg.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::failure::{Failure, FailureKind};
+use crate::memory::Memory;
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
-use crate::tools::Toolbox;
+use crate::split::Chapter;
 
 const PROBE: Limits = Limits { total: Duration::from_secs(60), silence: Duration::from_secs(60) };
 /// FFmpeg says nothing while it works.
@@ -32,8 +33,18 @@ pub enum Format {
 /// What can be chosen, in kbps.
 pub const QUALITIES: [u32; 4] = [128, 192, 256, 320];
 
+/// The programs that read and write sound.
+#[derive(Clone)]
+pub struct Ffmpeg {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    /// Where they run.
+    pub home: PathBuf,
+    pub memory: Memory,
+}
+
 /// The sound in a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
     pub codec: String,
     /// In kbps, if it is known.
@@ -64,6 +75,15 @@ struct Probed {
     #[serde(default)]
     streams: Vec<Stream>,
     format: Option<Container>,
+    #[serde(default)]
+    chapters: Vec<ProbedChapter>,
+}
+
+#[derive(Deserialize)]
+struct ProbedChapter {
+    start_time: Option<String>,
+    #[serde(default)]
+    tags: std::collections::HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -81,7 +101,7 @@ struct Container {
 }
 
 /// Looks at the sound in a file.
-pub fn probe(tools: &Toolbox, file: &Path, cancelled: Cancelled) -> Result<Sound, Failure> {
+pub fn probe(tools: &Ffmpeg, file: &Path, cancelled: Cancelled) -> Result<Sound, Failure> {
     let mut c = command(&tools.ffprobe, &tools.home);
     c.args(["-v", "error", "-select_streams", "a:0", "-of", "json", "-show_entries"]);
     c.arg("stream=codec_name,profile,bit_rate,channels:format=duration,bit_rate").arg(file);
@@ -101,6 +121,25 @@ pub fn probe(tools: &Toolbox, file: &Path, cancelled: Cancelled) -> Result<Sound
         duration,
         efficient: stream.profile.is_some_and(|p| p.starts_with("HE-AAC")),
     })
+}
+
+/// The chapters that a file says it has.
+pub fn chapters(
+    tools: &Ffmpeg,
+    file: &Path,
+    cancelled: Cancelled,
+) -> Result<Vec<Chapter>, Failure> {
+    let mut c = command(&tools.ffprobe, &tools.home);
+    c.args(["-v", "error", "-of", "json", "-show_chapters"]).arg(file);
+    let out = run(c, PROBE, &tools.memory, cancelled, &mut |_| {}).map_err(|e| bad(e, file))?;
+    let probed: Probed = serde_json::from_str(&out.stdout)
+        .map_err(|_| Failure::new(FailureKind::Damaged, "the chapters cannot be read"))?;
+    let chapter = |c: ProbedChapter| {
+        let start = c.start_time?.parse().ok()?;
+        let title = c.tags.into_iter().find(|(name, _)| name.eq_ignore_ascii_case("title"));
+        Some(Chapter { start, title: title.map(|(_, title)| title).unwrap_or_default() })
+    };
+    Ok(probed.chapters.into_iter().filter_map(chapter).collect())
 }
 
 fn bad(e: ProcessError, file: &Path) -> Failure {
@@ -153,15 +192,75 @@ fn plan(sound: &Sound, format: Format, quality: u32) -> Plan {
     }
 }
 
+/// The extension of a part of a recording, which [`cut`] gives it.
+pub fn part_extension(sound: &Sound, format: Format, quality: u32) -> &'static str {
+    part_plan(sound, format, quality).extension
+}
+
+/// About how large a second of a part is, in bytes.
+pub fn part_rate(sound: &Sound, format: Format, quality: u32) -> f64 {
+    let kbps = match part_plan(sound, format, quality).encoder {
+        Encoder::Copy => sound.bitrate.unwrap_or(320.0),
+        Encoder::To(_, quality) => f64::from(quality),
+        Encoder::Flac => 1100.0,
+    };
+    kbps * 125.0
+}
+
+fn part_plan(sound: &Sound, format: Format, quality: u32) -> Plan {
+    match plan(sound, format, quality) {
+        // Copied, its header would say that it lasts as long as the whole recording.
+        Plan { extension: "flac", .. } => Plan { encoder: Encoder::Flac, extension: "flac" },
+        plan => plan,
+    }
+}
+
 /// Whether so much is missing that a file cannot be whole.
 fn too_short(duration: f64, expected: f64) -> bool {
     expected - duration > f64::max(3.0, expected * 0.1)
 }
 
+/// Which part of a recording is wanted, in seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub start: f64,
+    /// `None`: until the end.
+    pub length: Option<f64>,
+}
+
+/// How far the length of a part may be off, in seconds. Copied sound can only be cut between two of
+/// its packets, and some programs count the silence that encoders add.
+const INEXACT: f64 = 0.5;
+
+/// Makes `<out>.<extension>` from a part of a recording, without any tags. Gives the extension.
+pub fn cut(
+    tools: &Ffmpeg,
+    file: &Path,
+    sound: &Sound,
+    out: &Path,
+    (format, quality): (Format, u32),
+    piece: Piece,
+    cancelled: Cancelled,
+) -> Result<&'static str, Failure> {
+    let plan = part_plan(sound, format, quality);
+    let out = out.with_added_extension(plan.extension);
+    write(tools, file, sound, &out, &plan, Some(piece), cancelled)?;
+    let made = probe(tools, &out, cancelled)?.duration.unwrap_or(0.0);
+    let expected = piece.length.or(sound.duration.map(|d| d - piece.start));
+    if made <= 0.0 || expected.is_some_and(|expected| (made - expected).abs() > INEXACT) {
+        let expected = expected.unwrap_or(0.0);
+        return Err(Failure::new(
+            FailureKind::Damaged,
+            format!("a part has {made:.1} seconds instead of {expected:.1}"),
+        ));
+    }
+    Ok(plan.extension)
+}
+
 /// Makes `<folder>/song.<extension>` from a file, without any tags. `expected` is how long the song
 /// is according to the site, in seconds. Gives the extension.
 pub fn convert(
-    tools: &Toolbox,
+    tools: &Ffmpeg,
     file: &Path,
     folder: &Path,
     format: Format,
@@ -170,11 +269,44 @@ pub fn convert(
     cancelled: Cancelled,
 ) -> Result<&'static str, Failure> {
     let sound = probe(tools, file, cancelled)?;
-    let Plan { encoder, extension } = plan(&sound, format, quality);
+    let plan = plan(&sound, format, quality);
+    let extension = plan.extension;
     let out = folder.join(format!("song.{extension}"));
+    write(tools, file, &sound, &out, &plan, None, cancelled)?;
+    let made = probe(tools, &out, cancelled)?.duration.unwrap_or(0.0);
+    // The site can be wrong, the file is not: a preview of 30 seconds is no song.
+    let expected = expected.or(sound.duration);
+    if made <= 0.0 || expected.is_some_and(|expected| too_short(made, expected)) {
+        let expected = expected.unwrap_or(0.0);
+        return Err(Failure::new(
+            FailureKind::Damaged,
+            format!("the file has {made:.0} seconds, and the song {expected:.0}"),
+        ));
+    }
+    Ok(extension)
+}
+
+fn write(
+    tools: &Ffmpeg,
+    file: &Path,
+    sound: &Sound,
+    out: &Path,
+    plan: &Plan,
+    piece: Option<Piece>,
+    cancelled: Cancelled,
+) -> Result<(), Failure> {
+    let Plan { encoder, extension } = *plan;
     let mut c = command(&tools.ffmpeg, &tools.home);
+    c.args(["-nostdin", "-v", "error", "-y", "-threads", "1"]);
+    let start = piece.map(|p| p.start).filter(|start| *start > 0.0);
+    let start = start.map(|start| ["-ss".to_owned(), format!("{start:.3}")]);
+    // In front, nothing before it is decoded. But then, copied sound would begin too early.
+    let (before, after) = if encoder == Encoder::Copy { (None, start) } else { (start, None) };
+    c.args(before.into_iter().flatten()).arg("-i").arg(file).args(after.into_iter().flatten());
+    if let Some(length) = piece.and_then(|p| p.length) {
+        c.args(["-t", &format!("{length:.3}")]);
+    }
     // A picture or a video in the file is no sound.
-    c.args(["-nostdin", "-v", "error", "-y", "-threads", "1", "-i"]).arg(file);
     c.args(["-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-threads", "1"]);
     match encoder {
         Encoder::Copy => {
@@ -197,7 +329,7 @@ pub fn convert(
     if extension == "m4a" {
         c.args(["-movflags", "+faststart"]);
     }
-    c.arg(&out);
+    c.arg(out);
     run(c, CONVERT, &tools.memory, cancelled, &mut |_| {}).map_err(|e| {
         let mut failure = bad(e, file);
         if failure.message.contains("opening encoder") {
@@ -206,17 +338,7 @@ pub fn convert(
         }
         failure
     })?;
-    let made = probe(tools, &out, cancelled)?.duration.unwrap_or(0.0);
-    // The site can be wrong, the file is not: a preview of 30 seconds is no song.
-    let expected = expected.or(sound.duration);
-    if made <= 0.0 || expected.is_some_and(|expected| too_short(made, expected)) {
-        let expected = expected.unwrap_or(0.0);
-        return Err(Failure::new(
-            FailureKind::Damaged,
-            format!("the file has {made:.0} seconds, and the song {expected:.0}"),
-        ));
-    }
-    Ok(extension)
+    Ok(())
 }
 
 #[cfg(test)]
