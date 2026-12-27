@@ -9,7 +9,8 @@
 
   let { download: d, done }: { download: S['Download']; done?: number } = $props()
 
-  const name = $derived(d.names ?? d.song)
+  // What was skipped is in the library already, so nothing there got the names written by hand.
+  const name = $derived(d.state === 'skipped' ? d.song : (d.names ?? d.song))
   const over = $derived(!!d.finished_at)
   const asks = $derived(d.state === 'needs_choice')
   // Whatever was downloaded for it, somebody may know something better.

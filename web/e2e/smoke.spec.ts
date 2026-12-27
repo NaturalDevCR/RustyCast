@@ -641,6 +641,13 @@ async function download() {
   await box.fill(`https://open.spotify.com/track/Fake${'9'.padStart(18, '0')}`)
   await box.press('Enter')
   await expect(found.getByRole('heading')).toContainText('Song 1 (Live)')
+  await found.getByRole('button', { name: /^Correct the names/ }).click()
+  await found.getByRole('textbox', { name: 'Title' }).fill('Never in the library')
+  // The row says what the buttons are for.
+  await expect(
+    found.getByRole('button', { name: /^Correct the names.*Never in the/ }),
+  ).toBeVisible()
+  await expect(found.getByRole('link', { name: /Never in the library$/ })).toBeVisible()
   await button('Download (1)').click()
   const menu = page.getByRole('navigation', { name: 'Menu' })
   await expect(menu.getByRole('link', { name: /Downloads.*To choose/ })).toBeVisible()

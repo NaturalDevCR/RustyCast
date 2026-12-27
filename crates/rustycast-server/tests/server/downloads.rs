@@ -977,6 +977,11 @@ fn names_written_by_hand_count_more() {
         (Some("Better"), Some("Someone"), Some("Album 1"))
     );
     assert_eq!(s.preview(&admin, list).ok()["songs"][0]["track"], done["track"], "still known");
+    // Without an artist, that of the preview stays. An empty one, further down, means none.
+    get(list, json!([{ "song": 0, "title": "Again" }])).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!(done["names"]["artist"], "Band 1, Guest", "{done}");
+    assert!(folder.join("Band 1, Guest - Again.mp3").exists());
 
     // The song is looked for with the names of the catalogue.
     let names = json!([{ "song": 0, "title": "Otra", "artist": "" }]);

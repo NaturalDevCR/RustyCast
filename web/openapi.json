@@ -5653,7 +5653,11 @@
         ],
         "properties": {
           "artist": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Without it, that of the preview stays. An empty one means none."
           },
           "song": {
             "type": "integer",

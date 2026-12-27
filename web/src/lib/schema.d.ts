@@ -2176,7 +2176,8 @@ export interface components {
             youtube: components["schemas"]["CookieState"];
         };
         Correction: {
-            artist?: string;
+            /** @description Without it, that of the preview stays. An empty one means none. */
+            artist?: string | null;
             /** @description Which song of the preview, counted from 0. */
             song: number;
             title: string;

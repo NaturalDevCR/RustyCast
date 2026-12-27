@@ -322,18 +322,21 @@ pub struct Correction {
     /// Which song of the preview, counted from 0.
     pub song: usize,
     pub title: String,
-    #[serde(default)]
-    pub artist: String,
+    /// Without it, that of the preview stays. An empty one means none.
+    pub artist: Option<String>,
 }
 
-fn given(names: Vec<Correction>) -> ApiResult<HashMap<usize, GivenNames>> {
+/// `songs`: of the preview, for what a correction leaves as it is.
+fn given(names: Vec<Correction>, songs: &[PreviewSong]) -> ApiResult<HashMap<usize, GivenNames>> {
     let clean = |text: &str| {
         let text: String =
             text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(500).collect();
         text.trim().to_owned()
     };
     let checked = names.into_iter().map(|c| {
-        let names = GivenNames { title: clean(&c.title), artist: clean(&c.artist) };
+        let known = songs.get(c.song).map_or("", |s| &s.song.artist);
+        let artist = clean(c.artist.as_deref().unwrap_or(known));
+        let names = GivenNames { title: clean(&c.title), artist };
         if names.title.is_empty() {
             return Err(ApiError::invalid("a song needs a title"));
         }
@@ -409,7 +412,7 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
         (None, None) => return Err(ApiError::invalid("API keys have to send all options")),
     };
     let (preview, link) = take(app, auth, &new.preview)?;
-    let mut names = given(new.names)?;
+    let mut names = given(new.names, &preview.songs)?;
     let mut seen = HashSet::new();
     let songs: Option<Vec<NewSong>> = new
         .songs
@@ -455,7 +458,17 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
 
 #[cfg(test)]
 mod tests {
-    use super::own_folder;
+    use super::{Correction, given, own_folder};
+
+    #[test]
+    fn names_written_by_hand_are_tidied() {
+        let title = |title: &str| {
+            let correction = Correction { song: 0, title: title.into(), artist: None };
+            given(vec![correction], &[]).unwrap().remove(&0).unwrap().title
+        };
+        assert_eq!(title("One\tTwo\u{0}Three"), "One Two Three");
+        assert_eq!(title(&"é".repeat(501)), "é".repeat(500));
+    }
 
     #[test]
     fn lists_get_a_folder_with_a_possible_name() {

@@ -121,6 +121,7 @@
   <ul class="max-h-[28rem] overflow-y-auto border-y border-line">
     {#each found.songs as s, i (i)}
       {const shown = $derived(names[i] ?? s)}
+      {const called = $derived(song({ artist: shown.artist, title: shown.title || s.url }))}
       <li class="flex flex-wrap items-center gap-1 not-first:border-t not-first:border-line">
         <label class="flex min-h-11 min-w-0 grow basis-0 items-center gap-3 py-1.5 pl-4">
           <input type="checkbox" checked={chosen.has(i)} onchange={() => toggle(i)} />
@@ -136,7 +137,7 @@
         <button
           class="icon-btn"
           aria-expanded={editing === i}
-          aria-label="{t('downloads.correct')}: {song(s)}"
+          aria-label="{t('downloads.correct')}: {called}"
           title={t('downloads.correct')}
           onclick={() => correct(i)}
         >
@@ -147,7 +148,7 @@
           href={s.url}
           target="_blank"
           rel="noreferrer"
-          aria-label="{t('downloads.open')}: {song(s)}"
+          aria-label="{t('downloads.open')}: {called}"
           title={t('downloads.open')}
         >
           <ExternalLink size={16} />
