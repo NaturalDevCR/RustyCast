@@ -478,12 +478,12 @@ mod downloads {
         let songs = [song(Youtube, "abc", "", "?"), other, same, longer, live];
         assert_eq!(s.known_songs(&songs, None).unwrap(), [Some(id), None, Some(id), None, None]);
         s.set_folder_stations("Secret", Some(&[])).unwrap();
-        assert_eq!(s.known_songs(&songs, Some(&[station])).unwrap(), [None; 4]);
+        assert_eq!(s.known_songs(&songs, Some(&[station])).unwrap(), [None; 5]);
         s.trash_track(id, ".trash/1/x.mp3").unwrap();
-        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 4]);
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 5]);
         s.forget_track(id).unwrap();
         s.save_file(&file("y.mp3", "Other", "Song")).unwrap();
-        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 4]);
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 5]);
     }
 
     #[test]
