@@ -191,7 +191,7 @@ Los respaldos contienen las divisiones, pero no las grabaciones. Al restaurar en
 | `{artist}`, `{title}`, `{album}`, `{year}` | Etiquetas |
 
 - El formato tiene hasta 200 caracteres y contiene al menos `{n}` o `{title}`. Una pieza desconocida o una `/` es un error. El panel inserta las piezas con botones que llevan su nombre en el idioma de la persona.
-- Una pieza vacía se lleva el texto que la sigue, o el anterior si es la última: sin artista, `{n} - {artist} - {title}` da `01 - Título`. Un paréntesis o corchete con todas sus piezas vacías se omite entero.
+- Una pieza vacía se lleva el texto que la sigue, o el anterior si es la última: sin artista, `{n} - {artist} - {title}` da `01 - Título`. Un paréntesis o corchete con todas sus piezas vacías se omite entero. Entre lo que queda a ambos lados siempre sigue un separador: `{title} ({year}) - {artist}` sin año da `Título - Artista`.
 - El resultado pasa por `clean_name`. La extensión nunca cambia. Un nombre ocupado recibe ` (2)`; nada se sobrescribe.
 
 | Dónde | Por defecto | Número |
