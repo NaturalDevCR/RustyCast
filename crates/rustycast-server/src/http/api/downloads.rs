@@ -147,7 +147,7 @@ async fn cancel_batch(
     change(app, auth, move |a, auth| downloads::cancel(a, auth, Which::Batch(id))).await
 }
 
-/// Try again all of a group that failed or was cancelled.
+/// Try again all of a group that failed.
 #[utoipa::path(post, path = "/downloads/batches/{batch}/retry", tag = "downloads",
     params(("batch" = i64, Path)), responses((status = NO_CONTENT)))]
 async fn retry_batch(

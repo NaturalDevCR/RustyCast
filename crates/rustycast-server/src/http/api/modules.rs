@@ -16,7 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::downloads::{self, DownloadSettings, Job, ModuleStatus};
+use crate::downloads::{self, DownloadSettings, Job, ModuleStatus, NewDownloadSettings};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
 
@@ -136,7 +136,7 @@ struct ModuleSettings {
     /// Which versions of yt-dlp are offered.
     channel: Option<Channel>,
     /// How downloads work.
-    settings: Option<DownloadSettings>,
+    settings: Option<NewDownloadSettings>,
 }
 
 /// Change the settings of the module. What is left out stays as it is.
@@ -149,6 +149,8 @@ async fn settings(
 ) -> Now {
     auth.need(Role::Admin)?;
     app.blocking(move |a| {
+        // All or nothing.
+        body.settings.iter().try_for_each(NewDownloadSettings::check)?;
         if let Some(channel) = body.channel {
             downloads::set_channel(a, channel)?;
             let channel = match channel {
@@ -158,8 +160,8 @@ async fn settings(
             auth.audit(a, "module.settings", channel);
         }
         if let Some(settings) = body.settings {
-            let DownloadSettings { parallel, wait, other_sites } = settings;
-            downloads::set_settings(a, settings)?;
+            let DownloadSettings { parallel, wait, other_sites } =
+                downloads::set_settings(a, settings)?;
             let sites = if other_sites { ", other sites" } else { "" };
             auth.audit(a, "module.settings", format!("{parallel} at once, {wait} s{sites}"));
         }

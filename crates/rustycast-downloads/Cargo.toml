@@ -18,6 +18,7 @@ required-features = ["fake"]
 [dependencies]
 jiff.workspace = true
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "optimization"] }
+rustycast-scheduler = { path = "../rustycast-scheduler" }
 rustix = { version = "1", features = ["process", "fs"] }
 serde.workspace = true
 serde_json.workspace = true

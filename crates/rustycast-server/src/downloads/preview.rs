@@ -55,8 +55,8 @@ pub struct Preview {
     pub songs: Vec<PreviewSong>,
     /// Live streams, and what is longer than 4 hours. They cannot be downloaded.
     pub left_out: usize,
-    /// How many there are, if that is more than could be read.
-    pub total: usize,
+    /// How many there are, if not all of them could be read.
+    pub total: Option<usize>,
 }
 
 struct Found {
@@ -139,8 +139,26 @@ fn search(
         Err(e) if music.is_err() => return Err(e),
         Err(e) => tracing::warn!("YouTube: {e}"),
     }
-    let total = Some(found.len());
-    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total })
+    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total: None })
+}
+
+/// Fails if somebody may not use other sites than the known ones.
+pub(super) fn may_use_other_sites(app: &App, auth: &Auth) -> ApiResult<()> {
+    if auth.role != Role::Admin {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "other_sites_admin",
+            "only administrators can use other sites",
+        ));
+    }
+    if !app.downloads.settings().other_sites {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "other_sites_off",
+            "other sites are turned off in the settings of the module",
+        ));
+    }
+    Ok(())
 }
 
 /// Reads a link, or looks for words. Takes a while.
@@ -149,20 +167,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
     module.ready()?;
     let mut target = link::read(text).map_err(unusable)?;
     if let Target::Site(url) = &target {
-        if auth.role != Role::Admin {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "other_sites_admin",
-                "only administrators can use other sites",
-            ));
-        }
-        if !module.settings().other_sites {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "other_sites_off",
-                "other sites are turned off in the settings of the module",
-            ));
-        }
+        may_use_other_sites(app, auth)?;
         check_site(url).map_err(unusable)?;
     }
     let start = Instant::now();
@@ -223,6 +228,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         kind => kind,
     };
     let known = app.store.known_songs(&listing.songs, auth.limit())?;
+    let read = listing.songs.len() + listing.left_out;
     let songs = listing.songs.into_iter().zip(known);
     let preview = Preview {
         id: random_token(),
@@ -231,7 +237,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         kind,
         songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
         left_out: listing.left_out,
-        total: listing.total.unwrap_or(0),
+        total: listing.total.filter(|total| *total > read),
     };
     let mut found = lock(&module.previews.found);
     found.retain(|f| f.at.elapsed() < EXPIRES);

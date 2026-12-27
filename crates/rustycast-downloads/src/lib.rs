@@ -10,6 +10,7 @@ pub mod failure;
 #[doc(hidden)]
 pub mod fake;
 pub mod link;
+pub mod matching;
 pub mod memory;
 pub mod process;
 pub mod release;

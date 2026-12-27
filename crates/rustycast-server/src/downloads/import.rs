@@ -6,7 +6,6 @@ use rustycast_downloads::ToolError;
 use rustycast_downloads::failure::Failure;
 use rustycast_downloads::song::Song;
 use rustycast_media::{TagEdit, Tags};
-use rustycast_store::Batch;
 
 use super::song::{internal, not_stored};
 use crate::app::{App, lock};
@@ -25,7 +24,7 @@ pub(super) fn square(data: &[u8]) -> ApiResult<Vec<u8>> {
 /// Writes the names into `song.<extension>` and moves it to its folder. Gives the new track.
 pub(super) fn import(
     app: &App,
-    batch: &Batch,
+    batch: i64,
     song: &Song,
     folder: &Path,
     extension: &str,
@@ -53,6 +52,8 @@ pub(super) fn import(
     let name = library::clean_name(&format!("{name}.{extension}"));
     let track = {
         let _files = lock(&app.files);
+        // Somebody can have given the folder another name since the download began.
+        let batch = app.store.download_batch(batch).map_err(not_stored)?;
         let media = &app.config.media_dir;
         let target = library::free_name(media, &batch.folder, &name);
         library::move_file(&file, &media.join(&target)).map_err(|e| failed(e.into()))?;

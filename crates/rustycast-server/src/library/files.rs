@@ -71,6 +71,9 @@ pub fn free_name(media: &Path, folder: &str, name: &str) -> String {
         .expect("there is always another number")
 }
 
+/// How the names of unfinished copies begin. A scan deletes those that a sudden end left.
+pub(super) const PART: &str = ".rustycast-part-";
+
 /// Like `rename`, but works between file systems and never replaces an existing file.
 pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
@@ -81,7 +84,7 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     }
     match std::fs::rename(from, to) {
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            let part = to.with_added_extension("part");
+            let part = to.with_file_name(format!("{PART}{}", file_name(&to.to_string_lossy())));
             let copied = std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, to));
             if copied.is_err() {
                 let _ = std::fs::remove_file(&part);

@@ -131,7 +131,11 @@ impl Store {
                 &format!(
                     "DELETE FROM folder_access AS a
                      WHERE (a.folder = ?1 OR substr(a.folder, 1, length(?1) + 1) = ?1 || '/')
-                     AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})"
+                     AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})
+                     -- Downloads that wait make the folder again.
+                     AND NOT EXISTS (SELECT 1 FROM download_batch t
+                        JOIN download d ON d.batch = t.id
+                        WHERE d.finished_at IS NULL AND {LIMITED})"
                 ),
                 [folder],
             )?;

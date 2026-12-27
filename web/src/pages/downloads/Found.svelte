@@ -61,7 +61,7 @@
       <h2 class="break-words">{found.title || song(found.songs[0]!)}</h2>
       <p class="hint">
         {t('downloads.songs', { n: found.songs.length })}
-        {#if found.total > found.songs.length + found.left_out}
+        {#if found.total}
           {t('downloads.of_total', { total: found.total })}
         {/if}
         {#if known}· {t('downloads.known', { n: known })}{/if}

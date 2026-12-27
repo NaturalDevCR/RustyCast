@@ -65,6 +65,7 @@ fn launch(app: &Arc<App>, job: Job, quiet: bool) -> ApiResult<()> {
         }
     }
     announce(app);
+    super::queue::tell(app, true);
     let owner = app.clone();
     let thread = std::thread::Builder::new().name("rc-module".into());
     if let Err(e) = thread.spawn(move || run(&owner, job, quiet)) {
@@ -467,6 +468,8 @@ fn uninstall(app: &App) -> Result<(), ToolError> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Whatever cannot be deleted, the cookies go first.
+    module.cookies.remove()?;
     super::song::tidy(app)?;
     module.clear()?;
     remember(app, |s| *s = Stored::default()).map_err(not_saved)?;
@@ -522,8 +525,12 @@ fn put_in_order(app: &App) {
     stored.tools.keys().for_each(|tool| module.keep_known(*tool));
     let set = match module.toolbox(&stored) {
         Ok(set) => set,
-        // If something is missing, every look at the state finds that out.
-        Err(e) => return tracing::warn!("the download module was not checked: {e}"),
+        Err(e) => {
+            tracing::warn!("the download module was not checked: {e}");
+            // Something is missing, for example after restoring a backup on another machine.
+            lock(&module.state).broken |= !matches!(e, ToolError::Io(_) | ToolError::DiskFull);
+            return announce(app);
+        }
     };
     for tool in Tool::ALL {
         match check_tool(app, tool, &set) {

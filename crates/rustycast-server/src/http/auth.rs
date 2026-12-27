@@ -242,15 +242,17 @@ pub async fn status(
     headers: HeaderMap,
 ) -> ApiResult<Json<ServerStatus>> {
     let auth = authenticate(&app, &client, &headers, true).await.ok();
-    let setup_needed = !app.blocking(|a| a.store.has_users()).await?;
     let manager = auth.as_ref().is_some_and(|a| a.role >= Role::Manager);
+    let state =
+        move |a: &Arc<App>| ApiResult::Ok((a.store.has_users()?, manager && a.downloads.is_open()));
+    let (has_users, downloads) = app.blocking(state).await?;
     Ok(Json(ServerStatus {
         name: app.active().settings.name.clone(),
         version: env!("CARGO_PKG_VERSION"),
         id: app.server_id.clone(),
-        setup_needed,
+        setup_needed: !has_users,
         account: auth.map(|a| Account { name: a.name, role: a.role, stations: a.stations }),
-        downloads: manager && app.downloads.is_open(),
+        downloads,
     }))
 }
 

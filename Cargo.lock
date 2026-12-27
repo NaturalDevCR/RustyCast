@@ -2093,6 +2093,7 @@ dependencies = [
  "lzma-rust2",
  "rustix",
  "rustycast-downloads",
+ "rustycast-scheduler",
  "serde",
  "serde_json",
  "sha2",

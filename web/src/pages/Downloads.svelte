@@ -12,6 +12,8 @@
   import Row from './downloads/Row.svelte'
 
   const PAGE = 100
+  /** The most that one request gives. */
+  const MOST = 500
   type View = 'queue' | 'history'
   const views: [View, string, Key][] = [
     ['queue', '/downloads', 'downloads.queue'],
@@ -22,6 +24,23 @@
   let list = $state.raw<S['DownloadList'] | null>(null)
   let limit = $state(PAGE)
   let shown = $state<View | null>(null)
+
+  async function read(view: View, limit: number) {
+    const part = (offset: number) => {
+      const query = { view, limit: Math.min(MOST, limit - offset), offset }
+      return ok(api.GET('/api/v1/downloads', { params: { query } }))
+    }
+    const all = await part(0)
+    for (let offset = MOST; offset < Math.min(limit, all.total); offset += MOST) {
+      const next = await part(offset)
+      // Between two requests, some can move from one part to the other.
+      const known = new Set(all.downloads.map((d) => d.id))
+      all.downloads.push(...next.downloads.filter((d) => !known.has(d.id)))
+      all.batches.push(...next.batches)
+      all.progress.push(...next.progress)
+    }
+    return all
+  }
 
   let running = false
   let again = false
@@ -35,9 +54,8 @@
     do {
       again = false
       const wanted = view
-      const query = { view: wanted, limit }
       await attempt(async () => {
-        const answer = await ok(api.GET('/api/v1/downloads', { params: { query } }))
+        const answer = await read(wanted, limit)
         if (wanted !== view) return
         list = answer
         shown = wanted
@@ -63,12 +81,17 @@
   const progress = $derived(new Map(list?.progress.map((p) => [p.id, p.done])))
   /** The downloads of the same batch that follow each other. */
   const groups = $derived.by(() => {
-    const found: { batch: S['Batch']; downloads: S['Download'][] }[] = []
+    const found: { key: string; batch: S['Batch']; downloads: S['Download'][] }[] = []
     for (const d of list?.downloads ?? []) {
       const last = found.at(-1)
       if (last?.batch.id === d.batch) last.downloads.push(d)
-      else if (batches.has(d.batch)) found.push({ batch: batches.get(d.batch)!, downloads: [d] })
+      else if (batches.has(d.batch))
+        found.push({ key: '', batch: batches.get(d.batch)!, downloads: [d] })
     }
+    // New ones come first in the history, and leave from the start of the queue. There, each batch is
+    // only in one place.
+    for (const g of found)
+      g.key = shown === 'queue' ? `${g.batch.id}` : `${g.batch.id} ${g.downloads.at(-1)!.id}`
     return found
   })
 
@@ -149,13 +172,17 @@
   <p class="rounded-lg bg-warn-soft px-4 py-2 text-sm" role="status">
     {t(`downloads.paused.${list.paused}`)}
   </p>
-{:else if list?.blocked_until && list.queued}
-  <p class="flex flex-wrap items-center gap-3 rounded-lg bg-warn-soft px-4 py-2 text-sm">
-    {t('downloads.blocked', { time: time(list.blocked_until) })}
+{:else if list?.blocked.length && list.queued}
+  <div class="flex flex-wrap items-center gap-3 rounded-lg bg-warn-soft px-4 py-2 text-sm">
+    {#each list.blocked as b (b.source)}
+      <p>
+        {t('downloads.blocked', { site: t(`downloads.site.${b.source}`), time: time(b.until) })}
+      </p>
+    {/each}
     <button class="underline" onclick={() => act('/api/v1/downloads/resume')}>
       {t('downloads.now')}
     </button>
-  </p>
+  </div>
 {/if}
 
 <nav class="tabs" aria-label={t('nav.downloads')}>
@@ -168,7 +195,7 @@
 </nav>
 
 {#if list && shown === view}
-  {#each groups as g (`${g.batch.id} ${g.downloads[0]!.id}`)}
+  {#each groups as g (g.key)}
     <section class="panel">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
         <div class="min-w-0 grow basis-56">
@@ -206,7 +233,7 @@
   {:else}
     <section class="panel"><Empty text={t(`downloads.empty.${view}`)} /></section>
   {/each}
-  {#if list.total > list.downloads.length && limit < 500}
+  {#if list.total > list.downloads.length}
     <button class="btn justify-self-center" onclick={() => (limit += PAGE)}>
       {t('downloads.more', { n: list.total - list.downloads.length })}
     </button>

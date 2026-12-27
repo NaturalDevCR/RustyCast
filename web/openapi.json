@@ -378,7 +378,7 @@
         "tags": [
           "downloads"
         ],
-        "summary": "Try again all of a group that failed or was cancelled.",
+        "summary": "Try again all of a group that failed.",
         "operationId": "downloads_retry_batch",
         "parameters": [
           {
@@ -5126,6 +5126,23 @@
           }
         }
       },
+      "Blocked": {
+        "type": "object",
+        "description": "A site that is left alone because it wants no more requests.",
+        "required": [
+          "source",
+          "until"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "until": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "BulkResult": {
         "type": "object",
         "required": [
@@ -5609,17 +5626,16 @@
             "type": "object",
             "required": [
               "progress",
+              "blocked",
               "options",
               "other_sites"
             ],
             "properties": {
-              "blocked_until": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "int64",
-                "description": "Until when a site is left alone because it wants no more requests."
+              "blocked": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Blocked"
+                }
               },
               "options": {
                 "$ref": "#/components/schemas/DownloadOptions",
@@ -7191,7 +7207,7 @@
           "settings": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/DownloadSettings",
+                "$ref": "#/components/schemas/NewDownloadSettings",
                 "description": "How downloads work."
               },
               {
@@ -7440,6 +7456,43 @@
             "description": "Which of its songs, counted from 0."
           }
         }
+      },
+      "NewDownloadSettings": {
+        "type": "object",
+        "description": "Changes to [`DownloadSettings`]. What is left out stays as it is.",
+        "properties": {
+          "other_sites": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Administrators may use all sites that yt-dlp knows.",
+            "default": null
+          },
+          "parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Downloads at the same time.",
+            "default": null,
+            "maximum": 4,
+            "minimum": 1
+          },
+          "wait": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds between two downloads.",
+            "default": null,
+            "maximum": 300,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "NewPlaylist": {
         "type": "object",
@@ -8334,8 +8387,7 @@
           "title",
           "source",
           "songs",
-          "left_out",
-          "total"
+          "left_out"
         ],
         "properties": {
           "id": {
@@ -8372,8 +8424,11 @@
             "description": "Of the album or playlist, or what somebody was looking for."
           },
           "total": {
-            "type": "integer",
-            "description": "How many there are, if that is more than could be read.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many there are, if not all of them could be read.",
             "minimum": 0
           }
         }

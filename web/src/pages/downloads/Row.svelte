@@ -10,11 +10,23 @@
 
   const over = $derived(!!d.finished_at)
   const params = $derived({ params: { path: { download: d.id } } })
-  const cancel = () => attempt(() => ok(api.POST('/api/v1/downloads/{download}/cancel', params)))
-  const retry = () => attempt(() => ok(api.POST('/api/v1/downloads/{download}/retry', params)))
+  let row = $state<HTMLElement>()
+  /** The row goes away afterwards, so whoever uses the keyboard goes on with the next one. */
+  async function act(
+    path: '/api/v1/downloads/{download}/cancel' | '/api/v1/downloads/{download}/retry',
+  ) {
+    if (!(await attempt(() => ok(api.POST(path, params))))) return
+    if (!row?.contains(document.activeElement)) return
+    const next = row.nextElementSibling ?? row.previousElementSibling
+    const to = next?.querySelector<HTMLElement>('button')
+    ;(to ?? document.querySelector<HTMLElement>('.tabs [aria-current]'))?.focus()
+  }
 </script>
 
-<li class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2">
+<li
+  bind:this={row}
+  class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2"
+>
   <Cover
     src={d.has_artwork ? `/api/v1/tracks/${d.track}/artwork` : null}
     seed={d.song.artist || d.song.title}
@@ -49,7 +61,7 @@
   {#if !over}
     <button
       class="icon-btn"
-      onclick={cancel}
+      onclick={() => act('/api/v1/downloads/{download}/cancel')}
       title={t('cancel')}
       aria-label="{t('cancel')}: {song(d.song)}"
     >
@@ -58,7 +70,7 @@
   {:else if d.state === 'failed' || d.state === 'cancelled'}
     <button
       class="icon-btn"
-      onclick={retry}
+      onclick={() => act('/api/v1/downloads/{download}/retry')}
       title={t('downloads.retry')}
       aria-label="{t('downloads.retry')}: {song(d.song)}"
     >

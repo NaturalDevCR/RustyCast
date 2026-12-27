@@ -1,6 +1,7 @@
 //! The queue of downloads, with a yt-dlp that makes its songs with the FFmpeg of the system.
 
 use rustycast_downloads::fake::{Found, set_memory};
+use rustycast_downloads::link::Source;
 use rustycast_downloads::web::Sites;
 use rustycast_media::Tags;
 
@@ -82,7 +83,7 @@ fn a_playlist_arrives_in_the_library() {
     let link = "https://www.youtube.com/playlist?list=PLmixed";
     let preview = s.preview(&admin, link).ok();
     assert_eq!((&preview["title"], &preview["kind"]), (&json!("Mixed"), &json!("playlist")));
-    assert_eq!((&preview["left_out"], &preview["total"]), (&json!(1), &json!(4)));
+    assert_eq!((&preview["left_out"], &preview["total"]), (&json!(1), &Value::Null));
     let songs = preview["songs"].as_array().unwrap();
     assert_eq!(songs.len(), 3, "the live stream cannot be downloaded");
     assert!(songs.iter().all(|s| s["track"].is_null()));
@@ -226,11 +227,19 @@ fn failures_are_told_apart() {
 
 /// Something that no preview has seen, as if it had changed since then.
 fn add(s: &Server, folder: &str, id: &str) -> i64 {
-    use rustycast_downloads::link::Source;
+    add_from(s, folder, id, Source::Youtube, video(id))
+}
+
+fn other_site(s: &Server, folder: &str) -> i64 {
+    let url = "https://example.com/song0000003".to_owned();
+    add_from(s, folder, &url.clone(), Source::Other, url)
+}
+
+fn add_from(s: &Server, folder: &str, id: &str, source: Source, url: String) -> i64 {
     let song = rustycast_downloads::song::Song {
-        source: Source::Youtube,
+        source,
         id: id.into(),
-        url: video(id),
+        url,
         title: id.into(),
         artist: String::new(),
         album: String::new(),
@@ -255,36 +264,77 @@ fn add(s: &Server, folder: &str, id: &str) -> i64 {
 fn a_site_that_has_had_enough_is_left_alone() {
     let (s, _fake, admin) = installed();
     let resume = || s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
-    add(&s, "", "blocked0001");
-    add(&s, "", "song0000001");
-    let blocked = || !s.list(&admin, "queue")["blocked_until"].is_null();
-    for attempt in 1..=3 {
+    let batches = [add(&s, "", "blocked0001"), add(&s, "", "blocked0002")];
+    let blocked = || s.list(&admin, "queue")["blocked"][0]["source"] == "youtube";
+    let refused = |attempt: usize| {
         resume();
         s.wait("the refusal", blocked);
-        s.wait("the first song", || s.list(&admin, "queue")["downloads"][0]["state"] == "queued");
-        let list = s.list(&admin, "queue");
-        assert_eq!(all(&list, "state"), ["queued", "queued"], "the other one waits too");
-        assert_eq!(
-            (&all(&list, "error")[0], &all(&list, "attempts")[0]),
-            (&json!("blocked"), &json!(0))
-        );
+        let waiting = || all(&s.list(&admin, "queue"), "state") == ["queued", "queued"];
+        s.wait("the queue", waiting);
         let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok().to_string();
-        assert_eq!(alerts.contains("downloads_failing"), attempt == 3);
-    }
+        assert_eq!(alerts.contains("downloads_failing"), attempt == 3, "{attempt}");
+        s.list(&admin, "queue")
+    };
+    let first = refused(1);
+    assert_eq!(all(&first, "error"), [json!("blocked"), Value::Null], "the other one waits too");
+    assert_eq!(all(&first, "attempts"), [0, 0]);
+    // The next one gets its turn.
+    assert_eq!(all(&refused(2), "error"), ["blocked", "blocked"]);
+    refused(3);
+    add(&s, "", "song0000001");
+    resume();
+    s.wait("the good one", || all(&s.list(&admin, "history"), "state") == ["done"]);
 
     // With an account, it works. From then on, that is the first choice.
-    let cancel = |batch: i64| {
+    for batch in batches {
         s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel"), Value::Null).ok();
-    };
-    cancel(1);
+    }
     s.put_cookies(&admin, COOKIES).ok();
     s.module_idle(&admin, "the test of the cookies");
     resume();
-    assert_eq!(all(&s.downloaded(&admin), "state"), ["done", "cancelled"]);
     s.get(&admin, &video("account0002"), &[0], options("")).ok();
     let history = s.downloaded(&admin);
     assert_eq!(history["downloads"][0]["state"], "done");
     assert!(!history.to_string().contains("top-secret"));
+    // Of a group, only what failed is tried again.
+    s.api(&admin, "POST", &format!("{D}/batches/{}/retry", batches[0]), Value::Null).ok();
+    assert_eq!(s.list(&admin, "queue")["total"], 0);
+    s.shut_down();
+}
+
+#[test]
+fn an_outage_costs_no_song_its_attempts() {
+    let (s, _fake, admin) = installed();
+    for i in 1..=5 {
+        add(&s, "", &format!("flaky00000{i}"));
+    }
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    let errors = || all(&s.list(&admin, "queue"), "error").iter().filter(|e| !e.is_null()).count();
+    s.wait("three failures", || errors() == 3);
+    std::thread::sleep(Duration::from_millis(300));
+    let list = s.list(&admin, "queue");
+    assert_eq!(all(&list, "attempts"), [1, 1, 0, 0, 0], "the queue rests: {list}");
+    s.shut_down();
+}
+
+#[test]
+fn songs_wait_for_tools_that_are_missing() {
+    let (s, fake, admin) = installed();
+    s.api(&admin, "POST", &format!("{D}/pause"), Value::Null).ok();
+    s.get(&admin, &video("song0000001"), &[0], options("")).ok();
+    let dir = s.shut_down();
+    // As after restoring a backup on another machine.
+    std::fs::remove_dir_all(dir.path().join("modules/downloader/tools")).unwrap();
+    let s = open(dir, &fake);
+    let status = || s.api(&admin, "GET", MODULE, Value::Null).ok();
+    s.wait("the checks", || status()["state"] == "broken");
+    s.app.store.set_setting("downloads_paused", &Value::Null).unwrap();
+    assert_eq!(s.api(&admin, "GET", "/status", Value::Null).ok()["downloads"], false);
+    s.api(&admin, "POST", MODULE, Value::Null).ok();
+    assert_eq!(s.module_idle(&admin, "the repair")["state"], "ready");
+    assert_eq!(all(&s.list(&admin, "queue"), "state"), ["queued"]);
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["done"]);
     s.shut_down();
 }
 
@@ -414,8 +464,21 @@ fn managers_download_into_their_folders() {
     assert_eq!(s.preview(&mia, site).code(), (403, "other_sites_admin".into()));
     let private = s.preview(&admin, "http://127.0.0.1:1/song0000003");
     assert_eq!(private.code(), (422, "link_private".into()));
-    let wrong = json!({ "settings": { "parallel": 5 } });
+    let wrong = json!({ "channel": "nightly", "settings": { "parallel": 5 } });
     assert_eq!(s.api(&admin, "PATCH", MODULE, wrong).status, 422);
+    assert_eq!(s.api(&admin, "GET", MODULE, Value::Null).ok()["channel"], "stable");
+    // What is left out stays as it is.
+    let one = s.api(&admin, "PATCH", MODULE, json!({ "settings": { "parallel": 1 } })).ok();
+    let expected = json!({ "parallel": 1, "wait": 0, "other_sites": true });
+    assert_eq!(one["settings"], expected);
+    // Trying again contacts the site too.
+    let batch = other_site(&s, "Lobby");
+    s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel"), Value::Null).ok();
+    let id = s.list(&admin, "history")["downloads"][0]["id"].clone();
+    let retry = |client: &Client| s.api(client, "POST", &format!("{D}/{id}/retry"), Value::Null);
+    assert_eq!(retry(&mia).code(), (403, "other_sites_admin".into()));
+    s.api(&admin, "PATCH", MODULE, json!({ "settings": { "other_sites": false } })).ok();
+    assert_eq!(retry(&admin).code(), (403, "other_sites_off".into()));
 
     // An API key has no options of its own.
     let key = json!({ "name": "Script", "role": "manager", "stations": null });

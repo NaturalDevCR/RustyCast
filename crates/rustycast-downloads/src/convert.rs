@@ -115,7 +115,15 @@ fn bad(e: ProcessError, file: &Path) -> Failure {
 fn plan(sound: &Sound, format: Format, quality: u32) -> Plan {
     let codec = sound.codec.as_str();
     let copy = |extension| Plan { encoder: Encoder::Copy, extension };
-    let to = |encoder, extension| Plan { encoder: Encoder::To(encoder, quality), extension };
+    let to = |encoder, extension| {
+        // More than this, an encoder refuses for a single channel.
+        let most = match encoder {
+            "libopus" if sound.channels == 1 => 256,
+            "libvorbis" if sound.channels == 1 => 192,
+            _ => u32::MAX,
+        };
+        Plan { encoder: Encoder::To(encoder, quality.min(most)), extension }
+    };
     // Every new conversion loses something, so one that wins little is not worth it. Without a known
     // bitrate, it may be much too large.
     let fits = |wanted: &str| {
@@ -190,7 +198,14 @@ pub fn convert(
         c.args(["-movflags", "+faststart"]);
     }
     c.arg(&out);
-    run(c, CONVERT, &tools.memory, cancelled, &mut |_| {}).map_err(|e| bad(e, file))?;
+    run(c, CONVERT, &tools.memory, cancelled, &mut |_| {}).map_err(|e| {
+        let mut failure = bad(e, file);
+        if failure.message.contains("opening encoder") {
+            // Another copy of the file would not change that.
+            failure.kind = FailureKind::Internal;
+        }
+        failure
+    })?;
     let made = probe(tools, &out, cancelled)?.duration.unwrap_or(0.0);
     // The site can be wrong, the file is not: a preview of 30 seconds is no song.
     let expected = expected.or(sound.duration);

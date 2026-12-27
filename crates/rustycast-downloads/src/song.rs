@@ -110,7 +110,7 @@ const TELLING: [&str; 22] = [
     "official",
 ];
 
-fn is_noise(text: &str) -> bool {
+pub(crate) fn is_noise(text: &str) -> bool {
     let text = text.to_lowercase();
     let words: Vec<&str> = text.split_whitespace().collect();
     words.iter().all(|w| NOISE.contains(w)) && words.iter().any(|w| TELLING.contains(w))

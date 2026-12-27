@@ -408,7 +408,8 @@ mod downloads {
         assert_eq!((batch.total, batch.finished, batch.failed), (2, 2, 1));
         assert_eq!(batch.options.quality, 256);
 
-        assert_eq!(s.retry_downloads(Which::Batch(first)).unwrap(), 2);
+        assert_eq!(s.retry_downloads(Which::Batch(first)).unwrap(), 1, "only what failed");
+        assert_eq!(s.retry_downloads(Which::One(b.id)).unwrap(), 1);
         assert_eq!(s.retry_downloads(Which::One(c.id)).unwrap(), 0, "it went well");
         let again = s.download(a.id).unwrap();
         assert_eq!((again.attempts, again.error, again.finished_at), (0, None, None));
@@ -449,6 +450,12 @@ mod downloads {
         s.move_folder("Rock", "Metal").unwrap();
         assert_eq!(s.download_batch(1).unwrap().folder, "Metal/New");
         assert_eq!(seen(Some(&[two])), 1);
+        // A download that waits makes its folder again, which must not be open to all then.
+        s.forget_folder("Metal").unwrap();
+        assert_eq!(seen(Some(&[two])), 1);
+        s.cancel_downloads(Which::All).unwrap();
+        s.forget_folder("Metal").unwrap();
+        assert!(s.folder_rules().unwrap().0.is_empty());
     }
 
     #[test]
@@ -465,8 +472,11 @@ mod downloads {
         same.duration = Some(duration + 4.0);
         let mut longer = same.clone();
         longer.duration = Some(duration + 6.0);
-        let songs = [song(Youtube, "abc", "", "?"), song(Soundcloud, "abc", "", "?"), same, longer];
-        assert_eq!(s.known_songs(&songs, None).unwrap(), [Some(id), None, Some(id), None]);
+        let mut live = same.clone();
+        live.title = "Get Lucky (Live)".into();
+        let other = song(Soundcloud, "abc", "", "?");
+        let songs = [song(Youtube, "abc", "", "?"), other, same, longer, live];
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [Some(id), None, Some(id), None, None]);
         s.set_folder_stations("Secret", Some(&[])).unwrap();
         assert_eq!(s.known_songs(&songs, Some(&[station])).unwrap(), [None; 4]);
         s.trash_track(id, ".trash/1/x.mp3").unwrap();

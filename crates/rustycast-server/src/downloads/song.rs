@@ -7,7 +7,7 @@ use rustycast_downloads::ToolError;
 use rustycast_downloads::convert::{Format, convert};
 use rustycast_downloads::cookies::{CookieCopy, Site};
 use rustycast_downloads::failure::{Failure, FailureKind};
-use rustycast_downloads::link::Source;
+use rustycast_downloads::link::{Source, check_site};
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::Song;
 use rustycast_downloads::tools::Toolbox;
@@ -27,6 +27,8 @@ pub(super) enum Outcome {
     Done(i64),
     /// It is this track of the library.
     Skipped(i64),
+    /// The tools cannot be used right now, which is no fault of the song.
+    Later,
 }
 
 pub(super) fn internal(e: impl std::fmt::Display) -> Failure {
@@ -210,19 +212,29 @@ pub(super) fn download(
         add_to_playlist(app, options.playlist, track);
         return Ok(Outcome::Skipped(track));
     }
+    let target = download.choice.as_ref().unwrap_or(&download.song).clone();
+    if target.source == Source::Other {
+        if !module.settings().other_sites {
+            return Err(Failure::new(FailureKind::Unavailable, "other sites are turned off"));
+        }
+        // The page of a list says where its songs are.
+        check_site(&target.url)?;
+    }
     // From here to the end, so that no version disappears while it is used.
-    let reserved = module.reserve().map_err(|e| {
-        let stopped = cancelled();
-        let kind = if stopped { FailureKind::Cancelled } else { FailureKind::Internal };
-        Failure::new(kind, e.message)
-    })?;
+    let reserved = match module.reserve() {
+        Ok(reserved) => reserved,
+        Err(_) if cancelled() => return Err(Failure::new(FailureKind::Cancelled, "cancelled")),
+        Err(e) => {
+            tracing::warn!("downloads have to wait: {}", e.message);
+            return Ok(Outcome::Later);
+        }
+    };
     let tools = &reserved.tools;
     let folder = Folder::new(cache(app).join(id.to_string()))?;
     room(&folder.0)?;
     room(&app.config.media_dir)?;
 
     state(DownloadState::Downloading)?;
-    let target = download.choice.as_ref().unwrap_or(&download.song).clone();
     let aac = options.format == Format::M4a;
     let got = with_account(app, target.source, tools, &cancelled, &mut |session| {
         // Whatever an attempt left would be taken for the song.
@@ -257,7 +269,7 @@ pub(super) fn download(
         return Err(Failure::new(FailureKind::Cancelled, "cancelled"));
     }
     app.store.set_download_song(id, &song, download.choice.as_ref()).map_err(not_stored)?;
-    let track = import(app, &batch, &song, &folder.0, extension, cover)?;
+    let track = import(app, batch.id, &song, &folder.0, extension, cover)?;
     for song in [Some(&song), download.choice.as_ref()].into_iter().flatten() {
         app.store.add_track_source(track, song.source, &song.id).map_err(not_stored)?;
     }

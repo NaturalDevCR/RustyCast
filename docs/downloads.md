@@ -46,15 +46,15 @@ The page remembers your last options, except for the playlist.
 
 ### The queue
 
-The queue works off one song after the other, and goes on after a restart of the server. **Pause** starts no more downloads and lets those that have begun finish. Each download can be canceled, and tried again from the history.
+The queue works off one song after the other, and goes on after a restart of the server. **Pause** starts no more downloads and lets those that have begun finish. Each download can be cancelled, and tried again from the history. **Try all again** only takes those of a group that failed.
 
-A song counts as already in the library if it came from the same address, or if a track with the same artist and title has nearly the same duration. If you choose such a song all the same, it is downloaded again. A song that arrives while it waits in the queue is not downloaded twice.
+A song counts as already in the library if it came from the same address, or if a track with the same artist and title has nearly the same duration. Live recordings, remixes and other versions count as songs of their own. If you choose such a song all the same, it is downloaded again. A song that arrives while it waits in the queue is not downloaded twice.
 
 What happens after a failure:
 
 | Reason | What the queue does |
 | --- | --- |
-| The site does not answer, the file is damaged, or there is too little memory | Tries again after 1 and after 5 minutes |
+| The site does not answer, the file is damaged, or there is too little memory | Tries again after 1 and after 5 minutes, after the songs that were not tried yet. If this happens to three songs in a row, the queue rests for 5 minutes at a time, and no song loses its attempts for a day |
 | The site wants no more requests from this server | Leaves that site alone for 30 minutes and goes on with others. **Try now** does not wait |
 | There is too little disk space | Pauses until you choose **Continue** |
 | The song is private, deleted or needs an account | Goes on with the next one |

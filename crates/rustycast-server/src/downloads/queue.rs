@@ -2,7 +2,7 @@
 //!
 //! Its threads only exist while there is something to do. [`wake`] starts them.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -17,6 +17,7 @@ use rustycast_store::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::preview::may_use_other_sites;
 use super::song::{Outcome, download};
 use super::try_lock;
 use crate::app::{AlertKind, App, Event, lock};
@@ -33,6 +34,10 @@ const BLOCKED: i64 = 30 * 60;
 const RETRY: [i64; 2] = [60, 300];
 /// So many failures of the same kind, one after the other, are no coincidence.
 const TOO_MANY: u32 = 3;
+/// How long the queue rests if song after song finds no connection or memory, in seconds.
+const REST: i64 = 300;
+/// How long it goes on like that before the songs themselves count as failed.
+const OUTAGE: Duration = Duration::from_secs(24 * 3600);
 /// How often progress is told.
 const TELL: Duration = Duration::from_millis(500);
 /// An account that was needed once is used from the start for this long.
@@ -64,6 +69,10 @@ struct State {
     blocked: HashMap<Source, i64>,
     /// Since when a site only answers with an account.
     account: HashMap<Source, Instant>,
+    /// The songs that found no connection or too little memory since the last success, and since when.
+    outage: Option<(Instant, HashSet<i64>)>,
+    /// Until when nothing is tried because of that.
+    rest: Option<i64>,
     /// How often in a row a site refused, and how often yt-dlp did not understand it.
     blocks: u32,
     misreads: u32,
@@ -168,6 +177,11 @@ enum Task {
     End,
 }
 
+/// Not longer than a minute: the clock of the machine can be changed.
+fn seconds(left: i64) -> Duration {
+    Duration::from_secs(left.clamp(1, 60).unsigned_abs())
+}
+
 /// Takes the next one, or gives up the place of this thread.
 fn next(app: &App) -> Result<Task, StoreError> {
     let settings = app.downloads.settings();
@@ -184,6 +198,9 @@ fn next(app: &App) -> Result<Task, StoreError> {
         return Ok(Task::Sleep(state.news, left));
     }
     let now = now();
+    if let Some(until) = state.rest.filter(|until| *until > now) {
+        return Ok(Task::Sleep(state.news, seconds(until - now)));
+    }
     state.blocked.retain(|_, until| *until > now);
     let held: Vec<Source> = state.blocked.keys().copied().collect();
     let task = match app.store.next_download(&held) {
@@ -196,9 +213,7 @@ fn next(app: &App) -> Result<Task, StoreError> {
         }
         Ok(Next::Wait(retry_at)) => {
             let until = state.blocked.values().copied().chain(retry_at).min();
-            // The clock of the machine can be changed.
-            let seconds = until.map_or(60, |at| (at - now).clamp(1, 60));
-            Task::Sleep(state.news, Duration::from_secs(seconds as u64))
+            Task::Sleep(state.news, seconds(until.map_or(60, |at| at - now)))
         }
         Ok(Next::Nothing) => {
             state.workers -= 1;
@@ -234,6 +249,7 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     let saved = match &result {
         Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
         Ok(Outcome::Skipped(track)) => app.store.finish_download(id, *track, true),
+        Ok(Outcome::Later) => app.store.requeue_download(id, None, false, Some(now() + RETRY[0])),
         Err(e) => failed(app, id, attempts, site, cancel, e),
     };
     if let Err(e) = saved {
@@ -247,6 +263,7 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         state.last = (!matches!(result, Ok(Outcome::Skipped(_)))).then(Instant::now);
         if matches!(result, Ok(Outcome::Done(_))) {
             (state.blocks, state.misreads) = (0, 0);
+            (state.outage, state.rest) = (None, None);
         }
     }
     if matches!(result, Ok(Outcome::Done(_))) {
@@ -276,6 +293,10 @@ fn failed(
         }
         // The server stops, and goes on with it the next time.
         FailureKind::Cancelled => store.requeue_download(id, None, false, None),
+        FailureKind::Network | FailureKind::Memory if is_outage(queue, id) => {
+            log(id, e);
+            store.requeue_download(id, Some(e), false, Some(now() + REST))
+        }
         FailureKind::Network | FailureKind::Memory | FailureKind::Damaged => {
             match RETRY.get(usize::try_from(attempts).unwrap_or(usize::MAX)) {
                 Some(wait) => store.requeue_download(id, Some(e), true, Some(now() + wait)),
@@ -290,8 +311,10 @@ fn failed(
             let until = now() + BLOCKED;
             let blocks = {
                 let mut state = lock(&queue.state);
-                state.blocked.insert(site, until);
-                state.blocks += 1;
+                // Several downloads can find out at the same time.
+                if state.blocked.insert(site, until).is_none_or(|before| before <= now()) {
+                    state.blocks += 1;
+                }
                 state.blocks
             };
             if blocks >= TOO_MANY {
@@ -303,6 +326,10 @@ fn failed(
             log(id, e);
             store.fail_download(id, e)?;
             set_pause(app, Some(Pause::DiskFull))
+        }
+        // The addresses of the sound do not live long, and some do not work from the start.
+        FailureKind::Extractor if attempts == 0 && e.message.contains("HTTP Error 403") => {
+            store.requeue_download(id, Some(e), true, Some(now() + RETRY[0]))
         }
         FailureKind::Extractor => {
             log(id, e);
@@ -321,6 +348,19 @@ fn failed(
             store.fail_download(id, e)
         }
     }
+}
+
+/// Whether so many songs, one after the other, found no connection or memory that it has nothing to
+/// do with them. The queue rests then.
+fn is_outage(queue: &Queue, id: i64) -> bool {
+    let mut state = lock(&queue.state);
+    let (since, songs) = state.outage.get_or_insert_with(|| (Instant::now(), HashSet::new()));
+    songs.insert(id);
+    let outage = songs.len() >= TOO_MANY as usize && since.elapsed() < OUTAGE;
+    if outage {
+        state.rest = Some(now() + REST);
+    }
+    outage
 }
 
 fn log(id: i64, e: &Failure) {
@@ -344,7 +384,11 @@ pub fn pause(app: &App) -> ApiResult<()> {
 pub fn resume(app: &Arc<App>) -> ApiResult<()> {
     app.downloads.ready()?;
     set_pause(app, None)?;
-    lock(&app.downloads.queue.state).blocked.clear();
+    {
+        let mut state = lock(&app.downloads.queue.state);
+        state.blocked.clear();
+        state.rest = None;
+    }
     app.store.hurry_downloads()?;
     wake(app);
     Ok(())
@@ -399,9 +443,11 @@ pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Tries again what failed or was cancelled.
+/// Tries again what failed, and a single download also if it was cancelled.
 pub fn retry(app: &Arc<App>, auth: &Auth, which: Which) -> ApiResult<()> {
-    check(app, auth, which)?;
+    if check(app, auth, which)?.source == Source::Other {
+        may_use_other_sites(app, auth)?;
+    }
     app.store.retry_downloads(which)?;
     changed(app);
     Ok(())
@@ -414,6 +460,13 @@ pub struct Progress {
     pub done: f64,
 }
 
+/// A site that is left alone because it wants no more requests.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Blocked {
+    pub source: Source,
+    pub until: i64,
+}
+
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct DownloadList {
     #[serde(flatten)]
@@ -421,8 +474,7 @@ pub struct DownloadList {
     /// How far those of this page are that are being downloaded.
     pub progress: Vec<Progress>,
     pub paused: Option<Pause>,
-    /// Until when a site is left alone because it wants no more requests.
-    pub blocked_until: Option<i64>,
+    pub blocked: Vec<Blocked>,
     /// The last options of whoever asks.
     pub options: DownloadOptions,
     /// Whoever asks may use other sites than the known ones.
@@ -447,11 +499,13 @@ pub fn list(
     let state = lock(&app.downloads.queue.state);
     let running = page.downloads.iter().filter_map(|d| Some((d.id, state.running.get(&d.id)?)));
     let progress = running.map(|(id, r)| Progress { id, done: r.progress }).collect();
+    let blocked =
+        state.blocked.iter().map(|(source, until)| Blocked { source: *source, until: *until });
     let now = now();
     Ok(DownloadList {
         progress,
         paused: state.paused,
-        blocked_until: state.blocked.values().copied().filter(|until| *until > now).max(),
+        blocked: blocked.filter(|b| b.until > now).collect(),
         options: options.unwrap_or_default(),
         other_sites,
         page,

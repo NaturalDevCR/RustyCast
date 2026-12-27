@@ -106,9 +106,11 @@ impl Info {
         };
         let pictures = self.thumbnails.unwrap_or_default();
         let last = pictures.into_iter().rev().find_map(|p| p.url);
+        // Two other sites can use the same one.
+        let id = clean(self.id).filter(|_| source != Source::Other).unwrap_or_else(|| url.clone());
         Some(Song {
             source,
-            id: clean(self.id).unwrap_or_else(|| url.clone()),
+            id,
             url,
             title,
             artist,

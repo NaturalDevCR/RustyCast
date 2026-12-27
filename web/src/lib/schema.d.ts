@@ -165,7 +165,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Try again all of a group that failed or was cancelled. */
+        /** Try again all of a group that failed. */
         post: operations["downloads_retry_batch"];
         delete?: never;
         options?: never;
@@ -1975,6 +1975,12 @@ export interface components {
              */
             total: number;
         };
+        /** @description A site that is left alone because it wants no more requests. */
+        Blocked: {
+            source: components["schemas"]["DownloadSource"];
+            /** Format: int64 */
+            until: number;
+        };
         BulkResult: {
             changed: number;
             /** @description File names and reasons. */
@@ -2134,11 +2140,7 @@ export interface components {
         /** @enum {string} */
         DownloadFormat: "original" | "mp3" | "m4a" | "opus" | "ogg" | "flac";
         DownloadList: components["schemas"]["DownloadPage"] & {
-            /**
-             * Format: int64
-             * @description Until when a site is left alone because it wants no more requests.
-             */
-            blocked_until?: number | null;
+            blocked: components["schemas"]["Blocked"][];
             /** @description The last options of whoever asks. */
             options: components["schemas"]["DownloadOptions"];
             /** @description Whoever asks may use other sites than the known ones. */
@@ -2923,7 +2925,7 @@ export interface components {
             /** @default null */
             channel: components["schemas"]["Channel"] | null;
             /** @default null */
-            settings: components["schemas"]["DownloadSettings"] | null;
+            settings: components["schemas"]["NewDownloadSettings"] | null;
         };
         /** @enum {string} */
         ModuleState: "not_installed" | "installing" | "ready" | "broken" | "removing";
@@ -3016,6 +3018,26 @@ export interface components {
             preview: string;
             /** @description Which of its songs, counted from 0. */
             songs: number[];
+        };
+        /** @description Changes to [`DownloadSettings`]. What is left out stays as it is. */
+        NewDownloadSettings: {
+            /**
+             * @description Administrators may use all sites that yt-dlp knows.
+             * @default null
+             */
+            other_sites: boolean | null;
+            /**
+             * Format: int32
+             * @description Downloads at the same time.
+             * @default null
+             */
+            parallel: number | null;
+            /**
+             * Format: int32
+             * @description Seconds between two downloads.
+             * @default null
+             */
+            wait: number | null;
         };
         NewPlaylist: {
             enabled?: boolean;
@@ -3382,8 +3404,8 @@ export interface components {
             source: components["schemas"]["DownloadSource"];
             /** @description Of the album or playlist, or what somebody was looking for. */
             title: string;
-            /** @description How many there are, if that is more than could be read. */
-            total: number;
+            /** @description How many there are, if not all of them could be read. */
+            total?: number | null;
         };
         PreviewSong: components["schemas"]["Song"] & {
             /**

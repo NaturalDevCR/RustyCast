@@ -6,8 +6,9 @@ use rusqlite::{OptionalExtension, Row, params};
 use rustycast_downloads::convert::Format;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
+use rustycast_downloads::matching::Title;
 use rustycast_downloads::song::Song;
-use rustycast_scheduler::{artist_key, title_key};
+use rustycast_scheduler::artist_key;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 
@@ -341,7 +342,8 @@ impl Store {
     }
 
     /// Takes the next download out of the queue, in the state `matching`. Those of some sources stay
-    /// where they are for now.
+    /// where they are for now. Those that were never tried go first, so that one that fails again and
+    /// again keeps nobody waiting.
     pub fn next_download(&self, held: &[Source]) -> Result<Next> {
         let held = serde_json::to_string(held)?;
         self.write(|t| {
@@ -351,7 +353,7 @@ impl Store {
                         "{DOWNLOADS} WHERE state = 'queued'
                      AND (retry_at IS NULL OR retry_at <= ?1)
                      AND source NOT IN (SELECT value FROM json_each(?2))
-                     ORDER BY batch, position LIMIT 1"
+                     ORDER BY coalesce(retry_at, 0), batch, position LIMIT 1"
                     ),
                     params![now(), held],
                     download,
@@ -489,25 +491,31 @@ impl Store {
         })
     }
 
-    /// Puts what failed or was cancelled back into the queue. Tells how many.
+    /// Puts what failed back into the queue, and a single download also if it was cancelled. Tells
+    /// how many.
     pub fn retry_downloads(&self, which: Which) -> Result<usize> {
         let (condition, id) = which.condition();
+        let states =
+            if matches!(which, Which::One(_)) { "'failed', 'cancelled'" } else { "'failed'" };
         self.write(|t| {
             Ok(t.execute(
                 &format!(
                     "UPDATE download SET state = 'queued', error = NULL, message = '',
                         attempts = 0, retry_at = NULL, finished_at = NULL
-                     WHERE {condition} AND state IN ('failed', 'cancelled')"
+                     WHERE {condition} AND state IN ({states})"
                 ),
                 [id],
             )?)
         })
     }
 
-    /// Nothing has to wait for its next attempt any more.
+    /// Nothing has to wait for its next attempt any more. The order stays.
     pub fn hurry_downloads(&self) -> Result<()> {
         self.write(|t| {
-            t.execute("UPDATE download SET retry_at = NULL WHERE state = 'queued'", [])?;
+            t.execute(
+                "UPDATE download SET retry_at = min(retry_at, ?1) WHERE state = 'queued'",
+                [now()],
+            )?;
             Ok(())
         })
     }
@@ -538,12 +546,14 @@ impl Store {
     /// For each song, a track that is the same: from the same source, or with the same artist and
     /// title and nearly the same duration. Only among those that some stations may use.
     pub fn known_songs(&self, songs: &[Song], limit: Option<&[i64]>) -> Result<Vec<Option<i64>>> {
-        type Key = (String, String);
-        let key = |artist: &str, title: &str| (artist_key(artist), title_key(title));
-        let mut wanted: HashMap<Key, Vec<usize>> = HashMap::new();
+        let mut wanted: HashMap<String, Vec<(usize, f64, Title)>> = HashMap::new();
         for (i, song) in songs.iter().enumerate() {
-            if !song.artist.is_empty() && !song.title.is_empty() {
-                wanted.entry(key(&song.artist, &song.title)).or_default().push(i);
+            if let Some(duration) = song.duration
+                && !song.artist.is_empty()
+                && !song.title.is_empty()
+            {
+                let title = Title::new(&song.title);
+                wanted.entry(artist_key(&song.artist)).or_default().push((i, duration, title));
             }
         }
         let (visible, limit) = (visible(), stations(limit)?);
@@ -569,14 +579,14 @@ impl Store {
             ))?;
             let mut rows = s.query([limit])?;
             while let Some(r) = rows.next()? {
-                let (artist, title): (String, String) = (r.get(1)?, r.get(2)?);
-                let key = key(&artist, &title);
-                let Some(songs_with_it) = wanted.get(&key) else { continue };
-                let duration: f64 = r.get(3)?;
-                for &i in songs_with_it {
-                    let close = songs[i].duration.is_some_and(|d| (d - duration).abs() <= 5.0);
-                    if close && known[i].is_none() {
-                        known[i] = Some(r.get(0)?);
+                let artist: String = r.get(1)?;
+                let Some(of_artist) = wanted.get(&artist_key(&artist)) else { continue };
+                let (title, duration): (String, f64) = (r.get(2)?, r.get(3)?);
+                let title = Title::new(&title);
+                for (i, wanted, of_it) in of_artist {
+                    let close = (wanted - duration).abs() <= 5.0;
+                    if close && known[*i].is_none() && title.is(of_it) {
+                        known[*i] = Some(r.get(0)?);
                     }
                 }
             }
