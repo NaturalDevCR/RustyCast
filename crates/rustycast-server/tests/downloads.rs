@@ -692,6 +692,25 @@ fn memory_that_runs_out_damages_nothing() {
     assert_eq!((s.versions(), s.fake.requests()), (vec![OLD.to_owned()], requests));
 }
 
+/// systemd sends its signal to the tools and to the server at the same moment.
+#[test]
+fn a_shutdown_is_no_answer() {
+    let ended = "'; kill -TERM $$; echo '";
+    let s = Server::new();
+    s.fake.set(|b| b.warning = Some(ended.into()));
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
+    assert_eq!((status.youtube, status.untested), (None, None));
+
+    s.fake.set(|b| b.yt_dlp = NEW.into());
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(OLD), None, None], Some("cancelled")));
+
+    s.replace(OLD, "kill -TERM $$");
+    s.recover();
+    assert_eq!((s.status().state, s.problem()), (ModuleState::Ready, Some("cancelled")));
+}
+
 #[test]
 fn a_waiting_version_stays_if_the_machine_has_a_problem() {
     let s = Server::installed();

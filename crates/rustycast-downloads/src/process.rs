@@ -17,6 +17,9 @@ use crate::memory::{Memory, ended_with};
 ///
 /// [`KEEP`]: crate::memory::KEEP
 const STEP: Duration = Duration::from_millis(50);
+/// How much later than the program the server may notice that both have to end. systemd sends the
+/// signal to all at the same moment.
+const LATE: Duration = Duration::from_millis(500);
 /// How long to wait for more output after the end of the program.
 const GRACE: Duration = Duration::from_secs(2);
 const CHUNK: usize = 64 << 10;
@@ -218,6 +221,18 @@ fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
     command.spawn().map_err(ProcessError::Start)
 }
 
+/// Whether the server stops, now or in a moment.
+fn stopping(cancelled: Cancelled) -> bool {
+    let start = Instant::now();
+    while !cancelled() {
+        if start.elapsed() > LATE {
+            return false;
+        }
+        std::thread::sleep(LATE / 25);
+    }
+    true
+}
+
 /// Waits for the end. `on_line` receives each line of the standard output without its end. Nobody
 /// looks at the memory while it works, so it must not take long.
 ///
@@ -282,6 +297,9 @@ pub fn run(
                 let stderr = text(stderr);
                 return if status.success() {
                     Ok(Output { stdout, stderr })
+                } else if status.signal() == Some(Signal::TERM.as_raw()) || stopping(cancelled) {
+                    // Somebody wanted it to end, so this is no answer of the program.
+                    Err(ProcessError::Cancelled)
                 } else if status.signal() == Some(Signal::KILL.as_raw()) {
                     Err(ProcessError::Killed)
                 } else {
@@ -392,6 +410,24 @@ mod tests {
         };
         assert!(matches!(end("KILL"), ProcessError::Killed));
         assert!(matches!(end("SEGV"), ProcessError::Failed { code: None, .. }));
+    }
+
+    /// systemd ends the tools and the server with the same signal. The server may notice it later.
+    #[test]
+    fn a_program_ended_by_a_shutdown_was_cancelled() {
+        let end = |script: &str, cancelled: Cancelled| {
+            run(sh(script), LIMITS, cancelled, &mut |_| {}).unwrap_err()
+        };
+        assert!(matches!(end("kill -TERM $$", &|| false), ProcessError::Cancelled));
+        // FFmpeg catches the signal and ends with a status of its own.
+        let catches = "trap 'echo stopped >&2; exit 255' TERM; kill -TERM $$; sleep 1";
+        let start = Instant::now();
+        let soon = || start.elapsed() > Duration::from_millis(250);
+        assert!(matches!(end(catches, &soon), ProcessError::Cancelled));
+        assert!(matches!(end(catches, &|| false), ProcessError::Failed { code: Some(255), .. }));
+        let start = Instant::now();
+        let soon = || start.elapsed() > Duration::from_millis(250);
+        assert!(matches!(end("kill -KILL $$", &soon), ProcessError::Cancelled));
     }
 
     /// The script takes the memory away by writing the file that tells how much is left.

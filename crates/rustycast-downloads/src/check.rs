@@ -48,6 +48,8 @@ fn quickjs_ended(stderr: &str) -> Option<ToolError> {
     let by = |signal| stderr.lines().any(|l| l.contains("QuickJS") && l.contains(signal));
     if by("(returncode: -9)") {
         Some(ToolError::Memory("the system stopped QuickJS".into()))
+    } else if by("(returncode: -15)") {
+        Some(ToolError::Cancelled)
     } else {
         None
     }
