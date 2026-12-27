@@ -242,7 +242,7 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
             while damaged(&result) && !brought.contains(&tool) {
                 if versions[&tool].name == release.version {
                     // It is in the way, but it stays if nothing can take its place.
-                    tools.room_for(tool, &release)?;
+                    tools.room_for(tool, &release, &cancelled)?;
                     tools.delete(tool, &release.version)?;
                 }
                 if !tools.has(tool, &release.version) {

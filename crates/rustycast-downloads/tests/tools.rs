@@ -477,7 +477,7 @@ fn nothing_is_downloaded_without_space() {
         asset.size = u64::MAX;
     }
     let e = t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err();
-    assert!(matches!(e, ToolError::DiskFull), "{e}");
+    assert!(matches!(e, ToolError::NoRoom { needed, free } if needed > free), "{e:?}");
     assert_eq!(fake.requests(), 1);
 }
 
@@ -856,7 +856,7 @@ fn ffmpeg_is_not_even_downloaded_without_memory() {
     let wanted = [(Tool::Ffmpeg, release.clone())];
     for result in [
         t.prepare(&wanted, &|| false),
-        t.room_for(Tool::Ffmpeg, &release),
+        t.room_for(Tool::Ffmpeg, &release, &|| false),
         t.install(Tool::Ffmpeg, &release, &|| false, &mut |_, _| {}),
     ] {
         assert_eq!(result.unwrap_err().code(), "memory");
@@ -889,7 +889,7 @@ fn problems_are_found_before_downloading() {
     for asset in wanted.iter_mut().flat_map(|(_, release)| &mut release.assets) {
         asset.size = size;
     }
-    t.room_for(Tool::YtDlp, &wanted[0].1).unwrap();
+    t.room_for(Tool::YtDlp, &wanted[0].1, &|| false).unwrap();
     let e = t.prepare(&wanted, &|| false).unwrap_err();
     assert!(matches!(e, ToolError::NoRoom { needed, free } if needed > free), "{e:?}");
     assert_eq!((e.code(), fake.requests()), ("disk_full", requests));
@@ -1026,14 +1026,15 @@ fn one_version_is_deleted_and_room_is_looked_for() {
     let old = install(&t, Tool::YtDlp);
     fake.set(|b| b.yt_dlp = "2026.12.20".into());
     let new = install(&t, Tool::YtDlp);
-    t.room_for(Tool::YtDlp, &new).unwrap();
+    t.room_for(Tool::YtDlp, &new, &|| false).unwrap();
     t.delete(Tool::YtDlp, &old.version).unwrap();
     t.delete(Tool::YtDlp, &old.version).unwrap();
     assert!(t.delete(Tool::YtDlp, "..").is_err());
     assert_eq!(inside(&dir.path().join("tools/yt_dlp")), ["2026.12.20"]);
     fake.set(|b| b.huge = true);
     let huge = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
-    assert!(matches!(t.room_for(Tool::YtDlp, &huge), Err(ToolError::DiskFull)));
+    let e = t.room_for(Tool::YtDlp, &huge, &|| false).unwrap_err();
+    assert!(matches!(e, ToolError::NoRoom { needed, free } if needed > free), "{e:?}");
 }
 
 #[test]

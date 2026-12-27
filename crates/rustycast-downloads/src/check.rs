@@ -206,7 +206,7 @@ pub fn youtube_login(
 /// Reads the formats of a video. Can also fail because of the address of this server. With
 /// [`ToolError::Memory`], nothing is known about YouTube.
 pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
-    tools.memory.need(YOUTUBE)?;
+    tools.memory.need(YOUTUBE, cancelled)?;
     let mut c = yt_dlp(tools);
     c.args(["--simulate", "-f", "bestaudio", "--print", "%(acodec)s", "--", VIDEO]);
     let out = run(c, ONLINE, &tools.memory, cancelled, &mut |_| {}).map_err(|e| match e {

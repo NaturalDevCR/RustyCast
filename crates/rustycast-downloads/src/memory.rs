@@ -3,8 +3,10 @@
 //! again, and the radio is silent for many seconds. So programs end while there is still some left.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::ToolError;
+use crate::process::Cancelled;
 
 const MB: u64 = 1 << 20;
 
@@ -19,6 +21,11 @@ pub(crate) const UNPACK_FFMPEG: u64 = 257 * MB;
 /// What yt-dlp and QuickJS take together for one video of YouTube: 345 to 350 MB.
 pub(crate) const YOUTUBE: u64 = 350 * MB;
 
+/// How long there has to be too little before something is refused. The kernel can tell the memory
+/// that it can give back up to 2 seconds late. See [`left`]: that knows better, but only about
+/// cgroups that can be seen. In LXC, the limit can be outside of them.
+const LATE: Duration = Duration::from_millis(2500);
+
 /// Where the numbers are read. The place of the server among the cgroups is looked up only once:
 /// it does not change, and the kernel takes a lock to tell it.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,19 +33,20 @@ pub struct Memory {
     machine: PathBuf,
     /// The cgroup of the server and all above it.
     groups: Vec<PathBuf>,
+    patience: Duration,
 }
 
 impl Memory {
     pub fn system() -> Self {
-        Self::at(Path::new("/"))
+        Self { patience: LATE, ..Self::at(Path::new("/")) }
     }
 
-    /// With the folders `proc` and `sys` of `root`, for tests.
+    /// With the folders `proc` and `sys` of `root`, for tests. The numbers there are never late.
     pub fn at(root: &Path) -> Self {
         let own = std::fs::read_to_string(root.join("proc/self/cgroup")).unwrap_or_default();
         let top = root.join("sys/fs/cgroup");
         let groups = above(&own).map(|group| top.join(group)).collect();
-        Self { machine: root.join("proc/meminfo"), groups }
+        Self { machine: root.join("proc/meminfo"), groups, patience: Duration::ZERO }
     }
 
     /// In bytes: what the machine has left, or less if a cgroup allows less. `None` if nothing can
@@ -59,17 +67,23 @@ impl Memory {
         self.available().filter(|left| *left < KEEP)
     }
 
-    /// Whether something can start that takes this much at its peak.
-    pub(crate) fn need(&self, peak: u64) -> Result<(), ToolError> {
+    /// Whether something can start that takes this much at its peak. Looks for a while before it
+    /// says no.
+    pub(crate) fn need(&self, peak: u64, cancelled: Cancelled) -> Result<(), ToolError> {
         let needed = peak + KEEP;
-        match self.available() {
-            Some(left) if left < needed => Err(ToolError::Memory(format!(
-                "{} MB have to be free, and there are {} MB",
-                needed / MB,
-                left / MB
-            ))),
-            _ => Ok(()),
+        let start = Instant::now();
+        while let Some(left) = self.available().filter(|left| *left < needed) {
+            if cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            if start.elapsed() >= self.patience {
+                let (needed, left) = (needed / MB, left / MB);
+                let why = format!("{needed} MB have to be free, and there are {left} MB");
+                return Err(ToolError::Memory(why));
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
+        Ok(())
     }
 }
 
@@ -96,7 +110,8 @@ fn of_machine(meminfo: &str) -> Option<u64> {
 #[derive(Clone, Copy)]
 struct Used {
     all: u64,
-    /// The part that keeps files. The kernel gives it back when memory is needed.
+    /// The part that the kernel gives back when memory is needed: what keeps files, and half of
+    /// what it keeps about them, because the rest can be in use. `MemAvailable` counts alike.
     cache: u64,
 }
 
@@ -106,7 +121,8 @@ impl Used {
     }
 
     fn from(current: &str, stat: &str) -> Option<Self> {
-        let cache = field(stat, "active_file")? + field(stat, "inactive_file")?;
+        let files = field(stat, "active_file")? + field(stat, "inactive_file")?;
+        let cache = files + field(stat, "slab_reclaimable").unwrap_or(0) / 2;
         Some(Self { all: current.trim().parse().ok()?, cache })
     }
 }
@@ -154,6 +170,10 @@ mod tests {
         assert_eq!((used.all, used.cache), (500 * MB, 180 * MB));
         assert!(Used::from("nonsense", STAT).is_none() && Used::from("1", "anon 1\n").is_none());
         assert_eq!(left(512 * MB, used, used), 192 * MB);
+        // What the kernel knows about a large library.
+        let known = format!("{STAT}slab_reclaimable 62914560\nslab_unreclaimable 41943040\n");
+        let known = Used::from("524288000\n", &known).unwrap();
+        assert_eq!((known.cache, left(512 * MB, known, known)), (210 * MB, 222 * MB));
         // The limit can be lowered, and the numbers are not read at the same moment.
         assert_eq!(left(MB, used, used), 0);
         let small = Used { all: 4096, ..used };
@@ -180,7 +200,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert_eq!(Memory::at(root).available(), None);
-        assert!(Memory::at(root).need(u64::MAX / 2).is_ok() && Memory::at(root).short().is_none());
+        assert!(Memory::at(root).need(u64::MAX / 2, &|| false).is_ok());
+        assert_eq!(Memory::at(root).short(), None);
 
         write(root, "proc/meminfo", MEMINFO);
         assert_eq!(Memory::at(root).available(), Some(6 << 30));
@@ -232,12 +253,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "proc/meminfo", &format!("MemAvailable: {} kB\n", 100 << 10));
         let memory = Memory::at(dir.path());
-        assert!(memory.need(36 * MB).is_ok() && memory.short().is_none());
-        let e = memory.need(37 * MB).unwrap_err();
+        assert!(memory.need(36 * MB, &|| false).is_ok() && memory.short().is_none());
+        let e = memory.need(37 * MB, &|| false).unwrap_err();
         assert_eq!((e.code(), e.is_damage()), ("memory", false));
         assert_eq!(
             e.to_string(),
             "there is not enough memory: 101 MB have to be free, and there are 100 MB"
+        );
+    }
+
+    #[test]
+    fn numbers_that_come_late_are_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = |left: u64| {
+            let text = format!("MemAvailable: {} kB\n", left << 10);
+            // At once, or nothing could be read in between.
+            write(dir.path(), "proc/new", &text);
+            let file = |name| dir.path().join("proc").join(name);
+            std::fs::rename(file("new"), file("meminfo")).unwrap();
+        };
+        let memory = |patience| Memory {
+            patience: Duration::from_millis(patience),
+            ..Memory::at(dir.path())
+        };
+        set(100);
+        let start = Instant::now();
+        assert_eq!(memory(300).need(100 * MB, &|| false).unwrap_err().code(), "memory");
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        // From here on, waiting to the end would take a minute.
+        let soon = || start.elapsed() > Duration::from_millis(500);
+        assert_eq!(memory(60_000).need(100 * MB, &soon).unwrap_err().code(), "cancelled");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                set(164);
+            });
+            memory(60_000).need(100 * MB, &|| false).unwrap();
+        });
+        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+        assert_eq!(
+            (Memory::system().patience, Memory::at(dir.path()).patience),
+            (LATE, Duration::ZERO)
         );
     }
 

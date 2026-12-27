@@ -230,11 +230,6 @@ fn unpacking_failed(e: ProcessError) -> ToolError {
     }
 }
 
-/// The free space that is needed to install files of this size together.
-fn space_for(size: u64) -> u64 {
-    size.saturating_mul(GROWTH).saturating_add(RESERVE)
-}
-
 /// The file of a release for this platform.
 fn find_asset(tool: Tool, release: &Release) -> Result<&Asset, ToolError> {
     let (name, _) = tool.asset().ok_or(ToolError::Unsupported)?;
@@ -347,12 +342,11 @@ impl Tools {
         }
         let mut size = 0u64;
         for (tool, release) in wanted {
-            self.enough_memory(*tool)?;
+            self.enough_memory(*tool, cancelled)?;
             size = size.saturating_add(find_asset(*tool, release)?.size);
         }
         self.allows_programs(cancelled)?;
-        let (needed, free) = (space_for(size), self.free()?);
-        if free < needed { Err(ToolError::NoRoom { needed, free }) } else { Ok(()) }
+        self.room(size)
     }
 
     /// Runs a program that does nothing where the tools will be.
@@ -373,25 +367,29 @@ impl Tools {
         ran
     }
 
-    fn free(&self) -> Result<u64, ToolError> {
-        let stat = rustix::fs::statvfs(&self.root).map_err(std::io::Error::from)?;
-        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
-    }
-
     /// Whether there is enough space and memory to install a release. Space that could be made by
     /// deleting something does not count.
-    pub fn room_for(&self, tool: Tool, release: &Release) -> Result<(), ToolError> {
-        self.enough_memory(tool)?;
-        self.room(find_asset(tool, release)?)
+    pub fn room_for(
+        &self,
+        tool: Tool,
+        release: &Release,
+        cancelled: Cancelled,
+    ) -> Result<(), ToolError> {
+        self.enough_memory(tool, cancelled)?;
+        self.room(find_asset(tool, release)?.size)
     }
 
-    fn room(&self, asset: &Asset) -> Result<(), ToolError> {
-        if self.free()? < space_for(asset.size) { Err(ToolError::DiskFull) } else { Ok(()) }
+    /// Whether there is enough space to install files of this size together.
+    fn room(&self, size: u64) -> Result<(), ToolError> {
+        let stat = rustix::fs::statvfs(&self.root).map_err(std::io::Error::from)?;
+        let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+        let needed = size.saturating_mul(GROWTH).saturating_add(RESERVE);
+        if free < needed { Err(ToolError::NoRoom { needed, free }) } else { Ok(()) }
     }
 
     /// Whether there is enough to unpack a tool. The others need next to nothing.
-    fn enough_memory(&self, tool: Tool) -> Result<(), ToolError> {
-        if tool == Tool::Ffmpeg { self.memory.need(UNPACK_FFMPEG) } else { Ok(()) }
+    fn enough_memory(&self, tool: Tool, cancelled: Cancelled) -> Result<(), ToolError> {
+        if tool == Tool::Ffmpeg { self.memory.need(UNPACK_FFMPEG, cancelled) } else { Ok(()) }
     }
 
     fn build(
@@ -403,8 +401,8 @@ impl Tools {
         cancelled: Cancelled,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), ToolError> {
-        self.enough_memory(tool)?;
-        self.room(asset)?;
+        self.enough_memory(tool, cancelled)?;
+        self.room(asset.size)?;
         let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
         let file = work.join(&asset.name);
         fetch(asset, &file, cancelled, progress)?;
@@ -412,7 +410,7 @@ impl Tools {
         let go_on = || if cancelled() { Err(ToolError::Cancelled) } else { Ok(()) };
         go_on()?;
         // The download took a while.
-        self.enough_memory(tool)?;
+        self.enough_memory(tool, cancelled)?;
         let out = work.join("out");
         if !asset.name.contains('.') {
             std::fs::create_dir(&out)?;
