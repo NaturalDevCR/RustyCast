@@ -1225,6 +1225,99 @@ test('the module page answers where the administrator works', async ({ browser }
   await context.close()
 })
 
+test('a recording is split into songs', async () => {
+  await go('Music library')
+  const recording = {
+    name: 'Trio - Evening.wav',
+    mimeType: 'audio/wav',
+    // Silence at 67 to 70, and at 137 to 140 seconds.
+    buffer: wav(300, 205, 70, 8000),
+  }
+  await page.locator('input[type=file][accept]').setInputFiles(recording)
+  await expect(button(/^Evening/)).toBeVisible({ timeout: 20_000 })
+  await button('Actions: Evening').click()
+  await page.getByRole('menuitem', { name: 'Split into songs' }).click()
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Evening')
+  const parts = page.getByRole('region', { name: 'Parts' }).getByRole('listitem')
+  await expect(parts).toHaveCount(3, { timeout: 30_000 })
+  const starts = page.getByLabel(/^Begins at/)
+  await expect(starts.nth(1)).toHaveValue(/^1:08/)
+
+  // A cut is moved with the keyboard, and with the mouse.
+  const cut = page.getByRole('slider', { name: /^Cut 1/ })
+  await starts.nth(1).fill('1:08')
+  await starts.nth(1).press('Tab')
+  await cut.press('Shift+ArrowRight')
+  await expect(starts.nth(1)).toHaveValue('1:09')
+  const from = (await cut.boundingBox())!
+  await page.mouse.move(from.x + from.width / 2, from.y + 40)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 120, from.y + 40, { steps: 4 })
+  await page.mouse.up()
+  await expect(starts.nth(1)).not.toHaveValue('1:09')
+  // Letting go of it does not start the recording.
+  await expect(button('Pause')).toHaveCount(0)
+  await starts.nth(1).fill('nonsense')
+  await starts.nth(1).press('Tab')
+  await expect(starts.nth(1)).not.toHaveValue('nonsense')
+
+  // Joined, cut again, and found in another way, which asks because something would be lost.
+  await button(/^Join with the next one/)
+    .first()
+    .click()
+  await expect(parts).toHaveCount(2)
+  await button(/^Cut in two/)
+    .first()
+    .click()
+  await expect(parts).toHaveCount(3)
+  await expect(page.getByText('Changes are saved')).toBeVisible()
+  await page.getByText('Look for the songs in another way').click()
+  await page.getByRole('combobox', { name: 'How' }).selectOption('List with times')
+  await page.getByLabel(/^Songs/).fill('0:00 Opener\n1:08.5\n1:08 Guest - Middle\n9:00 End')
+  await button('Look for songs').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Look for songs' }).click()
+  await expect(page.getByText('The time in line 4 is after the end')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  await page.getByLabel(/^Songs/).fill('0:00 Opener\n1:08 Guest - Middle\n2:18 End')
+  await button('Look for songs').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Look for songs' }).click()
+  await expect(page.getByLabel('Title, 2')).toHaveValue('Middle')
+  await expect(page.getByLabel('Artist, 2')).toHaveValue('Guest')
+  await button('Swap artist and title').click()
+  await expect(page.getByLabel('Title, 2')).toHaveValue('Guest')
+  await button('Swap artist and title').click()
+
+  await page.getByLabel('Title, 3').fill('')
+  await expect(page.getByText('Changes are saved')).toBeVisible()
+  await button('Cut 3 songs').click()
+  await expect(page.getByText('A song needs a title')).toBeVisible()
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  await page.getByLabel(/^Keep/).nth(2).uncheck()
+  await page.getByRole('textbox', { name: 'Album' }).fill('One Evening')
+  // Everything is still there after the page was loaded again.
+  await expect(page.getByText('Changes are saved')).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('textbox', { name: 'Album' })).toHaveValue('One Evening')
+  await expect(page.getByLabel(/^Keep/).nth(2)).not.toBeChecked()
+  await expect(page.getByText('02 - Guest - Middle.flac')).toBeVisible()
+  // Next to the library, somebody sees that it waits.
+  await go('Music library')
+  await page.getByRole('link', { name: /^Split 1/ }).click()
+  await page.getByRole('link', { name: /^Evening/ }).click()
+  await page.getByLabel('Replace the original').check()
+  await button('Cut 2 songs').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Cut 2 songs' }).click()
+  await expect(page.getByText('The songs are in the library.')).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('link', { name: 'Open the folder' }).click()
+  await expect(button(/^Opener/)).toBeVisible()
+  await expect(button(/^Middle/)).toBeVisible()
+  await expect(button(/^Evening/)).toHaveCount(0)
+  await expect(page.getByText('Being analyzed')).toHaveCount(0, { timeout: 20_000 })
+  // Back to the station, where the next test starts.
+  await page.getByRole('link', { name: /^Lobby/ }).click()
+})
+
 test('all pages open, in both languages', async () => {
   for (const name of ['History', 'Listeners', 'Settings', 'Administration']) {
     await go(name)

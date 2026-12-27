@@ -12,8 +12,10 @@ const read = (folder: string) =>
     .join('\n')
 
 const server = read('rustycast-server/src')
+const split = readFileSync(`${crates}rustycast-downloads/src/split.rs`, 'utf8')
 const all = [
   server,
+  split,
   ...['dsp', 'media', 'scheduler', 'store'].map((c) => read(`rustycast-${c}/src`)),
 ]
 const rust = all.join('\n')
@@ -25,7 +27,10 @@ test('the explanations of the server are translated', () => {
     ...find(/\b(?:invalid|conflict|bad)\(\s*(?:format!\(\s*)?"([^"]+)"/g, rust),
     ...find(/\bErr\(\s*(?:format!\(\s*)?"([^"]+)"/g, rust),
     ...find(/map_err\(\|_\| format!\(\s*"([^"]+)"/g, rust),
-    ...find(/#\[error\("([^"]+)"\)\]/g, read('rustycast-media/src') + read('rustycast-dsp/src')),
+    ...find(
+      /#\[error\("([^"]+)"\)\]/g,
+      split + read('rustycast-media/src') + read('rustycast-dsp/src'),
+    ),
   ].map((m) => template(m[1]!))
   // Those with a code of their own have a text for it.
   const coded = find(

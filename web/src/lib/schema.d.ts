@@ -899,6 +899,130 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/splits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All recordings that wait or are being split, and the last ones that are finished. */
+        get: operations["splits_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/splits/{split}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One recording with its parts. */
+        get: operations["splits_get"];
+        put?: never;
+        post?: never;
+        /** Give it up. A file of the library stays as it is, a downloaded recording is deleted. */
+        delete: operations["splits_discard"];
+        options?: never;
+        head?: never;
+        /**
+         * Change the parts, or what the songs have in common. Answers with the code `split_changed` if
+         *     somebody else has changed something since `version`.
+         */
+        patch: operations["splits_change"];
+        trace?: never;
+    };
+    "/api/v1/splits/{split}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cut the selected parts and put them into the library. */
+        post: operations["splits_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/splits/{split}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The whole recording, also in ranges. */
+        get: operations["splits_audio"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/splits/{split}/detect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look for the parts in another way. Replaces the parts. */
+        post: operations["splits_detect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/splits/{split}/levels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How loud the recording is: one byte for every 100 ms, which stands for `value / 2 - 100` LUFS. */
+        get: operations["splits_levels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/splits/{split}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Try again what failed. Songs that were saved already are not made again. */
+        post: operations["splits_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stations": {
         parameters: {
             query?: never;
@@ -1819,6 +1943,26 @@ export interface paths {
          */
         put: operations["library_set_rhythm"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tracks/{track}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look for the songs in a file of the library. If somebody has begun already, gives what there is.
+         *     Without FFmpeg, answers with the code `ffmpeg_missing`.
+         */
+        post: operations["splits_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2953,6 +3097,11 @@ export interface components {
             ready: boolean;
             /** @enum {string} */
             type: "downloads";
+        } | {
+            /** Format: int64 */
+            split: number;
+            /** @enum {string} */
+            type: "splits";
         };
         Exclude: {
             /** Format: int64 */
@@ -3325,6 +3474,11 @@ export interface components {
             /** @description Part of the addresses. Derived from the name if missing. */
             slug?: string | null;
         };
+        /** @description What to do with a file of the library. */
+        NewTrackSplit: {
+            /** @description How to look for the songs. Can be changed later. */
+            method?: components["schemas"]["SplitMethod"];
+        };
         NewUpload: {
             /** @description Target folder. Empty for the top level. */
             folder?: string;
@@ -3505,6 +3659,48 @@ export interface components {
         PagePosition: "left" | "center" | "right";
         /** @enum {string} */
         PageTheme: "auto" | "light" | "dark";
+        /** @description A part as somebody wants it. It ends where the next one begins. */
+        PartChange: {
+            artist: string;
+            selected: boolean;
+            /**
+             * Format: double
+             * @description In seconds.
+             */
+            start: number;
+            title: string;
+        };
+        /** @description A part as it is shown. */
+        PartView: {
+            artist: string;
+            /** Format: double */
+            end: number;
+            /**
+             * Format: int64
+             * @description A track of the library that seems to be the same.
+             */
+            known?: number | null;
+            selected: boolean;
+            /**
+             * Format: double
+             * @description In seconds. Each part begins where the one before ends.
+             */
+            start: number;
+            title: string;
+            /**
+             * Format: int64
+             * @description The track that it has become.
+             */
+            track?: number | null;
+        } & {
+            /** @description What its file will be called, if it is selected. */
+            file?: string | null;
+            /**
+             * Format: int32
+             * @description The number of the song, if it is selected.
+             */
+            number?: number | null;
+        };
         PasswordChange: {
             current: string;
             new: string;
@@ -4024,6 +4220,227 @@ export interface components {
             input: number[];
             /** @description What listeners hear. */
             output: number[];
+        };
+        SplitChange: {
+            options?: components["schemas"]["SplitOptions"] | null;
+            /** @description All parts from the beginning to the end. */
+            parts?: components["schemas"]["PartChange"][] | null;
+            /**
+             * Format: int64
+             * @description That of the last answer. If somebody else has changed something since, nothing happens.
+             */
+            version: number;
+        };
+        SplitDetect: {
+            method: components["schemas"]["SplitMethod"];
+            /** Format: int64 */
+            version: number;
+        };
+        SplitList: {
+            /** @description What is not finished first. */
+            splits: components["schemas"]["SplitSummary"][];
+            /**
+             * Format: int64
+             * @description How many wait for somebody.
+             */
+            waiting: number;
+        };
+        /** @description How to find the parts of a recording. */
+        SplitMethod: {
+            /** @enum {string} */
+            kind: "auto";
+        } | {
+            /** @enum {string} */
+            kind: "chapters";
+        } | {
+            /** @enum {string} */
+            kind: "tracklist";
+            /** @description Without it, the description of the recording is used. */
+            text?: string | null;
+        } | {
+            /** @enum {string} */
+            kind: "silence";
+            /**
+             * Format: double
+             * @description How long it has to last, in seconds.
+             */
+            length: number;
+            /**
+             * Format: double
+             * @description Shortest song, in seconds.
+             */
+            song: number;
+            /**
+             * Format: double
+             * @description How much quieter than the whole recording it has to be, in LU.
+             */
+            threshold: number;
+        } | {
+            /**
+             * Format: double
+             * @description Cut at the quietest moment up to this many seconds away. 0: exactly.
+             */
+            around?: number;
+            /** @enum {string} */
+            kind: "interval";
+            /**
+             * Format: double
+             * @description Length of each part.
+             */
+            seconds: number;
+        };
+        /** @description What the parts have in common. */
+        SplitOptions: {
+            album?: string;
+            /**
+             * Format: int32
+             * @description The number of the first song.
+             * @default 1
+             */
+            first: number;
+            /** @description Where the files go. Empty for the top level. */
+            folder?: string;
+            format?: components["schemas"]["DownloadFormat"];
+            genre?: string;
+            /**
+             * @description How the files are named, like in downloads.
+             * @default {n} - {artist} - {title}
+             */
+            name: string;
+            /**
+             * Format: int64
+             * @description Also add the songs to this playlist.
+             */
+            playlist?: number | null;
+            /**
+             * Format: int32
+             * @description In kbps: 128, 192, 256 or 320. Not used for the original format and for FLAC.
+             * @default 192
+             */
+            quality: number;
+            /** @description The songs take the place of the file in all playlists, and the file goes to the trash. */
+            replace?: boolean;
+            /** Format: int32 */
+            year?: number | null;
+        };
+        /**
+         * @description Why a split failed, or why somebody has to look at it.
+         * @enum {string}
+         */
+        SplitProblem: "nothing_found" | "too_many" | "long_part" | "source_changed" | "source_gone" | "ffmpeg_missing" | "damaged" | "disk_full" | "memory" | "internal";
+        /** @enum {string} */
+        SplitState: "measuring" | "review" | "queued" | "cutting" | "done" | "failed" | "discarded";
+        /** @description A recording that becomes several songs, without its parts. */
+        SplitSummary: {
+            artist: string;
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            /**
+             * Format: int64
+             * @description The download that it comes from.
+             */
+            download?: number | null;
+            /**
+             * Format: double
+             * @description In seconds, once it is known.
+             */
+            duration?: number | null;
+            error?: components["schemas"]["SplitProblem"] | null;
+            /**
+             * Format: int64
+             * @description When it is discarded if nobody does anything.
+             */
+            expires_at?: number | null;
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** Format: int64 */
+            id: number;
+            /** @description The same in the words of the program that failed. */
+            message: string;
+            /**
+             * Format: double
+             * @description How far the current step is, from 0 to 1.
+             */
+            progress?: number | null;
+            /** @description How many songs are selected. */
+            songs: number;
+            state: components["schemas"]["SplitState"];
+            title: string;
+            /**
+             * Format: int64
+             * @description The file in the library that it comes from.
+             */
+            track?: number | null;
+        };
+        SplitVersion: {
+            /** Format: int64 */
+            version: number;
+        };
+        SplitView: {
+            artist: string;
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            /**
+             * Format: int64
+             * @description The download that it comes from.
+             */
+            download?: number | null;
+            /**
+             * Format: double
+             * @description In seconds, once it is known.
+             */
+            duration?: number | null;
+            error?: components["schemas"]["SplitProblem"] | null;
+            /**
+             * Format: int64
+             * @description When it is discarded if nobody does anything.
+             */
+            expires_at?: number | null;
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** Format: int64 */
+            id: number;
+            /** @description The same in the words of the program that failed. */
+            message: string;
+            /**
+             * Format: double
+             * @description How far the current step is, from 0 to 1.
+             */
+            progress?: number | null;
+            /** @description How many songs are selected. */
+            songs: number;
+            state: components["schemas"]["SplitState"];
+            title: string;
+            /**
+             * Format: int64
+             * @description The file in the library that it comes from.
+             */
+            track?: number | null;
+        } & {
+            /** @description The chapters that the recording has. */
+            chapters: number;
+            /** @description What the site says about the recording. It can contain a list of times. */
+            description: string;
+            /** @description Whether the parts can be changed right now. */
+            editable: boolean;
+            /** @description The folder of the original. */
+            folder: string;
+            /**
+             * Format: double
+             * @description In LUFS.
+             */
+            loudness?: number | null;
+            /** @description How the parts were found. */
+            method: components["schemas"]["SplitMethod"];
+            options: components["schemas"]["SplitOptions"];
+            parts: components["schemas"]["PartView"][];
+            /**
+             * Format: int64
+             * @description Has to be sent with every change.
+             */
+            version: number;
         };
         Station: {
             description: string;
@@ -5970,6 +6387,203 @@ export interface operations {
             };
         };
     };
+    splits_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitList"];
+                };
+            };
+        };
+    };
+    splits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
+    splits_discard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    splits_change: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
+    splits_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitVersion"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
+    splits_audio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/*": number[];
+                };
+            };
+        };
+    };
+    splits_detect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SplitDetect"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
+    splits_levels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+        };
+    };
+    splits_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                split: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
     stations_list: {
         parameters: {
             query?: never;
@@ -7653,6 +8267,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Track"];
+                };
+            };
+        };
+    };
+    splits_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewTrackSplit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitView"];
                 };
             };
         };

@@ -144,9 +144,10 @@ pub struct SplitList {
 
 /// What to do with a file of the library.
 #[derive(Debug, Default, Deserialize, ToSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct NewTrackSplit {
     /// How to look for the songs. Can be changed later.
+    #[serde(default)]
     pub method: Method,
 }
 

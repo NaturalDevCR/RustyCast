@@ -38,6 +38,10 @@ class Live {
   downloadsProgress = $state(0)
   /** How many downloads wait until somebody says which song it is. */
   choices = $state(0)
+  /** Counts up when something about a recording that is split has changed. */
+  splitsVersion = $state(0)
+  /** How many of them wait for somebody. */
+  splitsWaiting = $state(0)
   libraryVersion = $state(0)
   /** Milliseconds, updated four times per second. */
   now = $state(Date.now())
@@ -201,6 +205,9 @@ class Live {
         if (this.status) this.status.downloads = e.ready
         if (e.list) this.downloadsVersion++
         else this.downloadsProgress++
+        break
+      case 'splits':
+        this.splitsVersion++
         break
       case 'meters':
         if (e.station === this.metered) this.meters = e.meters

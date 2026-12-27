@@ -1,4 +1,14 @@
-<script lang="ts">
+<script lang="ts" module>
+  import type { S as Schema } from '../../lib/api'
+
+  /** What downloads and splits have in common. */
+  type Common = Pick<
+    Required<Schema['DownloadOptions']>,
+    'format' | 'quality' | 'folder' | 'playlist' | 'name'
+  > & { subfolder?: boolean }
+</script>
+
+<script lang="ts" generics="T extends Common">
   import { api, ok, type S } from '../../lib/api'
   import { t } from '../../lib/i18n.svelte'
   import { live } from '../../lib/live.svelte'
@@ -11,12 +21,18 @@
     options = $bindable(),
     list,
     numbered = true,
+    placed = true,
+    onpiece,
   }: {
-    options: Required<S['DownloadOptions']>
+    options: T
     /** These songs are an album or a playlist. */
     list: boolean
     /** The songs have an order that can be part of their names. */
     numbered?: boolean
+    /** Whether folder and playlist can be chosen. */
+    placed?: boolean
+    /** A button has changed the format of names. */
+    onpiece?: () => void
   } = $props()
 
   const FORMATS: S['DownloadFormat'][] = ['original', 'mp3', 'm4a', 'opus', 'ogg', 'flac']
@@ -59,20 +75,22 @@
       </select>
     </Field>
   {/if}
-  <Field label={t('downloads.folder')} hint={t('downloads.folder.help')}>
-    <input
-      class="input"
-      list="{id}-folders"
-      bind:value={options.folder}
-      placeholder={t('library.root')}
-      autocomplete="off"
-      maxlength="500"
-    />
-    <datalist id="{id}-folders">
-      {#each folders as f (f)}<option value={f}></option>{/each}
-    </datalist>
-  </Field>
-  {#if lost || playlists?.some(([, own]) => own.length)}
+  {#if placed}
+    <Field label={t('downloads.folder')} hint={t('downloads.folder.help')}>
+      <input
+        class="input"
+        list="{id}-folders"
+        bind:value={options.folder}
+        placeholder={t('library.root')}
+        autocomplete="off"
+        maxlength="500"
+      />
+      <datalist id="{id}-folders">
+        {#each folders as f (f)}<option value={f}></option>{/each}
+      </datalist>
+    </Field>
+  {/if}
+  {#if placed && (lost || playlists?.some(([, own]) => own.length))}
     <Field label={t('downloads.playlist')}>
       <select class="input" bind:value={options.playlist}>
         <option value={null}>{t('downloads.playlist.none')}</option>
@@ -90,7 +108,10 @@
     </Field>
   {/if}
 </div>
-<NamePattern bind:value={options.name} {numbered} />
+<NamePattern bind:value={options.name} {numbered} {onpiece} />
 {#if list}
-  <Check label={t('downloads.subfolder')} bind:checked={options.subfolder} />
+  <Check
+    label={t('downloads.subfolder')}
+    bind:checked={() => !!options.subfolder, (own) => (options.subfolder = own)}
+  />
 {/if}

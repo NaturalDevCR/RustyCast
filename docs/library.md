@@ -25,6 +25,39 @@ Select several tracks and choose **Rename**. The names are made from a format su
 - Only the names of the files change, not title or artist.
 - **Undo** brings the old names back. It leaves alone what has changed since then, or whose old name is taken, and says why.
 
+## Splitting a recording into songs
+
+An album or a concert in one long file can become single songs. Open the menu of the file and choose **Split into songs**. RustyCast listens to the recording once, looks for the songs and shows what it found. Nothing changes in the library until you choose **Cut**.
+
+It needs FFmpeg. The [download module](downloads.md) and the Docker image `latest-ffmpeg` bring it along; elsewhere, install the package `ffmpeg`.
+
+### How the songs are found
+
+| Way | Good for |
+|---|---|
+| **Automatic** | Tries chapters, then the times in the description, then silence |
+| **Chapters** | Files that have them, such as `.m4b`, `.m4a` or `.opus` |
+| **List with times** | A list such as `3:45 Artist - Title`, one line per song, pasted from a video or a cover |
+| **Silence between songs** | Albums. Mixes and concerts without pauses need a list |
+| **Every few minutes** | Programs and long recordings that only have to become shorter |
+
+If silence finds too many cuts, ask for a longer silence or a longer song. If it finds too few, as with records that crackle, use a lower number in **Quieter than the music**.
+
+### Reviewing the parts
+
+- Click the waveform to listen. Drag a cut to move it, or select it and use the arrow keys: 0.1 seconds per key, 1 second with Shift. Enter plays from 5 seconds before the cut, and Delete removes it. The times in the list can be written as well.
+- Every part can be cut in two or joined with the next one, and needs at least 5 seconds. Parts without a check mark are left out.
+- **Swap artist and title** helps with lists that name the title first.
+- Songs that the library has already are marked and not chosen.
+- Changes are saved at once, so you can go on later or on another device. **Split** at the top of the library lists everything that waits. What nobody finishes is discarded after 30 days.
+
+### What you get
+
+- With **Original**, the sound is copied without losing quality where the format allows it. Lossless recordings become FLAC.
+- The file names follow the same format as when you [rename many files](#renaming-many-files). The number also goes into the tags, together with album, genre and year.
+- If one song cannot be cut, none is added.
+- **Replace the original** puts the songs in its place in all playlists, in order, and moves the original to the trash. If you restore it from there, it does not return to the playlists.
+
 ## Analysis
 
 Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo and key. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.6 that only need tempo and key can be played meanwhile. Closing the page does not stop the analysis, and it goes on after a restart.

@@ -8,6 +8,7 @@
   import { route } from '../lib/route.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Empty from '../ui/Empty.svelte'
+  import SplitsLink from './splits/SplitsLink.svelte'
   import Found from './downloads/Found.svelte'
   import Row from './downloads/Row.svelte'
   import Watches from './downloads/Watches.svelte'
@@ -144,7 +145,8 @@
 </script>
 
 <header class="flex flex-wrap items-center justify-between gap-3">
-  <h1>{t('nav.downloads')}</h1>
+  <h1 class="grow">{t('nav.downloads')}</h1>
+  <SplitsLink />
   {#if list?.paused}
     <button class="btn" onclick={() => act('/api/v1/downloads/resume')}>
       <Play size={18} />{t('downloads.resume')}

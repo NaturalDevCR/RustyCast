@@ -18,6 +18,7 @@
     RefreshCw,
     RotateCcw,
     ScanSearch,
+    Scissors,
     SlidersHorizontal,
     Square,
     Tags,
@@ -49,6 +50,7 @@
   import Duplicates from './Duplicates.svelte'
   import AnalysisStatus from './AnalysisStatus.svelte'
   import FolderStations from './FolderStations.svelte'
+  import SplitsLink from './splits/SplitsLink.svelte'
   import RenameTracks from './RenameTracks.svelte'
   import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
   import TrackDialog from './TrackDialog.svelte'
@@ -510,6 +512,24 @@
       await work(() => ok(api.POST('/api/v1/tracks/purge', { body })))
   }
 
+  /** Makes several songs of a long recording. */
+  const divide = (track: number) =>
+    attempt(async () => {
+      const params = { path: { track } }
+      const split = await ok(api.POST('/api/v1/tracks/{track}/split', { params, body: {} }))
+      route.go(`/splits/${split.id}`)
+    })
+
+  /**
+   * The bar appears with the first click, maybe over the track that was clicked. The second one of
+   * a double click has to reach the track, and not a button.
+   */
+  function afterDoubleClick(bar: HTMLElement) {
+    bar.style.pointerEvents = 'none'
+    const timer = setTimeout(() => (bar.style.pointerEvents = ''), 500)
+    return () => clearTimeout(timer)
+  }
+
   /** What can be done with the selection. */
   const actions = $derived.by((): Entry[] => {
     if (!manager || !chosen.size) return []
@@ -538,6 +558,7 @@
               icon: ScanSearch,
               run: () => work(() => ok(api.POST('/api/v1/tracks/analyze', { body }))),
             },
+            ...(one ? [{ label: t('split'), icon: Scissors, run: () => divide(ids[0]!) }] : []),
           ]
         : []),
       ...(one && !songs && everywhere
@@ -699,6 +720,7 @@
       >
         <RefreshCw size={18} />
       </button>
+      <SplitsLink />
       <button class="btn" onclick={() => (dialog = 'duplicates')}>
         <CopyIcon size={18} />{t('duplicates')}
       </button>
@@ -1009,6 +1031,7 @@
       {#if chosen.size}
         <!-- At the end, so that nothing moves between the two clicks of a double click. -->
         <div
+          {@attach afterDoubleClick}
           class="sticky bottom-3 z-10 m-3 flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel p-1.5 text-sm shadow-float"
           role="toolbar"
           aria-label={t('library.selection')}
