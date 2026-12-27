@@ -31,7 +31,7 @@
   import { api, ApiError, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
-  import { errorText, lang, t } from '../lib/i18n.svelte'
+  import { errorText, lang, serverText, t } from '../lib/i18n.svelte'
   import { keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
@@ -48,6 +48,7 @@
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
   import FolderStations from './FolderStations.svelte'
+  import RenameTracks from './RenameTracks.svelte'
   import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
   import TrackDialog from './TrackDialog.svelte'
   import UploadList from './UploadList.svelte'
@@ -108,9 +109,14 @@
   ])
   const folders = $derived([...chosen].filter((k) => k[0] === 'f').map((k) => k.slice(2)))
   const ids = $derived([...chosen].filter((k) => k[0] === 't').map((k) => Number(k.slice(2))))
+  /** As they are shown, and not as they were chosen. */
+  const ordered = $derived((tracks ?? []).filter((x) => chosen.has(`t:${x.id}`)).map((x) => x.id))
+  const several = $derived(manager && view !== 'trash' && !folders.length && ids.length > 1)
   let anchor = $state('')
 
-  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | null>(null)
+  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | 'names' | null>(
+    null,
+  )
   let open = $state.raw<S['Track'] | null>(null)
   let menu = $state.raw<{ x: number; y: number; entries: Entry[] } | null>(null)
   /** The entry whose name is being changed. */
@@ -250,7 +256,10 @@
       ArrowUp: () => (e.altKey || e.metaKey ? up() : step(-1, e)),
       Backspace: () => (e.metaKey ? remove() : up()),
       Delete: remove,
-      F2: () => chosen.size === 1 && rename([...chosen][0]!),
+      F2: () => {
+        if (chosen.size === 1) rename([...chosen][0]!)
+        else if (several) dialog = 'names'
+      },
       Escape: () => chosen.clear(),
     }
     if (command && e.key === 'a') act.a = () => keys.forEach((k) => chosen.add(k))
@@ -276,7 +285,8 @@
 
   // ----- Moving. The last move can be taken back.
   type Move = { tracks: number[]; folders: string[] }
-  let undo = $state.raw<(() => Promise<void>) | null>(null)
+  /** `false` if not all of it went back, and it has said so itself. */
+  let undo = $state.raw<(() => Promise<unknown>) | null>(null)
   const place = (path: string) => leaf(path) || t('library.root')
 
   async function transfer(what: Move, to: string) {
@@ -316,7 +326,10 @@
   const back = () => {
     const f = undo
     undo = null
-    if (f) work(f, t('schedule.undone'))
+    if (f)
+      work(async () => {
+        if ((await f()) !== false) toasts.show(t('schedule.undone'))
+      })
   }
 
   // ----- Dragging
@@ -438,6 +451,33 @@
       await work(() => ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } })))
     }
   }
+  /** Says which files could not be renamed, and why. `true` if there is none. */
+  function kept(names: S['NewName'][]) {
+    const failed = names.filter((n) => n.problem)
+    const said = failed.slice(0, 5).map((n) => `${leaf(n.from)} (${serverText(n.problem!)})`)
+    if (failed.length > said.length) said.push(t('names.more', { n: failed.length - said.length }))
+    if (said.length) toasts.show(`${t('tags.failed')}: ${said.join('; ')}`, true)
+    return !said.length
+  }
+  /** Many files have new names. */
+  function renamed(names: S['NewName'][], closed: boolean) {
+    const done = names.filter((n) => !n.problem && n.from !== n.to)
+    toasts.show(t('names.done', { n: done.length }))
+    kept(names)
+    const back = async () => {
+      try {
+        return kept(await ok(api.POST('/api/v1/tracks/names/undo', { body: { names: done } })))
+      } catch (e) {
+        // For another try, unless there is something newer to take back.
+        undo ??= back
+        throw e
+      }
+    }
+    if (done.length) undo = back
+    // After closing, the selection is that of whatever is done now.
+    if (!closed) chosen.clear()
+    reload()
+  }
   async function create() {
     const into = folder
     const name = free(t('folder.new'), found.get(into)?.inside.map((b) => leaf(b.path)) ?? [])
@@ -488,6 +528,7 @@
       { label: t('library.to_playlist'), icon: ListPlus, run: () => (dialog = 'playlist') },
       { label: t('library.move_to'), icon: FolderInput, run: () => (dialog = 'move') },
       ...(one ? [{ label: t('rename'), icon: PencilLine, run: () => rename(one) }] : []),
+      ...(several ? [{ label: t('rename'), icon: PencilLine, run: () => (dialog = 'names') }] : []),
       ...(songs
         ? [
             { label: t('library.tags'), icon: Tags, run: () => (dialog = 'tags') },
@@ -1025,6 +1066,8 @@
           : toasts.show(t('folder.not_there'), true)}
     />
   </Dialog>
+{:else if dialog === 'names'}
+  <RenameTracks tracks={ordered} onclose={() => (dialog = null)} ondone={renamed} />
 {:else if dialog === 'tags'}
   <BulkTags tracks={ids} onclose={() => (dialog = null)} ondone={load} />
 {:else if dialog === 'playlist'}

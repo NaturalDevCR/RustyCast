@@ -506,13 +506,15 @@ impl Store {
         })
     }
 
-    pub fn mark_missing(&self, ids: &[i64]) -> Result<()> {
+    /// Tracks and the paths where they were looked for. Those with another path by now stay.
+    pub fn mark_missing(&self, tracks: &[(i64, &str)]) -> Result<()> {
         self.write(|t| {
             let mut s = t.prepare(
-                "UPDATE track SET missing_since = ?2 WHERE id = ?1 AND missing_since IS NULL",
+                "UPDATE track SET missing_since = ?3
+                 WHERE id = ?1 AND path = ?2 AND missing_since IS NULL",
             )?;
-            for id in ids {
-                s.execute([*id, now()])?;
+            for (id, path) in tracks {
+                s.execute(params![id, path, now()])?;
             }
             Ok(())
         })
@@ -577,12 +579,15 @@ impl Store {
         })
     }
 
-    pub fn save_analysis(&self, id: i64, a: &AnalysisResult) -> Result<()> {
+    /// Saves what was found in the file at `path`. If the track no longer has this path, the file may
+    /// be another one: `NotFound`, and the track waits for its turn as before.
+    pub fn save_analysis(&self, id: i64, path: &str, a: &AnalysisResult) -> Result<()> {
         let print: Vec<u8> = a.fingerprint.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.write(|t| {
             found(t.execute(
                 "UPDATE track SET analysis = 'done', error = NULL, duration = ?2, lufs = ?3, true_peak = ?4,
-                 auto_cue_in = ?5, auto_cue_out = ?6, auto_mix_at = ?7, content_hash = ?8 WHERE id = ?1",
+                 auto_cue_in = ?5, auto_cue_out = ?6, auto_mix_at = ?7, content_hash = ?8
+                 WHERE id = ?1 AND path = ?9",
                 params![
                     id,
                     a.duration,
@@ -591,7 +596,8 @@ impl Store {
                     a.cue.cue_in,
                     a.cue.cue_out,
                     a.cue.mix_at,
-                    a.content_hash
+                    a.content_hash,
+                    path
                 ],
             )?)?;
             t.execute("INSERT OR REPLACE INTO track_data VALUES (?1, ?2, ?3)", params![id, a.waveform, print])?;
@@ -601,12 +607,13 @@ impl Store {
         })
     }
 
-    /// Takes a track out of circulation until its file changes or it is analyzed again.
-    pub fn mark_failed(&self, id: i64, error: &str) -> Result<()> {
+    /// Takes a track out of circulation until its file changes or it is analyzed again. Does
+    /// nothing if it no longer has the path that was tried.
+    pub fn mark_failed(&self, id: i64, path: &str, error: &str) -> Result<()> {
         self.write(|t| {
             t.execute(
-                "UPDATE track SET analysis = 'failed', error = ?2 WHERE id = ?1",
-                params![id, error],
+                "UPDATE track SET analysis = 'failed', error = ?3 WHERE id = ?1 AND path = ?2",
+                params![id, path, error],
             )?;
             Ok(())
         })

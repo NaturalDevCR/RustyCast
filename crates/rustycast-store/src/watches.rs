@@ -130,7 +130,7 @@ fn queue(t: &Transaction, id: i64, songs: &[&Song]) -> Result<()> {
         created_by: w.owner.as_deref().unwrap_or_default(),
         watch: Some(id),
     };
-    insert_batch(t, &batch, songs.iter().map(|song| (*song, false)))?;
+    insert_batch(t, &batch, songs.iter().map(|song| (*song, false, None)))?;
     Ok(())
 }
 

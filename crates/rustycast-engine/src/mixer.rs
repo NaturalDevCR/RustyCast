@@ -475,7 +475,7 @@ mod tests {
         }
 
         /// Renders faster than real time, but gives the helper threads the head start they
-        /// would have in reality.
+        /// would have in reality: the deck is always full or knows its end.
         fn run(&mut self, secs: f64) {
             let end = self.secs() + secs;
             let mut block = vec![0.0; BLOCK_SAMPLES];
@@ -483,10 +483,10 @@ mod tests {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(5) {
                     self.mixer.receive();
-                    let filling = |p: &Playing| {
-                        p.deck.buffered() < secs_to_frames(LOOKAHEAD_SECS)
-                            && p.deck.remaining().is_none()
-                    };
+                    let full = self.mixer.crossfade.load(Ordering::Relaxed)
+                        + secs_to_frames(LOOKAHEAD_SECS);
+                    let filling =
+                        |p: &Playing| p.deck.buffered() < full && p.deck.remaining().is_none();
                     let loading = self.mixer.loading && !lock(&self.log).exhausted;
                     if !loading && !self.mixer.current.as_ref().is_some_and(filling) {
                         break;

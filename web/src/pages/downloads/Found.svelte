@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { Download, ExternalLink, Eye, X } from '@lucide/svelte'
+  import { Download, ExternalLink, Eye, PencilLine, X } from '@lucide/svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { api, ok, type S } from '../../lib/api'
   import { clock, song } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
+  import Field from '../../ui/Field.svelte'
   import Options from './Options.svelte'
   import WatchDialog from './WatchDialog.svelte'
 
@@ -43,13 +44,39 @@
     else found.songs.forEach((_, i) => chosen.add(i))
   }
 
+  /** Better names, by place. */
+  const names = $state<Record<number, { title: string; artist: string }>>({})
+  let editing = $state<number | null>(null)
+  let titleField = $state<HTMLInputElement>()
+  function correct(i: number) {
+    const { title, artist } = found.songs[i]!
+    names[i] ??= { title, artist }
+    editing = editing === i ? null : i
+  }
+  /** Those that somebody really changed. */
+  const given = (songs: number[]) =>
+    songs.flatMap((i) => {
+      const [now, before] = [names[i], found.songs[i]!]
+      const same = !now || (now.title === before.title && now.artist === before.artist)
+      return same ? [] : [{ song: i, title: now.title, artist: now.artist }]
+    })
+
   let sending = $state(false)
   let watching = $state(false)
   async function download() {
     if (!chosen.size || sending) return
-    sending = true
     const songs = [...chosen].sort((a, b) => a - b)
-    const body = { preview: found.id, songs, options }
+    const corrected = given(songs)
+    // The server would refuse it without saying which song it is.
+    const untitled = corrected.find((n) => !n.title.trim())
+    if (untitled) {
+      editing = untitled.song
+      await tick()
+      titleField?.focus()
+      return
+    }
+    sending = true
+    const body = { preview: found.id, songs, names: corrected, options }
     const worked = await attempt(
       () => ok(api.POST('/api/v1/downloads', { body })),
       t('downloads.added', { n: songs.length }),
@@ -93,28 +120,63 @@
   {/if}
   <ul class="max-h-[28rem] overflow-y-auto border-y border-line">
     {#each found.songs as s, i (i)}
-      <li class="flex items-center gap-1 not-first:border-t not-first:border-line">
-        <label class="flex min-h-11 min-w-0 grow items-center gap-3 py-1.5 pl-4">
+      {const shown = $derived(names[i] ?? s)}
+      {const called = $derived(song({ artist: shown.artist, title: shown.title || s.url }))}
+      <li class="flex flex-wrap items-center gap-1 not-first:border-t not-first:border-line">
+        <label class="flex min-h-11 min-w-0 grow basis-0 items-center gap-3 py-1.5 pl-4">
           <input type="checkbox" checked={chosen.has(i)} onchange={() => toggle(i)} />
           <span class="min-w-0 grow">
-            <span class="block truncate text-sm font-medium">{s.title || s.url}</span>
+            <span class="block truncate text-sm font-medium">{shown.title || s.url}</span>
             <span class="hint block truncate">
-              {s.artist || '–'}{s.album ? ` · ${s.album}` : ''}
+              {shown.artist || '–'}{s.album ? ` · ${s.album}` : ''}
             </span>
           </span>
           {#if s.track != null}<span class="tag">{t('downloads.in_library')}</span>{/if}
           <span class="num hint">{clock(s.duration)}</span>
         </label>
+        <button
+          class="icon-btn"
+          aria-expanded={editing === i}
+          aria-label="{t('downloads.correct')}: {called}"
+          title={t('downloads.correct')}
+          onclick={() => correct(i)}
+        >
+          <PencilLine size={16} />
+        </button>
         <a
           class="icon-btn mr-2"
           href={s.url}
           target="_blank"
           rel="noreferrer"
-          aria-label="{t('downloads.open')}: {song(s)}"
+          aria-label="{t('downloads.open')}: {called}"
           title={t('downloads.open')}
         >
           <ExternalLink size={16} />
         </a>
+        {#if editing === i && names[i]}
+          {const untitled = $derived(!names[i].title.trim())}
+          <div class="grid basis-full gap-3 px-4 pb-3 sm:grid-cols-2">
+            <Field label={t('track.title')}>
+              <input
+                class="input"
+                bind:this={titleField}
+                bind:value={names[i].title}
+                maxlength="500"
+                required
+                aria-invalid={untitled}
+                aria-describedby={untitled ? 'untitled' : undefined}
+              />
+            </Field>
+            <Field label={t('track.artist')}>
+              <input class="input" bind:value={names[i].artist} maxlength="500" />
+            </Field>
+            {#if untitled}
+              <p id="untitled" class="text-sm text-bad sm:col-span-2">
+                {t('downloads.needs_title')}
+              </p>
+            {/if}
+          </div>
+        {/if}
       </li>
     {/each}
   </ul>

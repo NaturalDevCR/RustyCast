@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -90,7 +89,7 @@ fn work(app: &Weak<App>, shared: &Shared) {
             match job {
                 // Without this, the same track would be tried forever.
                 Job::Analyze => {
-                    let _ = app.store.mark_failed(id, &e.to_string());
+                    let _ = app.store.mark_failed(id, &path, &e.to_string());
                 }
                 // The song is fine, only the database is not. Try again later.
                 Job::Rhythm => app.analyze.wait(&mut seen, Duration::from_secs(60)),
@@ -107,46 +106,47 @@ fn work(app: &Weak<App>, shared: &Shared) {
 fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<Outcome, StoreError> {
     let file = app.config.media_dir.join(path);
     if !file.exists() {
-        return file_gone(app, id, &file);
+        return file_gone(app, id, path);
     }
     let run = std::panic::AssertUnwindSafe(|| analyze(&file, || app.is_stopping()));
     let a = match std::panic::catch_unwind(run) {
         Ok(Ok(a)) => a,
         Ok(Err(AnalysisError::Cancelled)) => return Ok(Outcome::Done),
-        Ok(Err(e)) => return give_up(app, id, &file, &e.to_string()),
-        Err(_) => return give_up(app, id, &file, "the decoder crashed on this file"),
+        Ok(Err(e)) => return give_up(app, id, path, &e.to_string()),
+        Err(_) => return give_up(app, id, path, "the decoder crashed on this file"),
     };
     if a.duration < 0.1 {
-        return give_up(app, id, &file, "the file contains no audio");
+        return give_up(app, id, path, "the file contains no audio");
     }
-    save_analysis(app, shared, id, &file, a)
+    save_analysis(app, shared, id, path, a)
 }
 
-/// A song only failed if its file is still there. Otherwise that was the reason for the error.
-fn give_up(app: &App, id: i64, file: &Path, error: &str) -> Result<Outcome, StoreError> {
+/// A song only failed if its file is still there. Otherwise that was the reason for the error. One
+/// that was renamed meanwhile stays as it is and has its turn again under the new name.
+fn give_up(app: &App, id: i64, path: &str, error: &str) -> Result<Outcome, StoreError> {
     {
+        // Renaming changes the disk first and the database after it.
         let _files = lock(&app.files);
-        if file.exists() {
-            if belongs_at(app, id, file)? {
-                app.store.mark_failed(id, error)?;
-            }
+        if app.config.media_dir.join(path).exists() {
+            app.store.mark_failed(id, path, error)?;
             return Ok(Outcome::Done);
         }
     }
-    file_gone(app, id, file)
+    file_gone(app, id, path)
 }
 
 fn save_analysis(
     app: &App,
     shared: &Shared,
     id: i64,
-    file: &Path,
+    path: &str,
     a: Analysis,
 ) -> Result<Outcome, StoreError> {
-    let tags = Tags::read(file).unwrap_or_default();
-    let content_hash = match content_hash(file) {
+    let file = app.config.media_dir.join(path);
+    let tags = Tags::read(&file).unwrap_or_default();
+    let content_hash = match content_hash(&file) {
         Ok(hash) => hash.to_vec(),
-        Err(e) => return give_up(app, id, file, &e.to_string()),
+        Err(e) => return give_up(app, id, path, &e.to_string()),
     };
     let result = AnalysisResult {
         duration: a.duration,
@@ -160,8 +160,8 @@ fn save_analysis(
         tag_bpm: tags.bpm,
         tag_key: tags.key,
     };
-    match app.store.save_analysis(id, &result) {
-        // Deleted in the meantime.
+    match app.store.save_analysis(id, path, &result) {
+        // Deleted or renamed in the meantime. A renamed one has its turn again.
         Err(StoreError::NotFound) => return Ok(Outcome::Done),
         other => other?,
     }
@@ -193,38 +193,27 @@ enum Outcome {
     MediaAway,
 }
 
-/// False if the panel renamed, moved, trashed or deleted the song since the job started. Only
-/// certain while `app.files` is locked.
-fn belongs_at(app: &App, id: i64, file: &Path) -> Result<bool, StoreError> {
-    match app.store.track(id) {
-        Ok(t) => Ok(t.trashed_at.is_none() && app.config.media_dir.join(&t.path) == file),
-        Err(StoreError::NotFound) => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// A file that is not there is only missing if the rest of the media folder is, and if it is
 /// still supposed to be there.
-fn file_gone(app: &App, id: i64, file: &Path) -> Result<Outcome, StoreError> {
+fn file_gone(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
     if !media_available(&app.config.media_dir) {
         return Ok(Outcome::MediaAway);
     }
-    // The panel may have renamed, moved or trashed the song since the job started. The lock keeps
-    // that from happening between this look and the mark.
+    // The panel may have renamed, moved or trashed the song since the job started. The lock waits
+    // for the end of that, and then the store does not mark a song that has another path.
     let _files = lock(&app.files);
-    if !belongs_at(app, id, file)? || file.exists() {
-        return Ok(Outcome::Done);
+    if !app.config.media_dir.join(path).exists() {
+        // The next scan finds out what happened to it.
+        app.scan.notify();
+        app.store.mark_missing(&[(id, path)])?;
     }
-    // The next scan finds out what happened to it.
-    app.scan.notify();
-    app.store.mark_missing(&[id])?;
     Ok(Outcome::Done)
 }
 
 fn find_rhythm(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
     let file = app.config.media_dir.join(path);
     if !file.exists() {
-        return file_gone(app, id, &file);
+        return file_gone(app, id, path);
     }
     let run = std::panic::AssertUnwindSafe(|| detect_rhythm(&file, || app.is_stopping()));
     let rhythm = match std::panic::catch_unwind(run) {
@@ -240,14 +229,15 @@ fn find_rhythm(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
             Rhythm::default()
         }
     };
-    save_rhythm(app, id, &file, &rhythm)
+    save_rhythm(app, id, path, &rhythm)
 }
 
-fn save_rhythm(app: &App, id: i64, file: &Path, rhythm: &Rhythm) -> Result<Outcome, StoreError> {
-    let tags = Tags::read(file).unwrap_or_default();
+fn save_rhythm(app: &App, id: i64, path: &str, rhythm: &Rhythm) -> Result<Outcome, StoreError> {
+    let file = app.config.media_dir.join(path);
+    let tags = Tags::read(&file).unwrap_or_default();
     // A disk that goes away in the middle of a song can look like a shorter song without tags.
     if !file.exists() {
-        return file_gone(app, id, file);
+        return file_gone(app, id, path);
     }
     match app.store.save_rhythm(id, tags.bpm, tags.key, rhythm) {
         // Deleted in the meantime.
@@ -281,7 +271,7 @@ mod tests {
         let id = app.store.save_file(&song).unwrap();
         // What a read that stopped halfway would have found
         let partial = Rhythm { bpm: Some(90.0), ..Default::default() };
-        save_rhythm(&app, id, &media.join("a.wav"), &partial).unwrap();
+        save_rhythm(&app, id, "a.wav", &partial).unwrap();
         let track = app.store.track(id).unwrap();
         (track.tempo.value, track.missing)
     }
@@ -308,7 +298,7 @@ mod tests {
         let old = app.config.media_dir.join("a.wav");
         take_away(&app, id);
         assert!(!old.exists());
-        let outcome = save_rhythm(&app, id, &old, &Rhythm::default()).unwrap();
+        let outcome = save_rhythm(&app, id, "a.wav", &Rhythm::default()).unwrap();
         (matches!(outcome, Outcome::Done), app.store.track(id).unwrap().missing)
     }
 
@@ -329,7 +319,7 @@ mod tests {
         let (_dir, app, id) = library();
         let file = app.config.media_dir.join("a.wav");
         std::fs::remove_file(&file).unwrap();
-        save_rhythm(&app, id, &file, &Rhythm::default()).unwrap();
+        save_rhythm(&app, id, "a.wav", &Rhythm::default()).unwrap();
         assert!(app.store.track(id).unwrap().missing);
         let mut seen = 0;
         app.scan.wait(&mut seen, Duration::ZERO);
@@ -389,11 +379,10 @@ mod tests {
         ["start", "decoder", "result"].map(|moment| {
             let (_dir, app, id) = library();
             take_away(&app, id);
-            let file = app.config.media_dir.join("a.wav");
             let outcome = match moment {
                 "start" => analyze_one(&app, &shared, id, "a.wav"),
-                "decoder" => give_up(&app, id, &file, "No such file or directory"),
-                _ => save_analysis(&app, &shared, id, &file, decoded()),
+                "decoder" => give_up(&app, id, "a.wav", "No such file or directory"),
+                _ => save_analysis(&app, &shared, id, "a.wav", decoded()),
             };
             let outcome = outcome.unwrap();
             let (analysis, missing) = state(&app, id);
@@ -504,5 +493,78 @@ mod tests {
         app.store.move_track(id, "b.wav").unwrap();
         drop(files);
         assert_eq!(finish(&app, id), (AnalysisState::Done, false));
+    }
+
+    fn app(dir: &tempfile::TempDir) -> Arc<App> {
+        App::new(Config::load(dir.path(), |_| None).unwrap()).unwrap()
+    }
+
+    fn add(app: &App, path: &str) -> i64 {
+        app.store.save_file(&FileInfo { path: path.into(), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn a_track_renamed_since_its_path_was_read_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, shared) = (app(&dir), Shared::default());
+        let media = &app.config.media_dir;
+        let id = add(&app, "new.wav");
+        std::fs::write(media.join("new.wav"), wav()).unwrap();
+        analyze_one(&app, &shared, id, "old.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false), "nothing is there");
+        std::fs::write(media.join("old.wav"), "no audio").unwrap();
+        analyze_one(&app, &shared, id, "old.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false), "another file is there");
+
+        // Without a renaming, both still count.
+        let broken = add(&app, "old.wav");
+        analyze_one(&app, &shared, broken, "old.wav").unwrap();
+        assert_eq!(state(&app, broken), (AnalysisState::Failed, false));
+        let gone = add(&app, "gone.wav");
+        analyze_one(&app, &shared, gone, "gone.wav").unwrap();
+        assert_eq!(state(&app, gone), (AnalysisState::Pending, true));
+    }
+
+    #[test]
+    fn a_renamed_track_gets_nothing_from_the_file_that_took_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, shared) = (app(&dir), Shared::default());
+        let id = add(&app, "new.wav");
+        std::fs::write(app.config.media_dir.join("old.wav"), wav()).unwrap();
+        analyze_one(&app, &shared, id, "old.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false));
+        assert_eq!(app.store.known_files().unwrap()["new.wav"].content_hash, None);
+
+        // Its turn comes again under the new name.
+        std::fs::write(app.config.media_dir.join("new.wav"), wav()).unwrap();
+        analyze_one(&app, &shared, id, "new.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Done, false));
+        assert!(app.store.known_files().unwrap()["new.wav"].content_hash.is_some());
+    }
+
+    #[test]
+    fn a_failure_waits_for_a_renaming_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let media = &app.config.media_dir;
+        std::fs::write(media.join("old.wav"), "no audio").unwrap();
+        let id = add(&app, "old.wav");
+        let files = lock(&app.files);
+        analyze_tracks(&app).unwrap();
+        // Time for the wrong thing to happen. The right one does not depend on it.
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(media.join("new.wav"), wav()).unwrap();
+        std::fs::remove_file(media.join("old.wav")).unwrap();
+        app.store.move_track(id, "new.wav").unwrap();
+        drop(files);
+
+        let start = Instant::now();
+        while state(&app, id).0 == AnalysisState::Pending {
+            assert!(start.elapsed() < Duration::from_secs(30), "never analyzed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(state(&app, id), (AnalysisState::Done, false));
+        app.stopping.store(true, Ordering::Release);
+        app.analyze.notify();
     }
 }

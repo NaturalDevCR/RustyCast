@@ -2,6 +2,7 @@
   import { untrack } from 'svelte'
   import { api, ok, type S } from '../../lib/api'
   import { t } from '../../lib/i18n.svelte'
+  import { USUAL } from '../../lib/names'
   import { attempt } from '../../lib/toast.svelte'
   import Dialog from '../../ui/Dialog.svelte'
   import Field from '../../ui/Field.svelte'
@@ -24,7 +25,11 @@
 
   const EVERY = [6, 12, 24, 168] as const
   const id = $props.id()
-  let options = $state(untrack(() => ({ ...start }) as Required<S['DownloadOptions']>))
+  // The last options can have a number, which makes no sense here.
+  const named = (o: S['DownloadOptions']) => (o.name?.includes('{n}') ? USUAL : o.name)
+  let options = $state(
+    untrack(() => ({ ...start, name: named(start) }) as Required<S['DownloadOptions']>),
+  )
   let every = $state(untrack(() => watch?.every ?? 24))
   let all = $state(false)
   let sending = $state(false)
@@ -83,7 +88,7 @@
         {/each}
       </select>
     </Field>
-    <Options bind:options list={!!found} />
+    <Options bind:options list={!!found} numbered={false} />
     {#if options.playlist != null}
       <p class="rounded-lg bg-warn-soft px-4 py-2 text-sm">{t('watch.unheard')}</p>
     {/if}

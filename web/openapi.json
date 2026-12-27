@@ -4188,6 +4188,72 @@
         }
       }
     },
+    "/api/v1/tracks/names": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Rename many files after their tags. Those that cannot be renamed say why and stop no others.",
+        "operationId": "library_rename_many",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NewName"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/names/undo": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Give files back the names they had before renaming many. Those that have changed since then, or\nwhose old name is taken, say why and stop no others.",
+        "operationId": "library_undo_names",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NewName"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/purge": {
       "post": {
         "tags": [
@@ -5659,6 +5725,30 @@
           }
         }
       },
+      "Correction": {
+        "type": "object",
+        "required": [
+          "song",
+          "title"
+        ],
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Without it, that of the preview stays. An empty one means none."
+          },
+          "song": {
+            "type": "integer",
+            "description": "Which song of the preview, counted from 0.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "CountryMode": {
         "type": "string",
         "enum": [
@@ -5886,6 +5976,17 @@
             "type": "string",
             "description": "The same in the words of the program that failed."
           },
+          "names": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GivenNames",
+                "description": "What it is called in the library, if somebody knows better than the site."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "retry_at": {
             "type": [
               "integer",
@@ -5979,6 +6080,11 @@
           },
           "format": {
             "$ref": "#/components/schemas/DownloadFormat"
+          },
+          "name": {
+            "type": "string",
+            "description": "How the files are named, without the extension: `{n}`, `{artist}`, `{title}`, `{album}`,\n`{year}` and other text. The number is the place among the songs chosen together.",
+            "default": "{artist} - {title}"
           },
           "playlist": {
             "type": [
@@ -7168,6 +7274,22 @@
           }
         }
       },
+      "GivenNames": {
+        "type": "object",
+        "description": "Names that somebody wrote by hand. They count more than those of the site.",
+        "required": [
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "HighPassSettings": {
         "type": "object",
         "properties": {
@@ -7744,6 +7866,13 @@
           "songs"
         ],
         "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Correction"
+            },
+            "description": "Better names than those of the preview. The files and their tags get them."
+          },
           "options": {
             "oneOf": [
               {
@@ -7805,6 +7934,68 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewName": {
+        "type": "object",
+        "description": "What a file is called afterwards.",
+        "required": [
+          "track",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Both relative to the media folder."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it keeps its name."
+          },
+          "to": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NewNames": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "pattern"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "description": "Only tell what would happen."
+          },
+          "first": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of the first one.",
+            "default": 1,
+            "maximum": 99999,
+            "minimum": 0
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the\nnumber or the title. Without the extension, which stays."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "In the order of their numbers."
+          }
+        }
       },
       "NewPlaylist": {
         "type": "object",
@@ -9058,6 +9249,27 @@
           },
           "to": {
             "type": "string"
+          }
+        }
+      },
+      "Renamed": {
+        "type": "object",
+        "description": "One that was renamed, as `rename_tracks` told it.",
+        "required": [
+          "track",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -10583,6 +10795,21 @@
           "tempo",
           "key"
         ]
+      },
+      "UndoNames": {
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Renamed"
+            },
+            "description": "As `/tracks/names` answered them."
+          }
+        }
       },
       "UpcomingTrack": {
         "type": "object",

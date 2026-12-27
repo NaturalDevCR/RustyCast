@@ -4,8 +4,8 @@ use std::sync::Weak;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notify::{EventKind, RecursiveMode, Watcher};
-use rustycast_media::{Support, Tags, content_hash, support};
-use rustycast_store::{FileInfo, KnownFile, StoreError, now};
+use rustycast_media::{Support, TagEdit, Tags, content_hash, support};
+use rustycast_store::{FileInfo, KnownFile, StoreError, Track, now};
 
 use super::files::PART;
 use crate::app::{AlertKind, App, lock};
@@ -78,18 +78,31 @@ fn walk(
     Ok(())
 }
 
+/// What is known already about a file without tags. The rest is guessed from its name.
+#[derive(Default)]
+struct Known {
+    title: Option<String>,
+    artist: Option<String>,
+}
+
 /// Reads what the database should know about a file.
-fn describe(media: &Path, relative: &str) -> std::io::Result<FileInfo> {
+fn describe(media: &Path, relative: &str, known: Known) -> std::io::Result<FileInfo> {
     let path = media.join(relative);
     let file = found(&path)?;
     let tags = Tags::read(&path).unwrap_or_default();
-    let (guessed_artist, guessed_title) = Tags::guess_from_name(&path);
-    let artist = if tags.title.is_some() { tags.artist } else { tags.artist.or(guessed_artist) };
+    let (title, artist) = match tags.title {
+        Some(title) => (title, tags.artist),
+        None => {
+            // The file may have another name than when these were guessed.
+            let (artist, title) = Tags::guess_from_name(&path);
+            (known.title.unwrap_or(title), tags.artist.or(known.artist).or(artist))
+        }
+    };
     Ok(FileInfo {
         path: relative.to_owned(),
         size: file.size,
         mtime: file.mtime,
-        title: tags.title.unwrap_or(guessed_title),
+        title,
         artist: artist.unwrap_or_default(),
         album: tags.album.unwrap_or_default(),
         genre: tags.genre.unwrap_or_default(),
@@ -102,15 +115,23 @@ fn describe(media: &Path, relative: &str) -> std::io::Result<FileInfo> {
 
 /// Adds or updates a single file at once, for example after an upload.
 pub fn import(app: &App, relative: &str) -> Result<i64, StoreError> {
-    let info = describe(&app.config.media_dir, relative)?;
+    let known = app.store.track_by_path(relative)?;
+    let known = known.map(|t| Known { title: Some(t.title), artist: Some(t.artist) });
+    let info = describe(&app.config.media_dir, relative, known.unwrap_or_default())?;
     app.store.save_file(&info)
 }
 
-/// Updates tags after they were written into the file.
-pub fn refresh_tags(app: &App, id: i64, relative: &str) -> Result<(), StoreError> {
-    let info = describe(&app.config.media_dir, relative)?;
-    let hash = content_hash(&app.config.media_dir.join(relative))?;
-    app.store.save_tags(id, &info, &hash)
+/// Updates tags after they were written into the file. What `edit` emptied is guessed again.
+pub fn refresh_tags(app: &App, track: Track, edit: &TagEdit) -> Result<(), StoreError> {
+    let known = Known {
+        // The artist belongs to the title: if there was none, it is guessed along with it.
+        artist: Some(track.artist)
+            .filter(|a| edit.artist.is_none() && (edit.title.is_none() || !a.is_empty())),
+        title: edit.title.is_none().then_some(track.title),
+    };
+    let info = describe(&app.config.media_dir, &track.path, known)?;
+    let hash = content_hash(&app.config.media_dir.join(&track.path))?;
+    app.store.save_tags(track.id, &info, &hash)
 }
 
 /// Compares the disk with the database. Returns true if it should be repeated soon.
@@ -182,12 +203,16 @@ pub fn scan(app: &App) -> Result<bool, StoreError> {
             app.library_changed();
         }
     }
-    let vanished: Vec<i64> = gone
-        .iter()
-        .filter(|(path, k)| !k.missing && !media.join(path).exists())
-        .map(|(_, k)| k.id)
-        .collect();
-    app.store.mark_missing(&vanished)?;
+    {
+        // Renaming changes the disk first and the database after it.
+        let _files = lock(&app.files);
+        let vanished: Vec<(i64, &str)> = gone
+            .iter()
+            .filter(|(path, k)| !k.missing && !media.join(path).exists())
+            .map(|(path, k)| (k.id, path.as_str()))
+            .collect();
+        app.store.mark_missing(&vanished)?;
+    }
     if changes {
         app.analyze.notify();
         app.library_changed();
@@ -245,5 +270,46 @@ pub fn watch(app: Weak<App>, media: PathBuf) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn a_scan_during_a_renaming_misses_no_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(Config::load(dir.path(), |_| None).unwrap()).unwrap();
+        let (old, new) =
+            (app.config.media_dir.join("old.wav"), app.config.media_dir.join("new.wav"));
+        std::fs::write(&old, "x").unwrap();
+        // Long enough ago to count as complete.
+        let time = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(time).unwrap();
+        scan(&app).unwrap();
+        let id = app.store.track_by_path("old.wav").unwrap().unwrap().id;
+
+        std::thread::scope(|scope| {
+            let files = lock(&app.files);
+            std::fs::rename(&old, &new).unwrap();
+            // Goes away as soon as the scan has read the database and the folders.
+            app.alert("media", AlertKind::MediaUnavailable, None, "");
+            let scan = scope.spawn(|| scan(&app).unwrap());
+            while !app.alerts().is_empty() {
+                assert!(!scan.is_finished(), "the alert stayed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            app.store.move_track(id, "new.wav").unwrap();
+            drop(files);
+            assert!(scan.join().unwrap(), "it should look again");
+        });
+        assert!(!app.store.track(id).unwrap().missing);
+
+        std::fs::remove_file(&new).unwrap();
+        std::fs::write(dir.path().join("media/other.txt"), "x").unwrap();
+        scan(&app).unwrap();
+        assert!(app.store.track(id).unwrap().missing, "really gone");
     }
 }

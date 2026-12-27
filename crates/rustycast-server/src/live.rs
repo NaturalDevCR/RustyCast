@@ -1245,11 +1245,13 @@ impl TrackSource for ProgramSource {
         let play = lock(&live.plays).iter().find(|(i, _)| *i == request.id).map(|p| p.1.clone());
         let Some(play) = play else { return };
         let (id, path) = (play.track.id, &play.track.path);
+        // Both leave it alone if it was renamed after it was chosen. The files are not locked: this
+        // thread prepares the next track, and renaming many files can take a while.
         let result = if request.path.exists() {
             app.alert(&format!("track-{id}"), AlertKind::TrackFailed, Some(live.id), path.clone());
-            app.store.mark_failed(id, reason)
+            app.store.mark_failed(id, path, reason)
         } else if crate::library::media_available(&app.config.media_dir) {
-            app.store.mark_missing(&[id])
+            app.store.mark_missing(&[(id, path)])
         } else {
             app.alert(
                 "media",

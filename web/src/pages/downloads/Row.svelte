@@ -9,6 +9,8 @@
 
   let { download: d, done }: { download: S['Download']; done?: number } = $props()
 
+  // What was skipped is in the library already, so nothing there got the names written by hand.
+  const name = $derived(d.state === 'skipped' ? d.song : (d.names ?? d.song))
   const over = $derived(!!d.finished_at)
   const asks = $derived(d.state === 'needs_choice')
   // Whatever was downloaded for it, somebody may know something better.
@@ -37,12 +39,12 @@
 >
   <Cover
     src={d.has_artwork ? `/api/v1/tracks/${d.track}/artwork` : null}
-    seed={d.song.artist || d.song.title}
+    seed={name.artist || name.title}
   />
   <div class="min-w-0 grow basis-40">
-    <p class="truncate font-medium">{d.song.title || d.song.url}</p>
+    <p class="truncate font-medium">{name.title || d.song.url}</p>
     <p class="hint truncate">
-      {d.song.artist || '–'}{asks && d.song.duration ? ` · ${clock(d.song.duration)}` : ''}
+      {name.artist || '–'}{asks && d.song.duration ? ` · ${clock(d.song.duration)}` : ''}
     </p>
     {#if d.error}
       <p class="text-sm {over ? 'text-bad' : 'text-soft'}">
@@ -73,7 +75,7 @@
       class="icon-btn"
       onclick={() => act('/api/v1/downloads/{download}/cancel')}
       title={t('cancel')}
-      aria-label="{t('cancel')}: {song(d.song)}"
+      aria-label="{t('cancel')}: {song(name)}"
     >
       <X size={18} />
     </button>
@@ -82,7 +84,7 @@
       class="icon-btn"
       onclick={() => act('/api/v1/downloads/{download}/retry')}
       title={t('downloads.retry')}
-      aria-label="{t('downloads.retry')}: {song(d.song)}"
+      aria-label="{t('downloads.retry')}: {song(name)}"
     >
       <RotateCw size={18} />
     </button>

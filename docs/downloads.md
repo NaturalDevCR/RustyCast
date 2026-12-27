@@ -14,6 +14,10 @@ Once the module is installed, **Downloads** is in the menu of administrators and
 2. Choose the songs. Those that are in the library already are marked and not chosen.
 3. Choose how to save them, and choose **Download**.
 
+The pencil next to a song corrects its title and artist before the download. The corrected names count for the tags and the name of the file, also after trying again. For songs of Spotify and Deezer, the search on YouTube still uses the names of the catalogue.
+
+**File names** decides how the files are named, with the same parts as when you [rename many files](library.md#renaming-many-files). Unless you change it, it is `{artist} - {title}`. `{n}` is the place among the songs that you chose.
+
 They appear in the library one after the other, with title, artist, album and cover, and are analyzed like all other music. You can close the page meanwhile.
 
 ### What works
@@ -83,7 +87,8 @@ A watched playlist downloads the songs that are added to it by themselves. Paste
 
 - Choose whether to download the songs that are in it now, or only those that are added later.
 - RustyCast looks for new ones every 6 or 12 hours, every day or every week. It can be up to an hour late. **Check now** does not wait.
-- Each watched playlist has its own format, quality, folder and playlist of a station. If its songs have a folder of their own, that keeps its name even if the playlist gets another one.
+- Each watched playlist has its own format, quality, file names, folder and playlist of a station. If its songs have a folder of their own, that keeps its name even if the playlist gets another one.
+- The names of the files have no `{n}`, because songs are added later. Names that you corrected with the pencil are not used.
 - **With a playlist of a station, new songs can go on air without anybody having listened to them.** Only do this with playlists whose owner you trust.
 
 What it does with songs:

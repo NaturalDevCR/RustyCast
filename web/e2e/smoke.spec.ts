@@ -1,6 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Request,
+  type WebSocketRoute,
+} from '@playwright/test'
 import type { components } from '../src/lib/schema.d.ts'
 import { data, wav } from './data.ts'
 
@@ -428,6 +435,201 @@ test('files are managed like on a computer', async () => {
   await expect(row(/Tone/)).toHaveCount(3)
   await button('Undo').click()
   await expect(row(/Tone/)).toHaveCount(6)
+
+  // Several names at once. The numbers follow the order shown, not that of the clicks.
+  const select = async () => {
+    await page.keyboard.press('Escape')
+    await row(/Tone 330/).click()
+    await row(/Tone 220/).click({ modifiers: ['ControlOrMeta'] })
+    await row(/Tone 262/).click({ modifiers: ['ControlOrMeta'] })
+  }
+  const names = page.getByRole('dialog', { name: 'Rename' })
+  const field = names.getByLabel('File names')
+  const apply = names.getByRole('button', { name: /^Rename/ })
+  const before = names.locator('tbody td:nth-child(1)')
+  const after = names.locator('tbody td:nth-child(2)')
+  const numbered = (first: number) =>
+    ['220', '262', '330'].map((hz, i) => `${String(first + i).padStart(2, '0')}Tone ${hz}.wav`)
+  const asked: boolean[] = []
+  page.on('request', (r) => {
+    if (r.url().endsWith('/api/v1/tracks/names')) asked.push(r.postDataJSON().dry_run)
+  })
+  /** Holds back the next requests to an address until they are released. */
+  const hold = async (url: string) => {
+    let release = () => {}
+    const held = new Promise<void>((done) => (release = done))
+    await page.route(url, async (route) => {
+      await held
+      await route.continue()
+    })
+    return async () => {
+      release()
+      await page.unrouteAll({ behavior: 'wait' })
+    }
+  }
+  const PREVIEW = '**/api/v1/tracks/names'
+
+  await select()
+  await page.keyboard.press('F2')
+  await field.fill('{title}')
+  await field.press('Home')
+  await names.getByRole('button', { name: 'Insert: Number' }).click()
+  await expect(field).toHaveValue('{n}{title}')
+  await expect(after).toHaveText(numbered(1))
+  // Nothing is applied that has not been seen.
+  let release = await hold(PREVIEW)
+  asked.length = 0
+  await field.fill('{n} {title}')
+  await expect(apply).toHaveAttribute('aria-disabled', 'true')
+  await field.press('Enter')
+  await release()
+  await expect(names.getByRole('cell', { name: '01 Tone 220.wav' })).toBeVisible()
+  expect(asked).toEqual([true])
+  // A refused format says why, and cannot be applied either.
+  await field.fill('{album}')
+  await expect(names.getByRole('status')).toContainText('needs the number or the title')
+  await expect(apply).toHaveAttribute('aria-disabled', 'true')
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  await field.fill('{n}{title}')
+
+  // Another first number. One that is not allowed stops the form, and shows no other error.
+  const first = names.getByLabel('First number')
+  await first.fill('8')
+  await expect(after).toHaveText(numbered(8))
+  await first.fill('-1.5')
+  await expect(after).toHaveText(numbered(0))
+  await expect(names.getByRole('status')).toBeEmpty()
+  asked.length = 0
+  await apply.click()
+  expect(await first.evaluate((e: HTMLInputElement) => e.validity.valid)).toBe(false)
+  await expect(names).toBeVisible()
+  expect(asked).toEqual([])
+  await first.fill('100000')
+  await expect(after.first()).toHaveText('099999Tone 220.wav')
+  await first.fill('1')
+  await expect(after).toHaveText(numbered(1))
+
+  // Somebody else changes the library: the preview is asked again.
+  const found = await page.request.get('/api/v1/tracks?search=Tone%20330')
+  const track = (await found.json()).tracks[0].id
+  const rename = (name: string) =>
+    page.request.put(`/api/v1/tracks/${track}/name`, {
+      headers: { 'X-RustyCast': '1' },
+      data: { name },
+    })
+  release = await hold(PREVIEW)
+  await rename('Other.wav')
+  await expect(apply).toHaveAttribute('aria-disabled', 'true')
+  await expect(before).toHaveText(['Tone 220.wav', 'Tone 262.wav', 'Tone 330.wav'])
+  await release()
+  await expect(before).toHaveText(['Tone 220.wav', 'Tone 262.wav', 'Other.wav'])
+  await expect(apply).toHaveAttribute('aria-disabled', 'false')
+  await rename('Tone 330.wav')
+  await expect(before).toHaveText(['Tone 220.wav', 'Tone 262.wav', 'Tone 330.wav'])
+
+  // Of very many files, those with a problem are seen first.
+  await page.route(PREVIEW, (route) =>
+    route.fulfill({
+      json: Array.from({ length: 205 }, (_, i) => ({
+        track: i,
+        from: `${i}.wav`,
+        to: i < 204 ? `new ${i}.wav` : `${i}.wav`,
+        problem: i < 204 ? null : 'the file has changed since then',
+      })),
+    }),
+  )
+  await field.fill('{title}')
+  await expect(after.first()).toHaveText('The file has changed since then')
+  await expect(before.first()).toHaveText('204.wav')
+  await expect(before).toHaveCount(200)
+  await expect(names.getByText('And 5 more')).toBeVisible()
+  await page.unroute(PREVIEW)
+  // What could not be renamed is said with its reason, for some of them.
+  await page.route(PREVIEW, (route) =>
+    route.fulfill({
+      json: Array.from({ length: 8 }, (_, i) => ({
+        track: i,
+        from: `${i}.wav`,
+        to: i ? `${i}.wav` : 'new.wav',
+        problem: i ? 'the file has changed since then' : null,
+      })),
+    }),
+  )
+  await field.fill('{title} ')
+  await expect(apply).toHaveText('Rename (1)')
+  await apply.click()
+  await expect(names).toHaveCount(0)
+  const reasons = [1, 2, 3, 4, 5].map((i) => `${i}.wav (The file has changed since then)`)
+  const message = `Could not be changed: ${reasons.join('; ')}; And 2 more`
+  await expect(page.getByText(message, { exact: true })).toBeVisible()
+  await page.unroute(PREVIEW)
+  await select()
+
+  // Closed while the files are renamed: what was opened since stays, and all is reported.
+  await row(/Tone 262/).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename' }).click()
+  await field.fill('{n}{title}')
+  await expect(after).toHaveText(numbered(1))
+  release = await hold(PREVIEW)
+  await apply.click()
+  await page.keyboard.press('Escape')
+  await expect(names).toHaveCount(0)
+  await row(/Tone 262/).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Move to', exact: true }).click()
+  const move = page.getByRole('dialog', { name: 'Move to' })
+  await expect(move).toBeVisible()
+  await release()
+  await expect(page.getByText('3 files renamed')).toBeVisible()
+  await expect(page.getByText('01Tone 220.wav')).toBeVisible()
+  await expect(move).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(move).toHaveCount(0)
+  // One request gives all of them their names back.
+  const sent: string[] = []
+  const note = (r: Request) => void (r.method() !== 'GET' && sent.push(new URL(r.url()).pathname))
+  page.on('request', note)
+  await button('Undo').click()
+  await expect(page.getByText('01Tone 220.wav')).toHaveCount(0)
+  await expect(page.getByText('Undone')).toBeVisible()
+  page.off('request', note)
+  expect(sent).toEqual(['/api/v1/tracks/names/undo'])
+  await expect(row(/Tone/)).toHaveCount(6)
+
+  // A file that has changed since then keeps its name, and is named.
+  await select()
+  await page.keyboard.press('F2')
+  await field.fill('{n}{title}')
+  await apply.and(names.getByRole('button', { name: 'Rename (3)' })).click()
+  await expect(names).toHaveCount(0)
+  await expect(page.getByText('01Tone 220.wav')).toBeVisible()
+  await row(/Tone 220/).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename' }).click()
+  await naming.fill('Kept.wav')
+  await naming.press('Enter')
+  await expect(page.getByText('Kept.wav')).toBeVisible()
+  // Without an answer, it can be tried again.
+  const UNDO = '**/api/v1/tracks/names/undo'
+  await page.route(UNDO, (route) => route.abort())
+  await button('Undo').click()
+  await expect(page.getByText('The server does not answer')).toBeVisible()
+  await page.unroute(UNDO)
+  expect(problems.splice(0)).toEqual([expect.stringContaining('ERR_FAILED')])
+  await expect(page.getByText('Undone')).toHaveCount(0)
+  await button('Undo').click()
+  const said = 'Could not be changed: 01Tone 220.wav (The file has changed since then)'
+  await expect(page.getByText(said, { exact: true })).toBeVisible()
+  await expect(page.getByText('02Tone 262.wav')).toHaveCount(0)
+  await expect(page.getByText('03Tone 330.wav')).toHaveCount(0)
+  // Nothing says that all of it went back. That would be said after the list is loaded.
+  await page.waitForTimeout(500)
+  expect(await page.getByText('Undone').count()).toBe(0)
+  await row(/Tone 220/).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Rename' }).click()
+  await naming.fill('Tone 220.wav')
+  await naming.press('Enter')
+  await expect(page.getByText('Kept.wav', { exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(row(/Tone/)).toHaveCount(6)
   await row(/Tone 220/).dragTo(tree.getByRole('button', { name: 'Soft', exact: true }))
   await row(/^Soft/).dragTo(row(/^Mornings/))
   await expect(row(/^Soft/)).toHaveCount(0)
@@ -628,6 +830,17 @@ async function download() {
   await found.getByLabel(/^Folder/).fill('New music')
   await found.getByLabel('In a folder of its own').check()
   await found.getByLabel('Add to playlist').selectOption('Day')
+  await found.getByRole('button', { name: /^Correct the names: Band 4/ }).click()
+  // Not by its label alone, because a button that inserts the title has it too.
+  const title = found.getByRole('textbox', { name: 'Title' })
+  // Without a title, nothing is sent, and the field to fill in is shown.
+  await title.fill('')
+  await found.getByRole('button', { name: /^Correct the names: Band 4/ }).click()
+  await expect(title).toHaveCount(0)
+  await button('Download (3)').click()
+  await expect(title).toBeFocused()
+  await expect(found.getByText('A song needs a title')).toBeVisible()
+  await title.fill('Song four')
   await button('Download (3)').click()
   await expect(found).toHaveCount(0)
   await expect(page.getByText('Nothing is being downloaded')).toBeVisible({ timeout: 30_000 })
@@ -636,6 +849,7 @@ async function download() {
   const rows = page.getByRole('main').getByRole('listitem')
   await expect(rows).toHaveCount(3)
   await expect(rows.getByText('Done')).toHaveCount(2)
+  await expect(rows.getByText('Song four')).toBeVisible()
   const failed = rows.filter({ hasText: 'Failed' })
   await expect(failed).toContainText('It is private, deleted or not available in this country.')
   await expect(page.getByText('New music/Mixed')).toBeVisible()
@@ -659,6 +873,13 @@ async function download() {
   await box.fill(`https://open.spotify.com/track/Fake${'9'.padStart(18, '0')}`)
   await box.press('Enter')
   await expect(found.getByRole('heading')).toContainText('Song 1 (Live)')
+  await found.getByRole('button', { name: /^Correct the names/ }).click()
+  await found.getByRole('textbox', { name: 'Title' }).fill('Never in the library')
+  // The row says what the buttons are for.
+  await expect(
+    found.getByRole('button', { name: /^Correct the names.*Never in the/ }),
+  ).toBeVisible()
+  await expect(found.getByRole('link', { name: /Never in the library$/ })).toBeVisible()
   await button('Download (1)').click()
   const menu = page.getByRole('navigation', { name: 'Menu' })
   await expect(menu.getByRole('link', { name: /Downloads.*To choose/ })).toBeVisible()

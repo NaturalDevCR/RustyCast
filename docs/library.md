@@ -10,9 +10,20 @@ It works like the file manager of a computer:
 - Drag tracks and folders to another folder: in the list, in the tree on the left, or in the path at the top. **Undo** takes back the last move.
 - Drop files or whole folders from your computer to upload them where you drop them.
 - The right mouse button, or the three dots, opens a menu with everything else: rename, add to a playlist, edit details, move to the trash.
-- Keys: arrows, Enter, Backspace for the folder above, F2 to rename, Delete, Ctrl+A and Ctrl+Z.
+- Keys: arrows, Enter, Backspace for the folder above, F2 to rename one file or all selected ones, Delete, Ctrl+A and Ctrl+Z.
 
 Playlists, cue points and history follow a file when it moves. Deleted tracks wait in the trash for 30 days. A folder that also contains other files, such as pictures, cannot be deleted from the panel.
+
+### Renaming many files
+
+Select several tracks and choose **Rename**. The names are made from a format such as `{n} - {artist} - {title}`, and the buttons insert its parts: number, artist, title, album and year. A format needs the number or the title, has up to 200 characters and no `/`. The table shows the new names before anything changes.
+
+- `{n}` numbers the files in the order in which you see them. **First number** says where to start. The numbers have zeros in front and all the same length, at least two digits: `01`, or `001` if they reach 100.
+- What a track does not have is left out: without an artist, `{n} - {artist} - {title}` gives `01 - Title`.
+- If a name is taken, the file gets a number, such as `Title (2)`. No file is replaced, and the extension stays.
+- A file that cannot be renamed shows why, and the others are renamed all the same.
+- Only the names of the files change, not title or artist.
+- **Undo** brings the old names back. It leaves alone what has changed since then, or whose old name is taken, and says why.
 
 ## Tempo and key
 
