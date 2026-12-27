@@ -14,12 +14,13 @@
   const PAGE = 100
   /** The most that one request gives. */
   const MOST = 500
-  type View = 'queue' | 'history'
+  type View = 'queue' | 'choice' | 'history'
   const views: [View, string, Key][] = [
     ['queue', '/downloads', 'downloads.queue'],
+    ['choice', '/downloads/choice', 'downloads.choice'],
     ['history', '/downloads/history', 'downloads.history'],
   ]
-  const view = $derived<View>(route.path === '/downloads/history' ? 'history' : 'queue')
+  const view = $derived<View>(views.find(([, path]) => path === route.path)?.[0] ?? 'queue')
 
   let list = $state.raw<S['DownloadList'] | null>(null)
   let limit = $state(PAGE)
@@ -59,6 +60,7 @@
         if (wanted !== view) return
         list = answer
         shown = wanted
+        live.choices = answer.choices
       })
     } while (again)
     running = false
@@ -91,7 +93,7 @@
     // New ones come first in the history, and leave from the start of the queue. There, each batch is
     // only in one place.
     for (const g of found)
-      g.key = shown === 'queue' ? `${g.batch.id}` : `${g.batch.id} ${g.downloads.at(-1)!.id}`
+      g.key = shown === 'history' ? `${g.batch.id} ${g.downloads.at(-1)!.id}` : `${g.batch.id}`
     return found
   })
 
@@ -190,6 +192,7 @@
     <a {href} aria-current={view === name ? 'page' : undefined}>
       {t(label)}
       {#if name === 'queue' && list?.queued}<span class="num tag">{list.queued}</span>{/if}
+      {#if name === 'choice' && list?.choices}<span class="num tag">{list.choices}</span>{/if}
     </a>
   {/each}
 </nav>
@@ -206,7 +209,7 @@
               : ''}
           </p>
         </div>
-        {#if view === 'queue'}
+        {#if view !== 'history'}
           <button
             class="btn"
             aria-label="{t('downloads.cancel_all')}: {g.batch.title}"

@@ -422,6 +422,21 @@ async function download() {
   await expect(found.getByLabel('Format')).toHaveValue('mp3')
   await expect(found.getByLabel('Add to playlist')).toHaveValue('')
   await found.getByRole('button', { name: 'Close' }).click()
+
+  // YouTube only has another recording of this one.
+  await box.fill(`https://open.spotify.com/track/Fake${'9'.padStart(18, '0')}`)
+  await box.press('Enter')
+  await expect(found.getByRole('heading')).toContainText('Song 1 (Live)')
+  await button('Download (1)').click()
+  const menu = page.getByRole('navigation', { name: 'Menu' })
+  await expect(menu.getByRole('link', { name: /Downloads.*To choose/ })).toBeVisible()
+  await page.getByRole('main').getByRole('link', { name: 'To choose' }).click()
+  await expect(page.getByText('Which of these is it?')).toBeVisible()
+  await button(/^This one: Band 1/).click()
+  await expect(page.getByText('Nothing to choose.')).toBeVisible()
+  await page.getByRole('main').getByRole('link', { name: 'History' }).click()
+  await expect(rows.filter({ hasText: 'Song 1 (Live)' })).toContainText('Done')
+
   await box.fill('https://www.youtube.com/watch?v=blocked0001')
   await box.press('Enter')
   await expect(page.getByText('The site wants no more requests from this server')).toBeVisible()

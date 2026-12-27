@@ -67,6 +67,12 @@
         {#if known}· {t('downloads.known', { n: known })}{/if}
         {#if found.left_out}· {t('downloads.left_out', { n: found.left_out })}{/if}
       </p>
+      {#if found.source === 'spotify' || found.source === 'deezer'}
+        <p class="hint">
+          {t('downloads.by_name')}
+          {#if found.source === 'spotify' && found.total}{t('downloads.spotify_part')}{/if}
+        </p>
+      {/if}
     </div>
     <button class="icon-btn" onclick={onclose} aria-label={t('close')}><X size={20} /></button>
   </div>

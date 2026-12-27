@@ -145,6 +145,7 @@ export const messages: Record<string, string> = {
   'the quality must be 128, 192, 256 or 320': 'La calidad debe ser 128, 192, 256 o 320',
   'API keys have to send all options': 'Las claves de API deben enviar todas las opciones',
   'choose at least one song': 'Elige al menos una canción',
+  'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',
   'internal error, see the server log': 'Error interno, revisa el registro del servidor',
 }
 

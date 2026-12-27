@@ -243,6 +243,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/downloads/{download}/choose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say which song of YouTube is meant, for a song of Spotify or Deezer that waits for that or that
+         *     failed.
+         */
+        post: operations["downloads_choose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/downloads/{download}/retry": {
         parameters: {
             query?: never;
@@ -1910,6 +1930,14 @@ export interface components {
         AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "disk_low" | "backup_failed" | "downloads_failing";
         /** @enum {string} */
         AnalysisState: "pending" | "done" | "failed";
+        /** @description Which song it is. */
+        Answer: {
+            /** @description One of the candidates, counted from 0. */
+            candidate: number;
+        } | {
+            /** @description A link to a video or song of YouTube. */
+            link: string;
+        };
         ApiKey: {
             /** Format: int64 */
             created_at: number;
@@ -2209,7 +2237,7 @@ export interface components {
             wait: number;
         };
         /** @enum {string} */
-        DownloadSource: "youtube" | "soundcloud" | "other";
+        DownloadSource: "youtube" | "soundcloud" | "spotify" | "deezer" | "other";
         /** @enum {string} */
         DownloadState: "queued" | "matching" | "needs_choice" | "downloading" | "converting" | "done" | "skipped" | "failed" | "cancelled";
         DspSettings: {
@@ -2742,7 +2770,7 @@ export interface components {
             track: number;
         };
         /** @enum {string} */
-        FailureKind: "network" | "blocked" | "needs_login" | "unavailable" | "extractor" | "no_match" | "damaged" | "too_long" | "disk_full" | "memory" | "internal" | "cancelled";
+        FailureKind: "network" | "blocked" | "needs_login" | "unavailable" | "extractor" | "outdated" | "no_match" | "damaged" | "too_long" | "disk_full" | "memory" | "internal" | "cancelled";
         FileName: {
             name: string;
         };
@@ -4540,6 +4568,29 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_choose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                download: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Answer"];
+            };
+        };
         responses: {
             204: {
                 headers: {

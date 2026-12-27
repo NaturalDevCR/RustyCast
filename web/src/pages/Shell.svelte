@@ -14,7 +14,7 @@
     SunMoon,
     TriangleAlert,
   } from '@lucide/svelte'
-  import type { Component } from 'svelte'
+  import { untrack, type Component } from 'svelte'
   import { api, ok } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { song } from '../lib/format'
@@ -85,12 +85,23 @@
     await live.refresh()
   }
 
+  // The page of the downloads counts by itself.
+  $effect(() => {
+    void [live.downloadsVersion, live.connections]
+    if (!live.status?.downloads || untrack(() => route.path.startsWith('/downloads'))) return
+    const query = { view: 'choice', limit: 1 } as const
+    api
+      .GET('/api/v1/downloads', { params: { query } })
+      .then(({ data }) => data && (live.choices = data.choices))
+      .catch(() => {})
+  })
+
   const themes = { auto: SunMoon, light: Sun, dark: Moon }
   const ThemeIcon = $derived(themes[theme.choice])
   const listening = $derived(monitor.station ? live.stations.get(monitor.station) : undefined)
 </script>
 
-{#snippet link(href: string, label: string, Icon: typeof Menu)}
+{#snippet link(href: string, label: string, Icon: typeof Menu, count = 0)}
   {const here = $derived(route.path === href || (href !== '/' && route.path.startsWith(href)))}
   <a
     {href}
@@ -101,6 +112,11 @@
   >
     <Icon size={18} aria-hidden="true" />
     {label}
+    {#if count}
+      <span class="num tag ml-auto" title={t('downloads.choice')}>
+        {count}<span class="sr-only"> {t('downloads.choice')}</span>
+      </span>
+    {/if}
   </a>
 {/snippet}
 
@@ -141,7 +157,7 @@
     {@render link('/', t('nav.overview'), LayoutGrid)}
     {@render link('/library', t('nav.library'), Library)}
     {#if live.status?.downloads}
-      {@render link('/downloads', t('nav.downloads'), Download)}
+      {@render link('/downloads', t('nav.downloads'), Download, live.choices)}
     {/if}
     {#if live.can('admin')}{@render link('/admin', t('nav.admin'), Settings2)}{/if}
 
