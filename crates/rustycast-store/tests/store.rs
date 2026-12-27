@@ -93,7 +93,7 @@ fn folders_feed_playlists() {
 
     let (tracks, total) = s.requestable(st.id, "", 50, 0).unwrap();
     assert_eq!((tracks.len(), total), (0, 0), "not analyzed yet");
-    s.save_analysis(b, &analysis(1)).unwrap();
+    s.save_analysis(b, "Jazz & Blues/cool/b.mp3", &analysis(1)).unwrap();
     assert_eq!(s.requestable(st.id, "b", 50, 0).unwrap().1, 1);
     assert!(s.is_requestable(st.id, b).unwrap() && !s.is_requestable(st.id, c).unwrap());
 }
@@ -104,10 +104,10 @@ fn manual_cues_survive_a_new_analysis() {
     let id = s.save_file(&file("a.mp3", "A", "a")).unwrap();
     assert_eq!(s.next_unanalyzed(&[]).unwrap().unwrap().0, id);
     assert!(s.next_unanalyzed(&[id]).unwrap().is_none());
-    s.save_analysis(id, &analysis(1)).unwrap();
+    s.save_analysis(id, "a.mp3", &analysis(1)).unwrap();
     let manual = CuePoints { cue_in: Some(3.0), ..Default::default() };
     s.set_cue(id, &manual, -2.0).unwrap();
-    s.save_analysis(id, &analysis(1)).unwrap();
+    s.save_analysis(id, "a.mp3", &analysis(1)).unwrap();
     let t = s.track(id).unwrap();
     assert_eq!(t.cue(), CuePoints { cue_in: Some(3.0), cue_out: Some(198.0), mix_at: Some(190.0) });
     assert_eq!((t.gain_db, s.waveform(id).unwrap()), (-2.0, vec![1, 2, 3]));
@@ -118,12 +118,10 @@ fn manual_cues_survive_a_new_analysis() {
 #[test]
 fn duplicates_are_grouped_and_can_be_dismissed() {
     let (_dir, s) = store();
-    let ids: Vec<i64> = ["a.mp3", "b.flac", "c.mp3", "d.mp3"]
-        .iter()
-        .map(|p| s.save_file(&file(p, "A", p)).unwrap())
-        .collect();
+    let paths = ["a.mp3", "b.flac", "c.mp3", "d.mp3"];
+    let ids: Vec<i64> = paths.iter().map(|p| s.save_file(&file(p, "A", p)).unwrap()).collect();
     for (i, id) in ids.iter().enumerate() {
-        s.save_analysis(*id, &analysis(if i == 2 { 0 } else { i as u8 })).unwrap();
+        s.save_analysis(*id, paths[i], &analysis(if i == 2 { 0 } else { i as u8 })).unwrap();
     }
     assert!(s.save_duplicates(ids[1], &[(ids[0], 0.9), (ids[1], 1.0)]).unwrap());
     assert!(s.save_duplicates(ids[2], &[]).unwrap(), "identical content");
@@ -257,7 +255,8 @@ fn folders_and_playlists_of_stations() {
     let deep = s.save_file(&file("Own/Deep/y.mp3", "Y", "y")).unwrap();
     let common = s.save_file(&file("Owner/z.mp3", "Z", "z")).unwrap();
     for (i, id) in [own, deep, common].into_iter().enumerate() {
-        s.save_analysis(id, &analysis(i as u8)).unwrap();
+        let path = s.track(id).unwrap().path;
+        s.save_analysis(id, &path, &analysis(i as u8)).unwrap();
     }
     s.set_folder_stations("Own", Some(&[a])).unwrap();
     let make = |station: i64| {
@@ -522,7 +521,7 @@ mod downloads {
         let (_dir, s) = store();
         let station = s.create_station("one", "One").unwrap().id;
         let id = s.save_file(&file("Secret/x.mp3", "Daft Punk", "Get Lucky")).unwrap();
-        s.save_analysis(id, &analysis(1)).unwrap();
+        s.save_analysis(id, "Secret/x.mp3", &analysis(1)).unwrap();
         let duration = s.track(id).unwrap().duration.unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();

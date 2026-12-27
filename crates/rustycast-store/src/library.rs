@@ -412,12 +412,15 @@ impl Store {
         })
     }
 
-    pub fn save_analysis(&self, id: i64, a: &AnalysisResult) -> Result<()> {
+    /// Saves what was found in the file at `path`. If the track no longer has this path, the file may
+    /// be another one: `NotFound`, and the track waits for its turn as before.
+    pub fn save_analysis(&self, id: i64, path: &str, a: &AnalysisResult) -> Result<()> {
         let print: Vec<u8> = a.fingerprint.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.write(|t| {
             found(t.execute(
                 "UPDATE track SET analysis = 'done', error = NULL, duration = ?2, lufs = ?3, true_peak = ?4,
-                 auto_cue_in = ?5, auto_cue_out = ?6, auto_mix_at = ?7, content_hash = ?8 WHERE id = ?1",
+                 auto_cue_in = ?5, auto_cue_out = ?6, auto_mix_at = ?7, content_hash = ?8
+                 WHERE id = ?1 AND path = ?9",
                 params![
                     id,
                     a.duration,
@@ -426,7 +429,8 @@ impl Store {
                     a.cue.cue_in,
                     a.cue.cue_out,
                     a.cue.mix_at,
-                    a.content_hash
+                    a.content_hash,
+                    path
                 ],
             )?)?;
             t.execute("INSERT OR REPLACE INTO track_data VALUES (?1, ?2, ?3)", params![id, a.waveform, print])?;

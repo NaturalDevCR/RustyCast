@@ -102,8 +102,8 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
         content_hash: content_hash(&file)?.to_vec(),
         fingerprint: a.fingerprint,
     };
-    match app.store.save_analysis(id, &result) {
-        // Deleted in the meantime.
+    match app.store.save_analysis(id, path, &result) {
+        // Deleted or renamed in the meantime. A renamed one has its turn again.
         Err(StoreError::NotFound) => return Ok(()),
         other => other?,
     }
@@ -182,6 +182,23 @@ mod tests {
         let gone = add(&app, "gone.wav");
         analyze_one(&app, &shared, gone, "gone.wav").unwrap();
         assert_eq!(state(&app, gone), (AnalysisState::Pending, true));
+    }
+
+    #[test]
+    fn a_renamed_track_gets_nothing_from_the_file_that_took_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, shared) = (app(&dir), Shared::default());
+        let id = add(&app, "new.wav");
+        std::fs::write(app.config.media_dir.join("old.wav"), wav()).unwrap();
+        analyze_one(&app, &shared, id, "old.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Pending, false));
+        assert_eq!(app.store.known_files().unwrap()["new.wav"].content_hash, None);
+
+        // Its turn comes again under the new name.
+        std::fs::write(app.config.media_dir.join("new.wav"), wav()).unwrap();
+        analyze_one(&app, &shared, id, "new.wav").unwrap();
+        assert_eq!(state(&app, id), (AnalysisState::Done, false));
+        assert!(app.store.known_files().unwrap()["new.wav"].content_hash.is_some());
     }
 
     #[test]
