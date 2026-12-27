@@ -20,7 +20,9 @@ CREATE TABLE watch (
     error TEXT,
     message TEXT NOT NULL DEFAULT '',
     -- Only a part of the playlist can be read.
-    incomplete INTEGER NOT NULL DEFAULT 0
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    -- Nobody knows all of the songs that were in it at the start, which are not to be downloaded.
+    partial INTEGER NOT NULL DEFAULT 0
 );
 
 -- Every song that was ever seen in it.

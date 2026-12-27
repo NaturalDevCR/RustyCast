@@ -47,6 +47,8 @@ pub struct Behavior {
     pub warning: Option<String>,
     /// What YouTube Music finds, whatever somebody looks for.
     pub music: Vec<Found>,
+    /// YouTube Music has trouble.
+    pub music_fails: bool,
     /// Every picture.
     pub picture: Vec<u8>,
     /// How many songs every list of Spotify and Deezer has. Otherwise, their addresses say it.
@@ -75,6 +77,7 @@ impl Default for Behavior {
             huge: false,
             warning: None,
             music: Vec::new(),
+            music_fails: false,
             picture: Vec::new(),
             list: None,
         }
@@ -161,6 +164,9 @@ fn serve(mut stream: TcpStream, state: &State, origin: &str) {
     // Like GitHub, the address of a file leads to another one that serves it.
     let (status, location, body) =
         match (answer(path, &behavior, origin), path.strip_prefix("/files/")) {
+            _ if behavior.music_fails && path.starts_with("/youtube-music/") => {
+                ("503 Service Unavailable", String::new(), Vec::new())
+            }
             (Some(_), Some(file)) => {
                 ("302 Found", format!("location: {origin}/served/{file}\r\n"), Vec::new())
             }

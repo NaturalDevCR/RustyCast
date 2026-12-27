@@ -1,5 +1,7 @@
 //! Playlists whose new songs are downloaded by themselves.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
@@ -157,8 +159,8 @@ impl Store {
         self.write(|t| {
             t.execute(
                 "INSERT INTO watch (title, link, source, options, folder, every, owner,
-                    created_at, checked_at, next_at, incomplete)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
+                    created_at, checked_at, next_at, incomplete, partial)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11)",
                 params![
                     new.title,
                     new.link,
@@ -169,7 +171,8 @@ impl Store {
                     new.owner,
                     now(),
                     now() + i64::from(new.every) * 3600,
-                    new.incomplete
+                    new.incomplete,
+                    new.incomplete && !all
                 ],
             )?;
             let id = t.last_insert_rowid();
@@ -231,16 +234,42 @@ impl Store {
     }
 
     /// Puts the songs that were never seen before into the queue, and tells how many they are.
-    pub fn watch_read(&self, id: i64, songs: &[Song], incomplete: bool) -> Result<usize> {
+    /// `None` if somebody paused or changed it since `read` was read. Nothing happens then.
+    pub fn watch_read(
+        &self,
+        read: &Watch,
+        songs: &[Song],
+        incomplete: bool,
+    ) -> Result<Option<usize>> {
         self.write(|t| {
-            found(t.execute(
+            let id = read.id;
+            let (current, partial) = t
+                .query_row(&format!("{WATCHES} WHERE t.id = ?1"), [id], |r| {
+                    Ok((watch(r)?, r.get::<_, bool>("partial")?))
+                })
+                .optional()?
+                .ok_or(crate::StoreError::NotFound)?;
+            if current.paused.is_some()
+                || (current.owner_id, &current.options) != (read.owner_id, &read.options)
+            {
+                return Ok(None);
+            }
+            t.execute(
                 "UPDATE watch SET checked_at = ?2, next_at = ?2 + every * 3600, incomplete = ?3,
-                    error = NULL, message = '' WHERE id = ?1",
+                    partial = partial AND ?3, error = NULL, message = '' WHERE id = ?1",
                 params![id, now(), incomplete],
-            )?)?;
-            let new = see(t, id, songs)?;
+            )?;
+            let mut new = see(t, id, songs)?;
+            if partial {
+                // What follows the last known one was there from the start, but could not be read.
+                let ids: HashSet<&str> = new.iter().map(|s| s.id.as_str()).collect();
+                let known = songs.iter().rposition(|s| !ids.contains(s.id.as_str()));
+                let before: HashSet<&str> =
+                    songs[..known.unwrap_or(0)].iter().map(|s| s.id.as_str()).collect();
+                new.retain(|s| before.contains(s.id.as_str()));
+            }
             queue(t, id, &new)?;
-            Ok(new.len())
+            Ok(Some(new.len()))
         })
     }
 
@@ -252,19 +281,16 @@ impl Store {
             )?)
         })
     }
+}
 
-    /// Songs that are not over will never arrive, so they are new again the next time. For the
-    /// removal of the module.
-    pub fn forget_waiting(&self) -> Result<()> {
-        self.write(|t| {
-            t.execute(
-                "DELETE FROM watch_item WHERE (watch, source_id) IN (
-                    SELECT b.watch, d.source_id FROM download d
-                    JOIN download_batch b ON b.id = d.batch
-                    WHERE b.watch IS NOT NULL AND d.finished_at IS NULL)",
-                [],
-            )?;
-            Ok(())
-        })
-    }
+/// Songs that are not over will never arrive, so they are new again the next time.
+pub(crate) fn forget_waiting(t: &Transaction) -> Result<()> {
+    t.execute(
+        "DELETE FROM watch_item WHERE (watch, source_id) IN (
+            SELECT b.watch, d.source_id FROM download d
+            JOIN download_batch b ON b.id = d.batch
+            WHERE b.watch IS NOT NULL AND d.finished_at IS NULL)",
+        [],
+    )?;
+    Ok(())
 }

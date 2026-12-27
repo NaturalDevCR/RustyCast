@@ -25,4 +25,14 @@ Las de la [fase 2](2026-12-27-downloader-phase-2-downloads.md).
 - [x] **1. Datos**: tablas, carpeta que se mueve, reglas de carpeta que se conservan. Pruebas del almacén.
 - [x] **2. Comprobación y API**: `GET`/`POST /downloads/watches`, `PATCH`/`DELETE /downloads/watches/{id}`, `POST …/check`. Pruebas: canción nueva que llega sola a la emisora, lista vacía, permisos perdidos, hacerse cargo, incompleta, módulo desinstalado.
 - [x] **3. Panel**: pestaña **Vigiladas** y formulario. Prueba de extremo a extremo.
-- [ ] **4. Documentación y prueba real.**
+- [x] **4. Documentación y prueba real.**
+
+## Prueba real
+
+Imagen `latest`, ARM64, 512 MB sin swap, 27 de diciembre de 2026. Se vigiló una lista pública de Deezer de 50 canciones con «solo las nuevas» y destino en una lista de la emisora. Para no depender de que alguien la cambiara, se borraron dos canciones de `watch_item` con el servidor parado y se adelantó la hora. Al minuto de arrancar, el servidor la miró solo: descargó una canción, reconoció la otra en la biblioteca y ambas quedaron en la lista de la emisora.
+
+No se probó con una lista real de Spotify de más de 100 canciones.
+
+## Revisión
+
+Un segundo par de ojos encontró 12 defectos, todos corregidos y casi todos con prueba. Los principales: un manager podía dirigir una vigilancia de otros sitios de un administrador; comprobar permisos podía quitar una carpeta compartida a otras emisoras; las miradas bloqueaban las búsquedas de las personas; en listas incompletas, canciones antiguas contaban como nuevas; y si solo fallaba YouTube Music, la cola se detenía.

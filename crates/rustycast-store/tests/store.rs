@@ -540,8 +540,9 @@ mod downloads {
         assert!(s.next_watch().unwrap().is_none(), "both were just read");
 
         let twice = [songs[2].clone(), songs[0].clone(), songs[2].clone()];
-        assert_eq!(s.watch_read(quiet, &twice, true).unwrap(), 1);
-        assert_eq!(s.watch_read(quiet, &songs, true).unwrap(), 0);
+        let read = |id, songs: &[Song], cut| s.watch_read(&s.watch(id).unwrap(), songs, cut);
+        assert_eq!(read(quiet, &twice, true).unwrap(), Some(1));
+        assert_eq!(read(quiet, &songs, true).unwrap(), Some(0));
         let page = s.downloads(DownloadView::Queue, None, 10, 0).unwrap();
         let batch = page.batches.last().unwrap();
         assert_eq!((batch.watch, &batch.folder[..], batch.total), (Some(quiet), "Top/New", 1));
@@ -562,12 +563,21 @@ mod downloads {
         s.pause_watch(busy, None).unwrap();
         assert_eq!(s.next_watch().unwrap().unwrap().id, busy);
 
+        // Whoever pauses or changes it does not get what was read before.
+        let before = s.watch(busy).unwrap();
+        let new_one = [song(Deezer, "4", "A", "4")];
+        s.pause_watch(busy, Some(WatchPause::Person)).unwrap();
+        assert_eq!(s.watch_read(&before, &new_one, false).unwrap(), None);
+        s.pause_watch(busy, None).unwrap();
+        s.update_watch(busy, &DownloadOptions { quality: 128, ..options.clone() }, 24).unwrap();
+        assert_eq!(s.watch_read(&before, &new_one, false).unwrap(), None);
+        assert_eq!(s.watch(busy).unwrap().songs, 2);
+
         // What never arrived is new again, and folders keep their limits.
         s.set_folder_stations("Top", Some(&[])).unwrap();
         assert!(s.watches(Some(&[1])).unwrap().is_empty());
         s.move_folder("Top", "Up").unwrap();
         assert_eq!(s.watch(quiet).unwrap().options.folder, "Up/New");
-        s.forget_waiting().unwrap();
         s.cancel_downloads(Which::All, None).unwrap();
         assert_eq!((s.watch(quiet).unwrap().songs, s.watch(busy).unwrap().songs), (2, 0));
         s.forget_folder("Up").unwrap();
@@ -582,5 +592,36 @@ mod downloads {
         s.prune(-1).unwrap();
         s.forget_folder("Up").unwrap();
         assert!(s.folder_rules().unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn old_songs_that_come_into_view_are_not_new() {
+        use link::Source::Spotify;
+        let (_dir, s) = store();
+        let owner = s.create_user("Bob", "hash", Role::Admin, &None).unwrap().id;
+        let options = DownloadOptions::default();
+        let new = NewWatch {
+            title: "Long",
+            link: "",
+            source: Spotify,
+            options: &options,
+            every: 24,
+            owner,
+            incomplete: true,
+        };
+        let songs = |ids: &str| -> Vec<Song> {
+            ids.chars().map(|c| song(Spotify, &c.to_string(), "A", &c.to_string())).collect()
+        };
+        let read = |id, ids: &str, cut| {
+            s.watch_read(&s.watch(id).unwrap(), &songs(ids), cut).unwrap().unwrap()
+        };
+        let quiet = s.create_watch(&new, &songs("abc"), false).unwrap();
+        assert_eq!(read(quiet, "acd", true), 0, "d was there, behind the others");
+        assert_eq!(read(quiet, "xacd", true), 1);
+        assert_eq!(read(quiet, "xacdefg", false), 0, "now all of them can be read");
+        assert_eq!(read(quiet, "xacdefgy", false), 1);
+        // Whoever wants all of them wants these too.
+        let all = s.create_watch(&new, &songs("abc"), true).unwrap();
+        assert_eq!(read(all, "acd", true), 1);
     }
 }

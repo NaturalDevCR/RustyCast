@@ -20,7 +20,13 @@
   const id = $props.id()
 
   let folders = $state.raw<string[]>([])
-  let playlists = $state.raw<[S['StationStatus'], S['Playlist'][]][]>([])
+  let playlists = $state.raw<[S['StationStatus'], S['Playlist'][]][] | null>(null)
+  /** It was deleted, or belongs to a station of somebody else. */
+  const lost = $derived(
+    !!playlists &&
+      options.playlist != null &&
+      !playlists.some(([, own]) => own.some((p) => p.id === options.playlist)),
+  )
   attempt(async () => {
     folders = (await ok(api.GET('/api/v1/folders'))).map((f) => f.path).filter(Boolean)
   })
@@ -62,11 +68,14 @@
       {#each folders as f (f)}<option value={f}></option>{/each}
     </datalist>
   </Field>
-  {#if playlists.some(([, own]) => own.length)}
+  {#if lost || playlists?.some(([, own]) => own.length)}
     <Field label={t('downloads.playlist')}>
       <select class="input" bind:value={options.playlist}>
         <option value={null}>{t('downloads.playlist.none')}</option>
-        {#each playlists as [station, own] (station.id)}
+        {#if lost}
+          <option value={options.playlist}>{t('downloads.playlist.lost')}</option>
+        {/if}
+        {#each playlists ?? [] as [station, own] (station.id)}
           {#if own.length}
             <optgroup label={station.name}>
               {#each own as p (p.id)}<option value={p.id}>{p.name}</option>{/each}

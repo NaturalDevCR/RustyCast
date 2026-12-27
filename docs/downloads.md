@@ -35,7 +35,7 @@ A search looks in YouTube Music first and then in YouTube. Songs from YouTube Mu
 
 They only tell which songs there are. RustyCast looks for each on YouTube Music, and among the videos of YouTube if it is not there. Title, artist, album and cover are those of Spotify or Deezer.
 
-A song is only taken without asking if the title is the same, an artist is the same, the length differs by no more than 10 seconds, both or none are live, a remix, acoustic, instrumental, karaoke, a cover, recorded again, sped up or slowed down, and nobody is named with "with" in only one of them. If YouTube only has something similar, the song waits under **To choose**, with up to 5 candidates. There you can also paste a link of YouTube. The menu shows how many songs wait.
+A song is only taken without asking if the title is the same, an artist is the same, the length differs by no more than 10 seconds, both or none are live, a remix, acoustic, instrumental, karaoke, a cover, recorded again, sped up or slowed down, nobody is named with "with" in only one of them, and they do not name different guests. If YouTube only has something similar, the song waits under **To choose**, with up to 5 candidates. There you can also paste a link of YouTube. The menu shows how many songs wait.
 
 If nothing similar is found, the download fails. **Say where it is** in the history takes a link of YouTube for it.
 
@@ -95,9 +95,9 @@ What it does with songs:
 
 **Watched** shows them all, with the last and the next look. If a playlist is empty or cannot be read, that counts as a mistake, and nothing changes. The next look then is as usual, or in an hour if only the connection failed.
 
-**Incomplete** means that only the first 100 songs of a playlist of Spotify can be read. New ones are usually added at the end, so they can be missed. Watch a playlist of up to 100 songs, or one of Deezer or YouTube.
+**Incomplete** means that only the first 100 songs of a playlist of Spotify can be read. New ones are usually added at the end, so they can be missed. If you did not want the songs that were in it at the start, those that only come into view later are left out too. Watch a playlist of up to 100 songs, or one of Deezer or YouTube.
 
-A watched playlist acts with the permissions of the account that created it. If that account is deleted, is not a manager any more, or loses the folder or the station, the playlist is paused and says why. An administrator can **take over** any of them. Playlists of other sites can only be watched by administrators.
+A watched playlist acts with the permissions of the account that created it. If that account is deleted, is not a manager any more, or loses the folder or the station, the playlist is paused and says why. An administrator can **take over** any of them. Playlists of other sites can only be watched, changed and checked by administrators.
 
 ### Settings
 

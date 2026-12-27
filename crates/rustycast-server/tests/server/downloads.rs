@@ -599,6 +599,29 @@ fn songs_of_catalogues_are_found_on_youtube() {
     s.shut_down();
 }
 
+#[test]
+fn doubts_do_not_stop_the_queue_while_youtube_music_fails() {
+    let (s, fake, admin) = installed();
+    fake.set(|b| b.music_fails = true);
+    let songs: Vec<usize> = (0..5).collect();
+    // YouTube only has other recordings of songs like 9.
+    for n in [9, 19, 29, 39] {
+        let link = format!("https://open.spotify.com/track/Fake{n:018}");
+        s.get(&admin, &link, &[0], options("Doubts")).ok();
+    }
+    let tried = || {
+        let list = s.list(&admin, "queue");
+        list["queued"] == 4 && all(&list, "error").iter().all(|e| *e == "network")
+    };
+    s.wait("one attempt for each", tried);
+    // Direct links go on.
+    let list = "https://www.youtube.com/playlist?list=PLfake5";
+    s.get(&admin, list, &songs, options("Sure")).ok();
+    s.wait("the others", || s.list(&admin, "history")["total"] == 5);
+    assert_eq!(s.list(&admin, "queue")["queued"], 4);
+    s.shut_down();
+}
+
 const W: &str = "/downloads/watches";
 
 impl Server {
@@ -805,5 +828,75 @@ fn a_watched_playlist_acts_for_its_owner() {
     assert_eq!(s.list(&admin, "history")["total"], 1);
     let audit = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
     assert!(["watch.create", "watch.take_over", "watch.delete"].iter().all(|a| audit.contains(a)));
+    s.shut_down();
+}
+
+#[test]
+fn a_watched_playlist_gives_nobody_more_rights() {
+    let (s, _fake, admin) = installed();
+    let station =
+        |name: &str| s.api(&admin, "POST", "/stations", json!({ "name": name })).ok()["id"].clone();
+    let (lobby, pool) = (station("Lobby"), station("Pool"));
+    let mia = json!({ "name": "Mia", "password": PASSWORD, "role": "manager",
+        "stations": [lobby] });
+    s.api(&admin, "POST", "/users", mia).ok();
+    let login = json!({ "name": "Mia", "password": PASSWORD });
+    let mia = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    let edit = |client: &Client, id: &Value, body: Value| {
+        s.api(client, "PATCH", &format!("{W}/{id}"), body)
+    };
+    let rules = || s.app.store.folder_rules().unwrap().0;
+
+    // Other sites are only for administrators, also through what one of them watches.
+    let settings = json!({ "settings": { "other_sites": true } });
+    s.api(&admin, "PATCH", MODULE, settings).ok();
+    let preferences = options("Shared");
+    let store = &s.app.store;
+    let boss = store.users().unwrap()[0].id;
+    let other = store
+        .create_watch(
+            &rustycast_store::NewWatch {
+                title: "Elsewhere",
+                link: "https://example.com/list",
+                source: Source::Other,
+                options: &serde_json::from_value(preferences).unwrap(),
+                every: 24,
+                owner: boss,
+                incomplete: false,
+            },
+            &[],
+            false,
+        )
+        .unwrap();
+    let other = json!(other);
+    let refused = (403, "other_sites_admin".into());
+    for body in
+        [json!({ "options": options("Lobby") }), json!({ "every": 6 }), json!({ "paused": false })]
+    {
+        assert_eq!(edit(&mia, &other, body.clone()).code(), refused, "{body}");
+    }
+    let check = |client: &Client, id: &Value| {
+        s.api(client, "POST", &format!("{W}/{id}/check"), Value::Null)
+    };
+    assert_eq!(check(&mia, &other).code(), refused);
+    assert_eq!(edit(&mia, &other, json!({ "paused": true })).ok()["paused"], "person");
+
+    // A look, or a change that is refused, does not take a folder away from others.
+    let link = "https://www.deezer.com/playlist/3";
+    std::fs::create_dir_all(s.dir.path().join("media/Music/Pool")).unwrap();
+    let mine = s.watch(&mia, link, false, options("Music")).ok();
+    assert!(rules().is_empty());
+    std::fs::remove_dir_all(s.dir.path().join("media/Music")).unwrap();
+    s.look(&mia, &mine["id"]);
+    let mut wrong = options("Fresh");
+    wrong["playlist"] = json!(77);
+    assert_eq!(edit(&mia, &mine["id"], json!({ "options": wrong })).status, 404);
+    assert!(rules().is_empty());
+
+    // It stays in the hands of its owner if something inside is limited.
+    s.app.store.set_folder_stations("Music/Pool", Some(&[pool.as_i64().unwrap()])).unwrap();
+    assert_eq!(edit(&mia, &mine["id"], json!({ "every": 6 })).ok()["every"], 6);
+    assert_eq!(edit(&mia, &mine["id"], json!({ "options": options("Fresh") })).status, 200);
+    assert_eq!(rules().len(), 2, "a new folder belongs to whoever makes it");
     s.shut_down();
 }

@@ -4,6 +4,7 @@
 //! No address comes from outside twice.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -74,6 +75,31 @@ pub(super) struct Previews {
     found: Mutex<Vec<Found>>,
     /// Held while something is looked for: each search needs memory.
     busy: Mutex<()>,
+    /// How many people look for something, or wait until it is their turn.
+    people: AtomicUsize,
+}
+
+impl Previews {
+    /// Whoever reads something that nobody waits for lets them go first.
+    pub fn people_wait(&self) -> bool {
+        self.people.load(Ordering::Acquire) > 0
+    }
+}
+
+/// Somebody who waits for an answer.
+struct Person<'a>(&'a AtomicUsize);
+
+impl<'a> Person<'a> {
+    fn new(people: &'a AtomicUsize) -> Self {
+        people.fetch_add(1, Ordering::AcqRel);
+        Self(people)
+    }
+}
+
+impl Drop for Person<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn unusable(e: LinkError) -> ApiError {
@@ -231,7 +257,9 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
     if let Target::Short(short) = target {
         target = Target::Link(web::resolve(short, &cancelled).map_err(refused)?);
     }
+    let person = Person::new(&module.previews.people);
     let Read { link, source, kind, listing } = read_target(app, &target, &cancelled)?;
+    drop(person);
     let listing = listing.map_err(|e| match e.kind {
         FailureKind::Cancelled => refused(Failure::new(e.kind, "it took too long")),
         _ => refused(e),
@@ -286,7 +314,8 @@ pub struct NewDownload {
     pub options: Option<DownloadOptions>,
 }
 
-/// The options as they are used and the folder for the files, if whoever wants them may.
+/// The options as they are used and the folder for the files, if whoever wants them may. Changes
+/// nothing: whoever goes on with them calls [`Auth::target`] for the folder.
 /// `title`: of an album or playlist.
 pub(super) fn check_options(
     app: &App,
@@ -302,7 +331,7 @@ pub(super) fn check_options(
         Some(title) if options.subfolder => own_folder(&options.folder, title),
         _ => options.folder.clone(),
     };
-    auth.target(app, &folder)?;
+    auth.may_put(app, &folder)?;
     if let Some(id) = options.playlist {
         let playlist = app.store.playlist(id)?;
         auth.station(Role::Manager, playlist.station)?;
@@ -364,6 +393,7 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
     let title = if title.is_empty() { songs[0].0.title.clone() } else { title };
     let list = matches!(kind, Some(Kind::Album | Kind::Playlist));
     let (options, folder) = check_options(app, auth, options, list.then_some(title.as_str()))?;
+    auth.target(app, &folder)?;
     let batch = NewBatch {
         title: &title,
         link: &link,

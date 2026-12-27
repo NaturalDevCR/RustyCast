@@ -1226,6 +1226,7 @@ export const texts = {
   ],
   'downloads.playlist': ['Add to playlist', 'Agregar a la lista'],
   'downloads.playlist.none': ['None', 'Ninguna'],
+  'downloads.playlist.lost': ['Not available any more', 'Ya no está disponible'],
   'downloads.rights': [
     'Only download music that you have the right to use.',
     'Descarga solo música que tengas derecho a usar.',

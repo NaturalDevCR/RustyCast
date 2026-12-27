@@ -29,6 +29,9 @@
   let all = $state(false)
   let sending = $state(false)
 
+  /** Somebody may leave a playlist as it is that they could not choose. */
+  const changed = () => JSON.stringify(options) !== JSON.stringify(start)
+
   async function save(e: SubmitEvent) {
     e.preventDefault()
     if (sending) return
@@ -39,7 +42,7 @@
           ? ok(
               api.PATCH('/api/v1/downloads/watches/{watch}', {
                 params: { path: { watch: watch.id } },
-                body: { options, every },
+                body: { every, ...(changed() ? { options } : {}) },
               }),
             )
           : ok(

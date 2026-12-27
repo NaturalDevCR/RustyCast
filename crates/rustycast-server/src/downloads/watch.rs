@@ -3,6 +3,7 @@
 //! The thread only exists while a playlist is due. [`wake`] starts it, at least once an hour.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -103,7 +104,8 @@ fn look(app: &App, watch: &Watch) -> Result<bool, StoreError> {
     });
     let failure = match read {
         Ok((songs, incomplete)) => {
-            let new = app.store.watch_read(watch.id, &songs, incomplete)?;
+            // Whoever changed it meanwhile gets another look.
+            let new = app.store.watch_read(watch, &songs, incomplete)?.unwrap_or_default();
             if new > 0 {
                 tracing::info!(watch = watch.id, new, "new songs in a watched playlist");
             }
@@ -123,6 +125,9 @@ fn look(app: &App, watch: &Watch) -> Result<bool, StoreError> {
     };
     tracing::warn!(watch = watch.id, kind = ?failure.kind, "a watched playlist: {failure}");
     use FailureKind::{Blocked, Cancelled, Memory, Network};
+    if failure.kind == Blocked {
+        app.downloads.queue.block(watch.source);
+    }
     let wait = match failure.kind {
         Network | Memory | Blocked | Cancelled => RETRY,
         _ => i64::from(watch.every) * 3600,
@@ -188,18 +193,34 @@ fn read(app: &App, watch: &Watch) -> Result<(Songs, bool), Refusal> {
     if let Some(until) = module.queue.blocked_until(watch.source) {
         return Err(Refusal::Later(until));
     }
-    let start = Instant::now();
     let leaving = || app.is_stopping() || module.is_leaving();
-    let cancelled = || start.elapsed() > PATIENCE || leaving();
     let target = match watch.source {
         Source::Other => Target::Site(watch.link.clone()),
         _ => link::read(&watch.link)
             .map_err(|e| Failure::new(FailureKind::Internal, e.to_string()))?,
     };
-    let result = read_target(app, &target, &cancelled);
-    if leaving() {
-        return Err(Refusal::Leaving);
-    }
+    // People do not wait for this. It starts again after them.
+    let result = loop {
+        while module.previews.people_wait() && !leaving() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let start = Instant::now();
+        let interrupted = AtomicBool::new(false);
+        let cancelled = || {
+            if module.previews.people_wait() {
+                interrupted.store(true, Ordering::Release);
+            }
+            interrupted.load(Ordering::Acquire) || start.elapsed() > PATIENCE || leaving()
+        };
+        let result = read_target(app, &target, &cancelled);
+        if leaving() {
+            return Err(Refusal::Leaving);
+        }
+        let done = result.as_ref().is_ok_and(|read| read.listing.is_ok());
+        if done || !interrupted.into_inner() {
+            break result;
+        }
+    };
     let found = match result {
         Ok(found) => found.listing?,
         // The tools are being changed.
@@ -237,8 +258,13 @@ pub fn list(app: &App, auth: &Auth) -> ApiResult<Vec<WatchStatus>> {
 fn seen(app: &App, auth: &Auth, id: i64) -> ApiResult<Watch> {
     app.downloads.ready()?;
     let watch = app.store.watch(id)?;
-    auth.folder(app, &watch.options.folder)?;
+    auth.may_put(app, &watch.options.folder)?;
     Ok(watch)
+}
+
+/// Whoever makes it download something needs the right to do so, not only its owner.
+fn may_start(app: &App, auth: &Auth, watch: &Watch) -> ApiResult<()> {
+    if watch.source == Source::Other { may_use_other_sites(app, auth) } else { Ok(()) }
 }
 
 fn account(auth: &Auth) -> ApiResult<i64> {
@@ -286,6 +312,7 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewWatchedPlaylist) -> ApiResult
     let (options, folder) = check_options(app, auth, new.options, Some(title))?;
     app.store
         .set_download_preference(owner, &DownloadOptions { playlist: None, ..options.clone() })?;
+    auth.target(app, &folder)?;
     let watch = NewWatch {
         title,
         link: &link,
@@ -315,6 +342,9 @@ pub struct WatchChange {
 
 pub fn change(app: &Arc<App>, auth: &Auth, id: i64, new: WatchChange) -> ApiResult<WatchStatus> {
     let watch = seen(app, auth, id)?;
+    if new.options.is_some() || new.every.is_some() || new.paused == Some(false) {
+        may_start(app, auth, &watch)?;
+    }
     let every = interval(new.every.unwrap_or(watch.every))?;
     let owner = if new.take_over == Some(true) {
         auth.need(Role::Admin)?;
@@ -324,6 +354,9 @@ pub fn change(app: &Arc<App>, auth: &Auth, id: i64, new: WatchChange) -> ApiResu
     };
     if let Some(options) = new.options {
         let (options, folder) = check_options(app, auth, options, Some(&watch.title))?;
+        if folder != watch.options.folder {
+            auth.target(app, &folder)?;
+        }
         let options = DownloadOptions { folder, subfolder: false, ..options };
         app.store.update_watch(id, &options, every)?;
     } else if new.every.is_some() {
@@ -354,7 +387,9 @@ pub fn delete(app: &App, auth: &Auth, id: i64) -> ApiResult<()> {
 
 /// Looks at it as soon as possible.
 pub fn check(app: &Arc<App>, auth: &Auth, id: i64) -> ApiResult<()> {
-    if seen(app, auth, id)?.paused.is_some() {
+    let watch = seen(app, auth, id)?;
+    may_start(app, auth, &watch)?;
+    if watch.paused.is_some() {
         return Err(ApiError::conflict("this playlist is paused"));
     }
     app.store.postpone_watch(id, now())?;

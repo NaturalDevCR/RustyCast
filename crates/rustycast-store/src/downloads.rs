@@ -493,6 +493,10 @@ impl Store {
             None => "'queued', 'needs_choice'",
         };
         self.write(|t| {
+            if matches!(which, Which::All) {
+                // For the removal of the module.
+                crate::watches::forget_waiting(t)?;
+            }
             t.execute(
                 &format!(
                     "UPDATE download SET state = 'cancelled', error = NULL, message = '',
