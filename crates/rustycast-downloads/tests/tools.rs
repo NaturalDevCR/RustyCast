@@ -495,7 +495,7 @@ fn the_unpacker_tells_why_it_failed() {
     };
     // Without memory, Rust says so and ends itself with a signal.
     let aborted = "echo 'memory allocation of 268435456 bytes failed' >&2; kill -ABRT $$";
-    for body in ["kill -KILL $$", aborted] {
+    for body in ["kill -KILL $$", "kill -TERM $$", aborted] {
         let e = why(body);
         assert!(e.code() == "memory" && !e.is_damage(), "{body}: {e}");
     }
@@ -504,8 +504,6 @@ fn the_unpacker_tells_why_it_failed() {
         matches!(&e, ToolError::Archive(w) if w.contains("perhaps") && w.contains("memory")),
         "{e}"
     );
-    let e = why("kill -TERM $$");
-    assert!(matches!(e, ToolError::Cancelled), "{e}");
     let e = why("echo 'the disk is full' >&2; exit 1");
     assert!(matches!(e, ToolError::DiskFull), "{e}");
     let e = why("echo noise >&2; echo 'the archive is not as expected: bad entry' >&2; exit 1");
@@ -792,10 +790,10 @@ fn youtube_needs_quickjs() {
         assert!(matches!(&e, ToolError::Test(w) if w.contains("QuickJS")), "{warning}: {e}");
     }
     // What yt-dlp really writes when a signal has ended QuickJS.
-    let e = check("2026.12.24", QUICKJS_KILLED).unwrap_err();
-    assert_eq!(e.code(), "memory", "{e}");
-    let e = check("2026.12.25", &QUICKJS_KILLED.replace("-9", "-15")).unwrap_err();
-    assert!(matches!(e, ToolError::Cancelled), "{e}");
+    for (version, signal) in [("2026.12.24", "-9"), ("2026.12.25", "-15")] {
+        let e = check(version, &QUICKJS_KILLED.replace("-9", signal)).unwrap_err();
+        assert_eq!(e.code(), "memory", "{signal}: {e}");
+    }
     check("2026.12.29", "[youtube] x: Some formats are missing for another reason").unwrap();
 }
 

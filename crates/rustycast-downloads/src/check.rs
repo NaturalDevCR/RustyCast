@@ -10,7 +10,7 @@ use rustix::io::Errno;
 use crate::ToolError;
 use crate::cookies::CookieCopy;
 use crate::memory::YOUTUBE;
-use crate::process::{Cancelled, Limits, ProcessError, command, run};
+use crate::process::{Cancelled, Limits, ProcessError, command, run, stopping};
 use crate::tools::{Tool, Toolbox, is_program};
 
 /// The first video of YouTube, which has always been there.
@@ -45,15 +45,17 @@ fn without_quickjs(line: &str) -> bool {
 }
 
 /// yt-dlp goes on when QuickJS ends, and only tells the number of the signal that ended it.
-fn quickjs_ended(stderr: &str) -> Option<ToolError> {
-    let by = |signal| stderr.lines().any(|l| l.contains("QuickJS") && l.contains(signal));
-    if by("(returncode: -9)") {
-        Some(ToolError::Memory("the system stopped QuickJS".into()))
-    } else if by("(returncode: -15)") {
-        Some(ToolError::Cancelled)
-    } else {
-        None
-    }
+/// The same signals as for [`ProcessError::Killed`].
+fn quickjs_ended(stderr: &str, cancelled: Cancelled) -> Option<ToolError> {
+    let signals = ["(returncode: -9)", "(returncode: -15)"];
+    let ended = |l: &str| l.contains("QuickJS") && signals.iter().any(|signal| l.contains(signal));
+    stderr.lines().any(ended).then(|| {
+        if stopping(cancelled) {
+            ToolError::Cancelled
+        } else {
+            ToolError::Memory("the system stopped QuickJS".into())
+        }
+    })
 }
 
 /// yt-dlp with everything turned off that could load foreign code or settings.
@@ -209,10 +211,12 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
     c.args(["--simulate", "-f", "bestaudio", "--print", "%(acodec)s", "--", VIDEO]);
     let out = run(c, ONLINE, &tools.memory, cancelled, &mut |_| {}).map_err(|e| match e {
         ProcessError::Killed => ToolError::Memory("the system stopped yt-dlp".into()),
-        ProcessError::Failed { ref stderr, .. } => quickjs_ended(stderr).unwrap_or(e.into()),
+        ProcessError::Failed { ref stderr, .. } => {
+            quickjs_ended(stderr, cancelled).unwrap_or(e.into())
+        }
         e => e.into(),
     })?;
-    if let Some(e) = quickjs_ended(&out.stderr) {
+    if let Some(e) = quickjs_ended(&out.stderr, cancelled) {
         return Err(e);
     }
     if let Some(line) = out.stderr.lines().find(|line| without_quickjs(line)) {
@@ -227,6 +231,7 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::QUICKJS_KILLED;
 
     fn failed(stderr: &str) -> String {
         let e = ProcessError::Failed { code: Some(1), stderr: stderr.into() };
@@ -234,6 +239,16 @@ mod tests {
             ToolError::Test(message) => message,
             e => panic!("{e:?}"),
         }
+    }
+
+    #[test]
+    fn quickjs_can_be_ended_by_a_shutdown() {
+        for signal in ["-9", "-15"] {
+            let text = QUICKJS_KILLED.replace("-9", signal);
+            let ended = |cancelled| quickjs_ended(&text, cancelled).unwrap().code();
+            assert_eq!((ended(&|| true), ended(&|| false)), ("cancelled", "memory"));
+        }
+        assert!(quickjs_ended(&QUICKJS_KILLED.replace("-9", "1"), &|| true).is_none());
     }
 
     #[test]

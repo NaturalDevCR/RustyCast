@@ -48,7 +48,8 @@ pub enum ProcessError {
     Failed { code: Option<i32>, stderr: String },
     #[error("it took too long")]
     TimedOut,
-    /// With SIGKILL, usually by the kernel when there is not enough memory.
+    /// With SIGKILL or SIGTERM, and the server goes on. Usually by the kernel or by a program like
+    /// `earlyoom`, when there is not enough memory.
     #[error("the system stopped it, perhaps because there is not enough memory")]
     Killed,
     /// Ended here, with this many bytes left, before the radio suffers.
@@ -222,7 +223,7 @@ fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
 }
 
 /// Whether the server stops, now or in a moment.
-fn stopping(cancelled: Cancelled) -> bool {
+pub(crate) fn stopping(cancelled: Cancelled) -> bool {
     let start = Instant::now();
     while !cancelled() {
         if start.elapsed() > LATE {
@@ -295,12 +296,13 @@ pub fn run(
             {
                 let stdout = stdout.finish(on_line);
                 let stderr = text(stderr);
+                let by = |signal: Signal| status.signal() == Some(signal.as_raw());
                 return if status.success() {
                     Ok(Output { stdout, stderr })
-                } else if status.signal() == Some(Signal::TERM.as_raw()) || stopping(cancelled) {
-                    // Somebody wanted it to end, so this is no answer of the program.
+                } else if stopping(cancelled) {
+                    // It was told to end like the server, so this is no answer of the program.
                     Err(ProcessError::Cancelled)
-                } else if status.signal() == Some(Signal::KILL.as_raw()) {
+                } else if by(Signal::KILL) || by(Signal::TERM) {
                     Err(ProcessError::Killed)
                 } else {
                     Err(ProcessError::Failed { code: status.code(), stderr })
@@ -418,7 +420,6 @@ mod tests {
         let end = |script: &str, cancelled: Cancelled| {
             run(sh(script), LIMITS, cancelled, &mut |_| {}).unwrap_err()
         };
-        assert!(matches!(end("kill -TERM $$", &|| false), ProcessError::Cancelled));
         // FFmpeg catches the signal and ends with a status of its own.
         let catches = "trap 'echo stopped >&2; exit 255' TERM; kill -TERM $$; sleep 1";
         let start = Instant::now();
@@ -428,6 +429,11 @@ mod tests {
         let start = Instant::now();
         let soon = || start.elapsed() > Duration::from_millis(250);
         assert!(matches!(end("kill -KILL $$", &soon), ProcessError::Cancelled));
+        let start = Instant::now();
+        let soon = || start.elapsed() > Duration::from_millis(250);
+        assert!(matches!(end("kill -TERM $$", &soon), ProcessError::Cancelled));
+        // `earlyoom` sends this signal when there is little memory.
+        assert!(matches!(end("kill -TERM $$", &|| false), ProcessError::Killed));
     }
 
     /// The script takes the memory away by writing the file that tells how much is left.

@@ -130,9 +130,19 @@ impl Server {
     }
 
     fn replace(&self, version: &str, script: &str) {
+        std::fs::write(self.program(version), format!("#!/bin/sh\n{script}\n")).unwrap();
+    }
+
+    fn program(&self, version: &str) -> PathBuf {
         let folder = self.folder().join("tools/yt_dlp").join(version);
-        let program = names(&folder).into_iter().find(|n| n.starts_with("yt-dlp")).unwrap();
-        std::fs::write(folder.join(program), format!("#!/bin/sh\n{script}\n")).unwrap();
+        let name = names(&folder).into_iter().find(|n| n.starts_with("yt-dlp")).unwrap();
+        folder.join(name)
+    }
+
+    /// Like [`replace`](Self::replace), but the program starts and tells its version.
+    fn answer(&self, version: &str, script: &str) {
+        let starts = format!("case \"$*\" in *--version*) echo {version}; exit 0 ;; esac");
+        self.replace(version, &format!("{starts}\n{script}"));
     }
 
     /// From the next release on, the test of YouTube waits. See [`HOLD`].
@@ -743,7 +753,7 @@ fn youtube_is_tested_again_on_request() {
     assert_eq!((status.youtube, status.untested, s.problem()), (None, None, None));
     assert_eq!((status.state, s.fake.requests()), (ModuleState::Ready, requests));
     // Only yt-dlp was asked. What it says is also remembered.
-    s.replace(OLD, "echo 'ERROR: no video' >&2; exit 1");
+    s.answer(OLD, "echo 'ERROR: no video' >&2; exit 1");
     s.run(Job::Test);
     assert_eq!(s.restart().status().youtube.as_deref(), Some("ERROR: no video"));
 }
@@ -751,20 +761,66 @@ fn youtube_is_tested_again_on_request() {
 /// systemd sends its signal to the tools and to the server at the same moment.
 #[test]
 fn a_shutdown_is_no_answer() {
-    let ended = "'; kill -TERM $$; echo '";
+    let ended = format!("{HOLD}; kill -TERM $$");
     let s = Server::new();
-    s.fake.set(|b| b.warning = Some(ended.into()));
-    let status = s.run(Job::Install);
+    // The server notices a little later than the program.
+    let stop = || {
+        s.held();
+        std::fs::write(s.home().join("go"), "").unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        s.app.stopping.store(true, Ordering::Release);
+    };
+    let go_on = || {
+        for file in ["pid", "go"] {
+            std::fs::remove_file(s.home().join(file)).unwrap();
+        }
+        s.app.stopping.store(false, Ordering::Release);
+    };
+    s.fake.set(|b| b.warning = Some(format!("'; {ended}; echo '")));
+    start(&s.app, Job::Install).unwrap();
+    stop();
+    let status = s.idle();
     assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
     assert_eq!((status.youtube, status.untested), (None, None));
+    go_on();
+
+    start(&s.app, Job::Test).unwrap();
+    stop();
+    let status = s.idle();
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, Some("cancelled")));
+    assert_eq!((status.youtube, status.untested), (None, None));
+    go_on();
+
+    s.fake.set(|b| b.yt_dlp = NEW.into());
+    start(&s.app, Job::Update(Tool::YtDlp)).unwrap();
+    stop();
+    assert_eq!((three(&s.idle()), s.problem()), ([Some(OLD), None, None], Some("cancelled")));
+    go_on();
+
+    s.replace(OLD, &ended);
+    recover(&s.app);
+    stop();
+    wait("the checks", || Arc::strong_count(&s.app) == 1);
+    assert_eq!(s.status().state, ModuleState::Ready);
+}
+
+/// `earlyoom` sends the same signal when there is little memory.
+#[test]
+fn a_program_that_somebody_ends_was_not_cancelled() {
+    let s = Server::new();
+    s.fake.set(|b| b.warning = Some("'; kill -TERM $$; echo '".into()));
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
+    assert_eq!(status.youtube, None);
+    assert!(status.untested.unwrap().contains("the system stopped yt-dlp"));
 
     s.fake.set(|b| b.yt_dlp = NEW.into());
     let status = s.run(Job::Update(Tool::YtDlp));
-    assert_eq!((three(&status), s.problem()), ([Some(OLD), None, None], Some("cancelled")));
+    assert_eq!((three(&status), s.problem()), ([Some(OLD), None, Some(NEW)], Some("memory")));
 
     s.replace(OLD, "kill -TERM $$");
     s.recover();
-    assert_eq!((s.status().state, s.problem()), (ModuleState::Ready, Some("cancelled")));
+    assert_eq!(s.status().state, ModuleState::Ready, "it says nothing about the tool");
 }
 
 /// A job that starts at once is busy again and forgets the problem of the one before.
