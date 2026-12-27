@@ -166,10 +166,22 @@ enum Outcome {
     MediaAway,
 }
 
-/// A file that is not there is only missing if the rest of the media folder is.
-fn file_gone(app: &App, id: i64) -> Result<Outcome, StoreError> {
+/// A file that is not there is only missing if the rest of the media folder is, and if it is
+/// still supposed to be there.
+fn file_gone(app: &App, id: i64, file: &Path) -> Result<Outcome, StoreError> {
     if !media_available(&app.config.media_dir) {
         return Ok(Outcome::MediaAway);
+    }
+    // The panel may have renamed, moved or trashed the song since the job started. The lock keeps
+    // that from happening between this look and the mark.
+    let _files = lock(&app.files);
+    let track = match app.store.track(id) {
+        Err(StoreError::NotFound) => return Ok(Outcome::Done),
+        other => other?,
+    };
+    if track.trashed_at.is_some() || app.config.media_dir.join(&track.path) != file || file.exists()
+    {
+        return Ok(Outcome::Done);
     }
     // The next scan finds out what happened to it.
     app.scan.notify();
@@ -180,7 +192,7 @@ fn file_gone(app: &App, id: i64) -> Result<Outcome, StoreError> {
 fn find_rhythm(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
     let file = app.config.media_dir.join(path);
     if !file.exists() {
-        return file_gone(app, id);
+        return file_gone(app, id, &file);
     }
     let run = std::panic::AssertUnwindSafe(|| detect_rhythm(&file, || app.is_stopping()));
     let rhythm = match std::panic::catch_unwind(run) {
@@ -203,7 +215,7 @@ fn save_rhythm(app: &App, id: i64, file: &Path, rhythm: &Rhythm) -> Result<Outco
     let tags = Tags::read(file).unwrap_or_default();
     // A disk that goes away in the middle of a song can look like a shorter song without tags.
     if !file.exists() {
-        return file_gone(app, id);
+        return file_gone(app, id, file);
     }
     match app.store.save_rhythm(id, tags.bpm, tags.key, rhythm) {
         // Deleted in the meantime.
@@ -237,6 +249,72 @@ mod tests {
         save_rhythm(&app, id, &media.join("a.wav"), &partial).unwrap();
         let track = app.store.track(id).unwrap();
         (track.tempo.value, track.missing)
+    }
+
+    /// An app with two analyzed songs, the first of which still waits for its tempo.
+    fn library() -> (tempfile::TempDir, Arc<App>, i64) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::load(dir.path(), |_| None).unwrap();
+        config.mdns = false;
+        let app = App::new(config).unwrap();
+        let media = &app.config.media_dir;
+        std::fs::create_dir_all(media).unwrap();
+        for name in ["other.wav", "a.wav"] {
+            std::fs::write(media.join(name), b"x").unwrap();
+        }
+        let song = FileInfo { path: "a.wav".into(), ..Default::default() };
+        let id = app.store.save_file(&song).unwrap();
+        (dir, app, id)
+    }
+
+    /// What the job does after the panel took the file away from where it was.
+    fn save_after(take_away: impl FnOnce(&App, i64)) -> (bool, bool) {
+        let (_dir, app, id) = library();
+        let old = app.config.media_dir.join("a.wav");
+        take_away(&app, id);
+        assert!(!old.exists());
+        let outcome = save_rhythm(&app, id, &old, &Rhythm::default()).unwrap();
+        (matches!(outcome, Outcome::Done), app.store.track(id).unwrap().missing)
+    }
+
+    #[test]
+    fn a_song_that_was_moved_meanwhile_is_not_missing() {
+        let moved = save_after(|app, id| crate::library::rename_track(app, id, "b.wav").unwrap());
+        assert_eq!(moved, (true, false));
+    }
+
+    #[test]
+    fn a_song_that_was_trashed_meanwhile_is_not_missing() {
+        let trashed = save_after(|app, id| crate::library::trash_tracks(app, &[id]).unwrap());
+        assert_eq!(trashed, (true, false));
+    }
+
+    #[test]
+    fn a_song_that_is_really_gone_is_missing_and_the_scan_learns_of_it() {
+        let (_dir, app, id) = library();
+        let file = app.config.media_dir.join("a.wav");
+        std::fs::remove_file(&file).unwrap();
+        save_rhythm(&app, id, &file, &Rhythm::default()).unwrap();
+        assert!(app.store.track(id).unwrap().missing);
+        let mut seen = 0;
+        app.scan.wait(&mut seen, Duration::ZERO);
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn new_songs_come_before_those_without_tempo() {
+        let (_dir, app, old) = library();
+        // As an older version would have left it. The new song has the lower number, so that the
+        // order of the numbers alone does not give the answer.
+        let c = rusqlite::Connection::open(app.config.database()).unwrap();
+        let second = FileInfo { path: "other.wav".into(), ..Default::default() };
+        let new = old;
+        let old = app.store.save_file(&second).unwrap();
+        c.execute("UPDATE track SET analysis = 'done' WHERE id = ?1", [old]).unwrap();
+        let next = |busy: &[i64]| next_job(&app, busy).unwrap().map(|(job, id, _)| (job, id));
+        assert!(next(&[]) == Some((Job::Analyze, new)));
+        assert!(next(&[new]) == Some((Job::Rhythm, old)));
+        assert!(next(&[new, old]).is_none());
     }
 
     #[test]

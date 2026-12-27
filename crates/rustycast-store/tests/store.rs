@@ -134,6 +134,15 @@ fn duplicates_are_grouped_and_can_be_dismissed() {
     assert_eq!(groups[0].tracks[0].path, "b.flac", "lossless is the one to keep");
     s.dismiss_duplicates(&ids).unwrap();
     assert!(s.duplicates().unwrap().is_empty());
+
+    // The background job for tempo and key keeps them dismissed, also when the same files are
+    // found to be alike again.
+    for id in &ids {
+        s.save_rhythm(*id, Some(120.0), None, &Rhythm::default()).unwrap();
+    }
+    s.save_duplicates(ids[1], &[(ids[0], 0.9)]).unwrap();
+    s.save_duplicates(ids[2], &[]).unwrap();
+    assert!(s.duplicates().unwrap().is_empty());
 }
 
 #[test]
