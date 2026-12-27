@@ -5256,6 +5256,7 @@
           "geoip_missing",
           "undeclared_proxy",
           "port_unavailable",
+          "raw_audio_refused",
           "disk_low",
           "backup_failed",
           "downloads_failing"

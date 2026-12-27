@@ -108,6 +108,8 @@ pub enum AlertKind {
     UndeclaredProxy,
     /// The port for Snapcast could not be opened.
     PortUnavailable,
+    /// Something, probably Snapcast, wants raw audio from an address that is not on the list.
+    RawAudioRefused,
     DiskLow,
     BackupFailed,
     /// One download after the other fails.

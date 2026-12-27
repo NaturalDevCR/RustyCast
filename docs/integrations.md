@@ -25,8 +25,15 @@ The panel shows them under "Addresses", together with the QR code.
    ```
 
 3. Restart the Snapcast server.
+4. Choose the new source for the group of every room, in the app or the web page of Snapcast. Rooms keep the source they had, and new ones start with the first one of `snapserver.conf`. In a fresh installation, that is an empty source called `default`.
 
 The address has to be a number. Snapcast does not accept names here.
+
+If nothing is heard:
+
+- **The panel warns that Snapcast was refused.** Its address is not on the list. Add the one that the warning shows. If Snapcast runs on the same machine, that can be `127.0.0.1` or the address of the machine, depending on the line in `snapserver.conf`.
+- **The station shows a listener with the output `pcm`.** The audio arrives at Snapcast. Check the source of the group, the volume and whether the room is muted.
+- **Neither of them.** Snapcast does not reach the port. Check the address and the port in `snapserver.conf` and the firewall. In Docker without the network of the host, the port has to be published too, such as `4953:4953`.
 
 ## API
 

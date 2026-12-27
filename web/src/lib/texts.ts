@@ -549,6 +549,10 @@ export const texts = {
     'Snapcast needs a numeric IP address of this server, not a name.',
     'Snapcast necesita la dirección IP numérica de este servidor, no un nombre.',
   ],
+  'pcm.group': [
+    'Then restart Snapcast and choose this source for the group of every room. Until then, rooms stay with the source they had and can be silent.',
+    'Después reinicia Snapcast y elige esta fuente en el grupo de cada sala. Mientras tanto, las salas siguen con la fuente que tenían y pueden quedar en silencio.',
+  ],
 
   // Settings of a station
   timezone: ['Time zone', 'Zona horaria'],
@@ -1478,6 +1482,11 @@ export const texts = {
   'alert.port_unavailable.help': [
     'Choose another port for Snapcast in this station.',
     'Elige otro puerto para Snapcast en esta estación.',
+  ],
+  'alert.raw_audio_refused': ['Snapcast was refused', 'Se rechazó a Snapcast'],
+  'alert.raw_audio_refused.help': [
+    'If this is the address of your Snapcast server, add it in this station under Listeners.',
+    'Si es la dirección de tu servidor Snapcast, agrégala en esta estación, en Oyentes.',
   ],
   'alert.disk_low': ['Little disk space', 'Poco espacio en disco'],
   'alert.disk_low.help': [

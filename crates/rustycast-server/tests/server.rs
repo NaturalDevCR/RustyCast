@@ -246,6 +246,66 @@ impl Client {
     }
 }
 
+/// What Snapcast gets within a second from the port for raw audio.
+fn raw_audio(port: u16) -> Vec<u8> {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return Vec::new() };
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut data = vec![0; 192_000];
+    let mut length = 0;
+    while length < data.len() {
+        match s.read(&mut data[length..]) {
+            Ok(n) if n > 0 => length += n,
+            _ => break,
+        }
+    }
+    data.truncate(length);
+    data
+}
+
+#[test]
+fn snapcast_gets_audio_and_a_refused_address_is_reported() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let path = format!("/stations/{id}/access");
+    let original = s.api(&admin, "GET", &path, Value::Null).ok();
+    let allow = |enabled: bool, address: &str| {
+        let mut access = original.clone();
+        access["pcm"] = json!({ "enabled": enabled, "port": port, "allow": [address] });
+        s.api(&admin, "PUT", &path, access).ok();
+    };
+    let refused = || {
+        let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok();
+        let mut found =
+            alerts.as_array().unwrap().iter().filter(|a| a["kind"] == "raw_audio_refused");
+        let first = found.next().map(|a| (a["station"].clone(), a["detail"].clone()));
+        assert!(found.next().is_none(), "one is enough");
+        first
+    };
+
+    // Snapcast says that it is connected, so only the panel can tell what is wrong.
+    allow(true, "10.9.9.9");
+    s.wait("the port", || TcpStream::connect(("127.0.0.1", port)).is_ok());
+    assert!(raw_audio(port).is_empty());
+    s.wait("the alert", || refused().is_some());
+    assert_eq!(refused(), Some((json!(id), json!("127.0.0.1"))));
+
+    allow(true, "127.0.0.1");
+    // Snapcast connects again by itself.
+    let audio = raw_audio(port);
+    assert_eq!(audio.len(), 192_000);
+    let loud = audio.chunks_exact(2).any(|b| i16::from_le_bytes([b[0], b[1]]).abs() > 1000);
+    assert!(loud, "only silence");
+    assert_eq!(refused(), None);
+
+    // Nobody needs the alert when the port is closed.
+    allow(true, "10.9.9.9");
+    s.wait("the alert again", || raw_audio(port).is_empty() && refused().is_some());
+    allow(false, "10.9.9.9");
+    s.wait("the end of the alert", || refused().is_none());
+}
+
 #[test]
 fn accounts_sessions_and_roles() {
     let s = Server::new();
