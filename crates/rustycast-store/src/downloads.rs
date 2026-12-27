@@ -9,15 +9,17 @@ use rustycast_downloads::link::Source;
 use rustycast_downloads::matching::{Name, artists};
 use rustycast_downloads::naming::USUAL;
 use rustycast_downloads::song::Song;
+use rustycast_downloads::split::Method;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 
 use crate::db::{Json, Result, found};
 use crate::folders::usable;
+use crate::splits::PART_NAME;
 use crate::{Store, now};
 
 /// How songs are downloaded, and where to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DownloadOptions {
     #[serde(default)]
@@ -40,6 +42,42 @@ pub struct DownloadOptions {
     #[serde(default = "usual_name")]
     #[schema(default = "{artist} - {title}")]
     pub name: String,
+    /// Make several songs of long recordings.
+    #[serde(default)]
+    pub split: Option<DownloadSplit>,
+}
+
+/// How long recordings become songs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadSplit {
+    #[serde(default)]
+    pub method: Method,
+    /// What is not longer than this stays in one piece, in seconds.
+    #[serde(default = "long")]
+    #[schema(default = 900, maximum = 14400)]
+    pub longer_than: u32,
+    /// Wait until somebody has looked at the parts. Otherwise that is only necessary if they are
+    /// not clear.
+    #[serde(default = "yes")]
+    #[schema(default = true)]
+    pub review: bool,
+    /// How the files of the songs are named. The number is their place in the recording.
+    #[serde(default = "part_name")]
+    #[schema(default = "{n} - {artist} - {title}")]
+    pub name: String,
+}
+
+fn long() -> u32 {
+    900
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn part_name() -> String {
+    PART_NAME.to_owned()
 }
 
 fn usual_name() -> String {
@@ -59,6 +97,7 @@ impl Default for DownloadOptions {
             subfolder: false,
             playlist: None,
             name: usual_name(),
+            split: None,
         }
     }
 }
@@ -89,6 +128,8 @@ pub enum DownloadState {
     NeedsChoice,
     Downloading,
     Converting,
+    /// It has arrived, and is being made into several songs.
+    Splitting,
     Done,
     /// The song was in the library already.
     Skipped,
@@ -143,7 +184,10 @@ pub struct Download {
     pub choice: Option<Song>,
     /// What the song could be.
     pub candidates: Vec<Song>,
+    /// Its track, or the first one if there are several.
     pub track: Option<i64>,
+    /// Where it is made into several songs.
+    pub split: Option<i64>,
     /// Whether that has a picture.
     pub has_artwork: bool,
     /// Why it failed, or why it waits for another attempt.
@@ -207,10 +251,11 @@ pub(crate) fn named<T: DeserializeOwned>(r: &Row, column: &str) -> rusqlite::Res
 }
 
 const DOWNLOADS: &str = "SELECT d.*, coalesce(
-        (SELECT k.has_artwork FROM track k WHERE k.id = d.track), 0) AS has_artwork
+        (SELECT k.has_artwork FROM track k WHERE k.id = d.track), 0) AS has_artwork,
+        (SELECT max(s.id) FROM split s WHERE s.download = d.id) AS split
      FROM download d";
 
-const WAITING: &str = "('queued', 'matching', 'downloading', 'converting')";
+const WAITING: &str = "('queued', 'matching', 'downloading', 'converting', 'splitting')";
 const OVER: &str = "('done', 'skipped', 'failed', 'cancelled')";
 
 impl DownloadView {
@@ -234,6 +279,7 @@ fn download(r: &Row) -> rusqlite::Result<Download> {
         choice: r.get::<_, Option<Json<_>>>("choice")?.map(|j| j.0),
         candidates: r.get::<_, Json<_>>("candidates")?.0,
         track: r.get("track")?,
+        split: r.get("split")?,
         has_artwork: r.get("has_artwork")?,
         error: match r.get::<_, Option<String>>("error")? {
             Some(_) => Some(named(r, "error")?),
@@ -595,6 +641,31 @@ impl Store {
                 [],
             )?;
             Ok(())
+        })
+    }
+
+    /// Those that are being made into several songs.
+    pub fn splitting_downloads(&self, which: Which) -> Result<Vec<i64>> {
+        let (condition, id) = which.condition();
+        self.read(|c| {
+            let sql = format!("SELECT id FROM download WHERE {condition} AND state = 'splitting'");
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The tracks that come from the same place, in the order in which they arrived: several if it
+    /// was a recording that was split.
+    pub fn tracks_from(&self, source: Source, id: &str, limit: Option<&[i64]>) -> Result<Vec<i64>> {
+        let (visible, limit) = (visible(), stations(limit)?);
+        self.read(|c| {
+            let mut s = c.prepare_cached(&format!(
+                "SELECT t.id FROM track_source o JOIN track t ON t.id = o.track
+                 WHERE o.source = ?2 AND o.source_id = ?3
+                 AND t.missing_since IS NULL AND t.trashed_at IS NULL AND {visible} ORDER BY t.id"
+            ))?;
+            let found = s.query_map(params![limit, name(&source), id], |r| r.get(0))?;
+            Ok(found.collect::<rusqlite::Result<_>>()?)
         })
     }
 

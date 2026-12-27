@@ -351,6 +351,7 @@ mod downloads {
             duration: Some(180.0),
             artwork: None,
             exact: false,
+            parts: 0,
         }
     }
 

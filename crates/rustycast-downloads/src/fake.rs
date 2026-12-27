@@ -379,7 +379,7 @@ fn file(repo: &str, version: &str, name: &str, behavior: &Behavior, origin: &str
 
 /// Behaves like yt-dlp for the few addresses that the tests use.
 ///
-/// Every song lasts 3 seconds and is made with the FFmpeg that yt-dlp is told to use. The song `N`
+/// Most songs last 3 seconds. They are made with the FFmpeg that yt-dlp is told to use. The song `N`
 /// is called `Band N - Song N (Official Video)`. The first letters of its identifier say more:
 ///
 /// | Identifier | What happens |
@@ -393,6 +393,9 @@ fn file(repo: &str, version: &str, name: &str, behavior: &Behavior, origin: &str
 /// | `short00000N` | Half of it is missing |
 /// | `stream0000N` | It is a live stream |
 /// | `slow000000N` | It never ends |
+/// | `album00000N` | 36 seconds with three chapters, and another name in the description |
+/// | `times00000N` | The same without chapters, but with their times in the description |
+/// | `tape000000N` | 210 seconds, with 3 seconds of silence after 67 and after 137 |
 ///
 /// The playlist `PLfakeN` has the songs 1 to `N`, and `PLmixed` one of several kinds.
 fn yt_dlp(version: &str, b: &Behavior, origin: &str) -> String {
@@ -429,13 +432,17 @@ tell() {
     track*|sound*) name="\"title\": \"Song $n\", \"track\": \"Song $n\", \"artists\": [\"Band $n\", \"Guest\"], \"album\": \"Album $n\", \"release_year\": 1999" ;;
     short*) length=60 ;;
     stream*) name="$name, \"live_status\": \"is_live\"" ;;
+    album*) length=36; name="$name, \"chapters\": [{\"start_time\": 0.0, \"title\": \"01. First\"}, {\"start_time\": 12.0, \"title\": \"02. Guest - Second\"}, {\"start_time\": 24.0, \"title\": \"03. Third\"}], \"description\": \"An album\"" ;;
+    times*) length=36; name="$name, \"chapters\": null, \"description\": \"Songs:\\n0:00 First\\n0:12 Second\\n0:24 Third\"" ;;
+    tape*) length=210 ;;
   esac
   case $url in
     https://soundcloud.com/*) page=$url ;;
     https://www.youtube.com/*|ytsearch*) page="https://www.youtube.com/watch?v=$1" ;;
     *) page=$url ;;
   esac
-  echo "{\"id\": \"$1\", \"webpage_url\": \"$page\", \"duration\": $length, \"thumbnail\": \"@ORIGIN@/pictures/$n.jpg\", $name$2}"
+  # Not with echo, which would make a new line of \n.
+  printf '%s\n' "{\"id\": \"$1\", \"webpage_url\": \"$page\", \"duration\": $length, \"thumbnail\": \"@ORIGIN@/pictures/$n.jpg\", $name$2}"
 }
 id=
 case $url in
@@ -473,15 +480,20 @@ esac
 if [ -z "$flat$out" ]; then echo opus; exit 0; fi
 if [ -z "$out" ]; then tell "$id"; exit 0; fi
 case $id in stream*) exit 0 ;; esac
-echo "${print%%\%*}$(tell "$id")" | sed 's/^before_dl://'
+printf '%s\n' "${print%%\%*}$(tell "$id")" | sed 's/^before_dl://'
 folder=$(printf %s "${out%/*}" | sed 's/%%/%/g')
 echo "rustycast-progress 10 100 NArustycast-progress 25 100 NA"
+sound="sine=frequency=$((300 + n)):duration=3"
+case $id in
+  album*|times*) sound="sine=frequency=$((300 + n)):duration=36" ;;
+  tape*) sound="aevalsrc=exprs='0.2*sin(880*PI*t)*lt(mod(t,70),67)':d=210" ;;
+esac
 case $id in
   slow*) : > "$folder/audio.webm"; while :; do echo "rustycast-progress 50 100 NA"; sleep 0.1; done ;;
   sound*) set -- aac "$folder/audio.m4a" ;;
   *) set -- libopus "$folder/audio.webm" ;;
 esac
-"$ffmpeg" -nostdin -v error -f lavfi -i "sine=frequency=$((300 + n)):duration=3" -ac 2 -c:a "$1" -b:a 96k "$2" >&2 || exit 1
+"$ffmpeg" -nostdin -v error -f lavfi -i "$sound" -ac 2 -c:a "$1" -b:a 96k "$2" >&2 || exit 1
 echo "rustycast-progress 100 100 NA"
 "#;
     let youtube = if b.youtube {

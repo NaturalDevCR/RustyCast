@@ -138,6 +138,7 @@ fn song(row: &Value) -> Option<Song> {
         duration: row["duration"].as_f64().filter(|d| *d > 0.0),
         artwork: cover(&row["album"]),
         exact: true,
+        parts: 0,
     })
 }
 

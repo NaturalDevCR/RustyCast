@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustycast_downloads::ToolError;
-use rustycast_downloads::convert::{Format, convert};
+use rustycast_downloads::convert::{Format, convert, probe};
 use rustycast_downloads::cookies::{CookieCopy, Site};
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{Source, check_site};
@@ -17,16 +17,19 @@ use rustycast_downloads::ytdlp::{self, Session};
 use rustycast_store::{Batch, Download, DownloadState, StoreError};
 
 use super::find::{Found, complete, find};
-use super::import::{add_to_playlist, import, square};
+use super::import::{add_to_playlist, failed, import, square};
 use super::queue::{ATTEMPTS, breathe, progress, tell};
 use crate::app::App;
 use crate::library::free_space;
+use crate::splits::{self, Arrived};
 
 /// Space that is left alone, like for uploads.
 const RESERVE: u64 = 500 << 20;
 
 pub(super) enum Outcome {
     Done(i64),
+    /// It is long, and becomes several songs somewhere else.
+    Splitting,
     /// It is this track of the library.
     Skipped {
         track: i64,
@@ -180,6 +183,23 @@ fn known(app: &App, song: &Song, batch: &Batch) -> Result<Option<i64>, StoreErro
     Ok(known.into_iter().next().flatten())
 }
 
+/// Adds what is there already to the playlist: all songs of a recording that was split.
+fn add_known(app: &App, batch: &Batch, song: &Song, track: i64) -> Result<(), StoreError> {
+    let Some(playlist) = batch.options.playlist else { return Ok(()) };
+    let mut tracks = vec![track];
+    // A song can be there twice as well, but not in pieces.
+    let whole = song.duration.zip(app.store.track(track)?.duration);
+    if whole.is_some_and(|(whole, part)| part < whole - 5.0) {
+        let limit = app.store.folder_rules()?.stations(&batch.folder).unwrap_or_default();
+        let parts = app.store.tracks_from(song.source, &song.id, Some(&limit))?;
+        if parts.contains(&track) {
+            tracks = parts;
+        }
+    }
+    add_to_playlist(app, Some(playlist), &tracks);
+    Ok(())
+}
+
 fn room(path: &Path) -> Result<(), Failure> {
     match free_space(path) {
         Some(free) if free < RESERVE => Err(ToolError::DiskFull.into()),
@@ -219,7 +239,7 @@ pub(super) fn download(
     if !download.again
         && let Some(track) = known(app, &download.song, &batch).map_err(not_stored)?
     {
-        add_to_playlist(app, options.playlist, &[track]);
+        add_known(app, &batch, &download.song, track).map_err(not_stored)?;
         return Ok(Outcome::Skipped { track, asked: false });
     }
     let mut target = download.choice.as_ref().unwrap_or(&download.song).clone();
@@ -262,7 +282,7 @@ pub(super) fn download(
             // Only its name there is a little different.
             let source = download.song.source;
             app.store.add_track_source(track, source, &download.song.id).map_err(not_stored)?;
-            add_to_playlist(app, options.playlist, &[track]);
+            add_known(app, &batch, &target, track).map_err(not_stored)?;
             return Ok(Outcome::Skipped { track, asked: true });
         }
         if searched {
@@ -284,20 +304,28 @@ pub(super) fn download(
     })?;
 
     state(DownloadState::Converting)?;
-    let expected = got.song.duration;
-    let extension = convert(
-        &tools.sound(),
-        &got.file,
-        &folder.0,
-        options.format,
-        options.quality,
-        expected,
-        &cancelled,
-    )?;
+    let ytdlp::Downloaded { file, song: got, chapters, description } = got;
+    let expected = got.duration;
+    let split = match &options.split {
+        Some(split) => {
+            let known = |d: f64| d > f64::from(split.longer_than);
+            let length = match expected {
+                None => probe(&tools.sound(), &file, &cancelled)?.duration,
+                length => length,
+            };
+            length.is_some_and(known).then_some(split)
+        }
+        None => None,
+    };
+    // Converted only once: when it is cut.
+    let (format, quality) =
+        if split.is_some() { (Format::Original, 320) } else { (options.format, options.quality) };
+    let extension =
+        convert(&tools.sound(), &file, &folder.0, format, quality, expected, &cancelled)?;
     // The names that somebody found while searching are as good as those of a catalogue.
     let found = match &download.choice {
-        Some(choice) => merged(choice.clone(), got.song),
-        None => got.song,
+        Some(choice) => merged(choice.clone(), got),
+        None => got,
     };
     let song = merged(download.song, found);
     let cover = cover(app, &song, &cancelled);
@@ -309,6 +337,25 @@ pub(super) fn download(
         Some(names) => Song { title: names.title, artist: names.artist, ..song },
         None => song,
     };
+    let sources = || [Some(&song), download.choice.as_ref()].into_iter().flatten();
+    if let Some(split) = split {
+        splits::begin(
+            app,
+            Arrived {
+                download: id,
+                batch: batch.id,
+                song: &song,
+                sources: sources().map(|s| (s.source, s.id.clone())).collect(),
+                chapters,
+                description,
+                file: &folder.0.join(format!("song.{extension}")),
+                cover,
+                split,
+            },
+        )
+        .map_err(failed)?;
+        return Ok(Outcome::Splitting);
+    }
     let known =
         Names { artist: &song.artist, title: &song.title, album: &song.album, year: song.year };
     let count = |n: i64| usize::try_from(n).unwrap_or(0);
@@ -318,7 +365,7 @@ pub(super) fn download(
         count(batch.total),
     );
     let track = import(app, batch.id, &song, &folder.0, extension, cover, &name)?;
-    for song in [Some(&song), download.choice.as_ref()].into_iter().flatten() {
+    for song in sources() {
         app.store.add_track_source(track, song.source, &song.id).map_err(not_stored)?;
     }
     add_to_playlist(app, options.playlist, &[track]);
@@ -343,6 +390,7 @@ mod tests {
             duration: None,
             artwork: Some(title.into()),
             exact,
+            parts: 0,
         };
         let catalogue = song("Song", "", None, true);
         let video = song("Song (Video)", "Uploads", Some(2020), false);

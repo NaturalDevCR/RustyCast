@@ -237,27 +237,48 @@ fn split(r: &Row) -> rusqlite::Result<Split> {
     })
 }
 
+fn insert(t: &Transaction, new: &NewSplit) -> Result<i64> {
+    t.execute(
+        "INSERT INTO split (state, track, download, recording, method, options, folder,
+            target, review, created_by, created_at)
+         VALUES ('measuring', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            new.track,
+            new.download,
+            Json(new.recording),
+            Json(new.method),
+            Json(new.options),
+            new.folder,
+            new.options.folder,
+            new.review,
+            new.created_by,
+            now()
+        ],
+    )?;
+    Ok(t.last_insert_rowid())
+}
+
 impl Store {
     pub fn create_split(&self, new: &NewSplit) -> Result<i64> {
+        self.write(|t| insert(t, new))
+    }
+
+    /// Splits what was downloaded. `place` puts its file where the split needs it: nobody sees
+    /// the split before that has worked.
+    pub fn split_download(
+        &self,
+        new: &NewSplit,
+        place: impl Fn(i64) -> std::io::Result<()>,
+    ) -> Result<i64> {
         self.write(|t| {
+            let id = insert(t, new)?;
             t.execute(
-                "INSERT INTO split (state, track, download, recording, method, options, folder,
-                    target, review, created_by, created_at)
-                 VALUES ('measuring', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    new.track,
-                    new.download,
-                    Json(new.recording),
-                    Json(new.method),
-                    Json(new.options),
-                    new.folder,
-                    new.options.folder,
-                    new.review,
-                    new.created_by,
-                    now()
-                ],
+                "UPDATE download SET state = 'splitting', error = NULL, message = '',
+                    retry_at = NULL, candidates = '[]' WHERE id = ?1",
+                [new.download],
             )?;
-            Ok(t.last_insert_rowid())
+            place(id)?;
+            Ok(id)
         })
     }
 

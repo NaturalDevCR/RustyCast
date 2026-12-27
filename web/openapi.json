@@ -6412,6 +6412,14 @@
           "song": {
             "$ref": "#/components/schemas/Song"
           },
+          "split": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Where it is made into several songs."
+          },
           "state": {
             "$ref": "#/components/schemas/DownloadState"
           },
@@ -6420,7 +6428,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Its track, or the first one if there are several."
           }
         }
       },
@@ -6524,6 +6533,17 @@
             "default": 192,
             "minimum": 0
           },
+          "split": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadSplit",
+                "description": "Make several songs of long recordings."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "subfolder": {
             "type": "boolean",
             "description": "Put an album or playlist into a folder of its own, with its name."
@@ -6616,6 +6636,34 @@
           "other"
         ]
       },
+      "DownloadSplit": {
+        "type": "object",
+        "description": "How long recordings become songs.",
+        "properties": {
+          "longer_than": {
+            "type": "integer",
+            "format": "int32",
+            "description": "What is not longer than this stays in one piece, in seconds.",
+            "default": 900,
+            "maximum": 14400,
+            "minimum": 0
+          },
+          "method": {
+            "$ref": "#/components/schemas/SplitMethod"
+          },
+          "name": {
+            "type": "string",
+            "description": "How the files of the songs are named. The number is their place in the recording.",
+            "default": "{n} - {artist} - {title}"
+          },
+          "review": {
+            "type": "boolean",
+            "description": "Wait until somebody has looked at the parts. Otherwise that is only necessary if they are\nnot clear.",
+            "default": true
+          }
+        },
+        "additionalProperties": false
+      },
       "DownloadState": {
         "type": "string",
         "enum": [
@@ -6624,6 +6672,7 @@
           "needs_choice",
           "downloading",
           "converting",
+          "splitting",
           "done",
           "skipped",
           "failed",
@@ -10173,6 +10222,11 @@
           "id": {
             "type": "string",
             "description": "Identifies the song within its source."
+          },
+          "parts": {
+            "type": "integer",
+            "description": "How many songs its site names within it, by chapters or times in the description. 0 for a\nsingle song.",
+            "minimum": 0
           },
           "source": {
             "$ref": "#/components/schemas/DownloadSource"

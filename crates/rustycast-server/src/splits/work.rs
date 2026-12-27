@@ -14,8 +14,8 @@ use rustycast_media::{AnalysisError, TagEdit, Tags, measure};
 use rustycast_store::{Split, SplitPart, SplitProblem, SplitState, StoreError};
 
 use super::{
-    Current, cache, clear_recording, file_name, material, numbers, put_parts, recording_dir,
-    source, tell, tools,
+    Current, cache, clear_recording, end_download, file_name, material, numbers, put_parts,
+    recording_dir, source, tell, tools,
 };
 use crate::app::{App, lock};
 use crate::downloads::add_to_playlist;
@@ -445,6 +445,12 @@ fn finish(app: &App, id: i64) -> Result<(), Stop> {
             app.library_changed();
         }
         _ => add_to_playlist(app, split.options.playlist, &songs),
+    }
+    if let Some(download) = split.download
+        && let Some(first) = songs.first()
+    {
+        let skipped = split.parts.iter().all(|p| p.track.is_none());
+        end_download(app, |store| store.finish_download(download, *first, skipped))?;
     }
     update(app, id, SplitState::Cutting, None, |s| s.state = SplitState::Done)?;
     clear_recording(app, id);

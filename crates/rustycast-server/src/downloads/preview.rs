@@ -13,7 +13,7 @@ use rustycast_downloads::convert::QUALITIES;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{self, Kind, LinkError, Source, Target, check_site};
 use rustycast_downloads::process::Cancelled;
-use rustycast_downloads::song::{Listing, Song};
+use rustycast_downloads::song::{LONGEST, Listing, Song};
 use rustycast_downloads::{deezer, spotify, web, ytdlp, ytmusic};
 use rustycast_store::{Batch, DownloadOptions, GivenNames, NewBatch, NewSong, Role};
 use serde::{Deserialize, Serialize};
@@ -357,6 +357,14 @@ pub(super) fn check_options(
     check_quality(options.quality)?;
     options.name = options.name.trim().to_owned();
     crate::library::pattern(&options.name)?;
+    if let Some(split) = &mut options.split {
+        crate::splits::check_method(&split.method)?;
+        split.name = split.name.trim().to_owned();
+        crate::library::pattern(&split.name)?;
+        if !(10..=LONGEST as u32).contains(&split.longer_than) {
+            return Err(ApiError::invalid("only recordings of 10 seconds to 4 hours can be split"));
+        }
+    }
     options.folder = clean_path(&options.folder)?;
     let folder = match title {
         Some(title) if options.subfolder => own_folder(&options.folder, title),

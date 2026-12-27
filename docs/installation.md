@@ -83,7 +83,7 @@ On Linux and in Proxmox the update checks the download and saves the database. I
 
 ## Backups
 
-RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately. The [download module](downloads.md#backups) and its cookies are not in them either.
+RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately. The [download module](downloads.md#backups), its cookies and [recordings that wait to be split](downloads.md#splitting-long-recordings) are not in them either.
 
 To restore one:
 

@@ -8,6 +8,7 @@
   import { route } from '../lib/route.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Empty from '../ui/Empty.svelte'
+  import { ask } from '../ui/ask.svelte'
   import SplitsLink from './splits/SplitsLink.svelte'
   import Found from './downloads/Found.svelte'
   import Row from './downloads/Row.svelte'
@@ -133,8 +134,11 @@
   const act = (path: '/api/v1/downloads/pause' | '/api/v1/downloads/resume') =>
     attempt(() => ok(api.POST(path)))
   /** Only of this tab: the others of the group are not seen here. */
-  const cancel = (batch: number) => {
+  const cancel = async (batch: number) => {
     if (view === 'watches') return
+    // Somebody may have worked on the parts of a recording.
+    const splitting = list?.downloads.some((d) => d.batch === batch && d.state === 'splitting')
+    if (splitting && !(await ask(t('downloads.cancel_ask'), t('downloads.cancel_all')))) return
     const params = { path: { batch }, query: { view } }
     return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/cancel', { params })))
   }

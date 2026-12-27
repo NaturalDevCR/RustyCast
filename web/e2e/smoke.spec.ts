@@ -950,6 +950,38 @@ async function download() {
   expect(problems.splice(0)).toEqual([expect.stringContaining('502')])
 }
 
+/** One recording with chapters, which are cut at once, and one with silence, which somebody checks. */
+async function splitDownloads() {
+  await go('Downloads')
+  const box = page.getByLabel('Link or name of a song')
+  const found = page.getByRole('region', { name: 'What was found' })
+  await box.fill('https://www.youtube.com/watch?v=album000006')
+  await box.press('Enter')
+  await expect(found.getByText('3 songs inside')).toBeVisible()
+  await found.getByRole('button', { name: 'Close' }).click()
+
+  await box.fill('https://www.youtube.com/watch?v=tape0000007')
+  await box.press('Enter')
+  await found.getByLabel('Split long recordings into songs').check()
+  await found.getByLabel('Only if longer than').fill('2')
+  await found.getByLabel(/^How/).selectOption('Silence between songs')
+  await found.getByLabel('Shortest song').fill('30')
+  await found.getByLabel('Look at the parts first').uncheck()
+  await found.getByLabel('Look at the parts first').check()
+  await button('Download (1)').click()
+  await expect(found).toHaveCount(0)
+  await page.getByRole('link', { name: 'See the parts' }).click({ timeout: 30_000 })
+  const parts = page.getByRole('region', { name: 'Parts' }).getByRole('listitem')
+  await expect(parts).toHaveCount(3, { timeout: 30_000 })
+  await expect(page.getByLabel('Replace the original')).toHaveCount(0)
+  await page.getByLabel('Title, 1').fill('From a tape')
+  await button('Cut 3 songs').click()
+  await expect(page.getByText('The songs are in the library.')).toBeVisible({ timeout: 30_000 })
+  await go('Downloads')
+  await go('History')
+  await expect(page.getByRole('main').getByRole('listitem').first()).toContainText('Done')
+}
+
 test('the download module is installed, gets cookies and is removed', async () => {
   await go('Administration')
   await go('Modules')
@@ -997,6 +1029,7 @@ test('the download module is installed, gets cookies and is removed', async () =
   await button(/^Save$/).click()
   await expect(button(/^Save$/)).toBeDisabled()
   await download()
+  await splitDownloads()
 
   // After the songs of before, there is no room for another one in this hour.
   await go('Administration')

@@ -7,6 +7,7 @@
   import Dialog from '../../ui/Dialog.svelte'
   import Field from '../../ui/Field.svelte'
   import Options from './Options.svelte'
+  import Splitting from './Splitting.svelte'
 
   /** For a playlist that was just found, or one that is watched already. */
   let {
@@ -89,6 +90,7 @@
       </select>
     </Field>
     <Options bind:options list={!!found} numbered={false} />
+    <Splitting bind:split={options.split} />
     {#if options.playlist != null}
       <p class="rounded-lg bg-warn-soft px-4 py-2 text-sm">{t('watch.unheard')}</p>
     {/if}
