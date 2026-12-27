@@ -13,10 +13,11 @@
   }: { track: S['Track']; manager: boolean; onsaved: (track: S['Track']) => void } = $props()
 
   const valuesOf = (x: S['Track']) => ({ bpm: x.tempo.value ?? null, key: x.key.value ?? '' })
+  const first = untrack(() => valuesOf(track))
   // What the fields were filled with. Only what differs from it was touched.
-  let shown = untrack(() => valuesOf(track))
-  let bpm = $state<number | null>(shown.bpm)
-  let key = $state(shown.key)
+  let shown = $state.raw(first)
+  let bpm = $state<number | null>(first.bpm)
+  let key = $state(first.key)
 
   // Other parts of the dialog bring newer values. Fields that nobody touched follow them.
   $effect.pre(() => {
@@ -103,7 +104,9 @@
       >
         {t('rhythm.reset')}
       </button>
-      <button class="btn btn-primary">{t('rhythm.save')}</button>
+      <button class="btn btn-primary" disabled={bpm === shown.bpm && key === shown.key}>
+        {t('rhythm.save')}
+      </button>
     </div>
   {/if}
 </form>

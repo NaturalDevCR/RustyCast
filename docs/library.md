@@ -16,7 +16,7 @@ Playlists, cue points and history follow a file when it moves. Deleted tracks wa
 
 ## Tempo and key
 
-Every song from 30 seconds to 10 minutes gets its tempo in beats per minute (BPM) and its musical key. Songs that were in the library before get them in the background, after new ones.
+Songs from 30 seconds to 10 minutes get their tempo in beats per minute (BPM) and their musical key. Those without a clear beat or key may stay empty. Songs that were in the library before get them in the background, after new ones.
 
 Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor, B for major. `8A` is A minor and `8B` is C major. Two songs mix well if they have the same code, the same letter and the number before or after, or the same number and the other letter. After 12 comes 1.
 

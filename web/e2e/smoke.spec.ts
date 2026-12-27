@@ -63,11 +63,32 @@ test('songs are found by tempo and key', async () => {
   await page.getByLabel('Search by title').fill('')
   await button(/^Tone 262/).dblclick()
   const dialog = page.getByRole('dialog')
+  const save = dialog.getByRole('button', { name: 'Save tempo and key' })
+  const half = dialog.getByRole('button', { name: 'Half the tempo' })
+  const twice = dialog.getByRole('button', { name: 'Twice the tempo' })
+  const key = dialog.getByRole('combobox', { name: 'Key' })
+  // There is nothing to save until something changes.
+  await expect(save).toBeDisabled()
   await dialog.getByLabel('BPM').fill('62')
-  await dialog.getByRole('button', { name: 'Twice the tempo' }).click()
-  await dialog.getByRole('combobox', { name: 'Key' }).selectOption('8A')
-  await dialog.getByRole('button', { name: 'Save tempo and key' }).click()
+  await expect(save).toBeEnabled()
+  await twice.click()
+  await key.selectOption('8A')
+  await save.click()
   await expect(dialog.getByText('Corrected by hand')).toHaveCount(2)
+  await expect(save).toBeDisabled()
+  for (const [there, back] of [
+    [half, twice],
+    [twice, half],
+  ]) {
+    await there.click()
+    await expect(save).toBeEnabled()
+    await back.click()
+    await expect(save).toBeDisabled()
+  }
+  await key.selectOption('9A')
+  await expect(save).toBeEnabled()
+  await key.selectOption('8A')
+  await expect(save).toBeDisabled()
   await dialog.getByRole('button', { name: 'Close' }).click()
 
   await button('Tempo and key').click()
@@ -103,6 +124,48 @@ test('songs are found by tempo and key', async () => {
     .click()
   await expect(dialog.getByText('Not detected')).toHaveCount(2)
   await dialog.getByRole('button', { name: 'Close' }).click()
+})
+
+test('a tempo limit covers what the list shows as that number', async () => {
+  const found = await page.request.get('/api/v1/tracks?search=Tone%20262')
+  const [{ id }] = (await found.json()).tracks
+  const tempo = (bpm: number | null) =>
+    page.request.put(`/api/v1/tracks/${id}/rhythm`, {
+      headers: { 'X-RustyCast': '1' },
+      data: { bpm, key: null },
+    })
+  const range = async (from: string, to: string) => {
+    await page.getByLabel('BPM from').fill(from)
+    await page.getByLabel('BPM to').fill(to)
+    await page.getByLabel('BPM to').press('Tab')
+  }
+  const row = page.getByRole('row', { name: /Tone 262/ })
+  await button('Tempo and key').click()
+
+  await tempo(109.98)
+  await range('110', '')
+  await expect(row).toContainText('110')
+  await expect(page.getByRole('row')).toHaveCount(2)
+  await expect(page.getByLabel('BPM from')).toHaveValue('110')
+
+  await tempo(126.3)
+  await range('', '126')
+  await expect(row).toContainText('126')
+  await expect(page.getByRole('row')).toHaveCount(2)
+  await expect(page.getByLabel('BPM to')).toHaveValue('126')
+  // A limit with decimals is exact.
+  await range('', '126.2')
+  await expect(page.getByText('Nothing found.')).toBeVisible()
+
+  await range('111', '110')
+  await expect(page.getByRole('alert')).toHaveText('The lowest tempo must not be above the highest')
+
+  await button(/^Clear$/).click()
+  await button('Tempo and key').click()
+  await tempo(null)
+  await expect(page.getByRole('row')).toHaveCount(7)
+  // The browser reports the refused requests as well.
+  for (const problem of problems.splice(0)) expect(problem).toMatch(/422/)
 })
 
 test('a tempo that nobody touched is not sent as a correction', async () => {
@@ -179,14 +242,18 @@ test('a list that cannot be loaded says why', async () => {
 
   // Without an answer, a refresh keeps the rows. Another order cannot show them.
   await page.route('**/api/v1/tracks?*', (route) => route.abort())
-  const lost = page.waitForEvent('requestfailed')
   const found = await page.request.get('/api/v1/tracks?search=Tone%20330')
   const [{ id }] = (await found.json()).tracks
-  await page.request.put(`/api/v1/tracks/${id}/rhythm`, {
-    headers: { 'X-RustyCast': '1' },
-    data: { bpm: null, key: null },
-  })
-  await lost
+  // Nothing on the page shows that a refresh failed. When the second one is asked for, the first
+  // has been dealt with.
+  for (let refresh = 0; refresh < 2; refresh++) {
+    const lost = page.waitForEvent('requestfailed')
+    await page.request.put(`/api/v1/tracks/${id}/rhythm`, {
+      headers: { 'X-RustyCast': '1' },
+      data: { bpm: null, key: null },
+    })
+    await lost
+  }
   await expect(rows).toHaveCount(7)
   await expect(alert).toHaveCount(0)
   await button('Length').click()

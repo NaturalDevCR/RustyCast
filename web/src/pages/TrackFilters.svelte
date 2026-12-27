@@ -5,6 +5,17 @@
     key?: string
     compatible?: boolean
   }
+
+  /**
+   * The filters as the server is asked. The list shows tempos as whole numbers, so a whole limit
+   * covers all that is shown as that number. Tempos have at most two decimals.
+   */
+  export const asQuery = (f: Filters): Filters => ({
+    ...f,
+    bpm_min: f.bpm_min != null && Number.isInteger(f.bpm_min) ? f.bpm_min - 0.5 : f.bpm_min,
+    bpm_max:
+      f.bpm_max != null && Number.isInteger(f.bpm_max) ? (f.bpm_max * 100 + 49) / 100 : f.bpm_max,
+  })
 </script>
 
 <script lang="ts">

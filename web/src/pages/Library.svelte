@@ -48,7 +48,7 @@
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
   import FolderStations from './FolderStations.svelte'
-  import TrackFilters, { type Filters } from './TrackFilters.svelte'
+  import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
   import TrackDialog from './TrackDialog.svelte'
   import UploadList from './UploadList.svelte'
 
@@ -123,7 +123,7 @@
     const wanted = Math.max(PAGE, (tracks?.length ?? 0) + more)
     const query = {
       search,
-      ...filters,
+      ...asQuery(filters),
       ...(view ? { filter: view } : { folder, direct: listing }),
       sort,
       descending,
