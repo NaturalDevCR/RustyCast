@@ -195,6 +195,7 @@
         <Field label={t('pcm.line')} hint={t('pcm.line_hint')}>
           <Copy value={snapcast ?? ''} label="snapserver.conf" />
         </Field>
+        <p class="hint">{t('pcm.form', { port: access.pcm.port })}</p>
         <p class="hint">{t('pcm.group')}</p>
       {/if}
     </section>
