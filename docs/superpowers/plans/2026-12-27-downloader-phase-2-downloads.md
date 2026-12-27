@@ -56,11 +56,20 @@
 
 Cada una termina con sus pruebas en verde y un commit.
 
-- [ ] **1. Enlaces, canciones y errores** (`link`, `song`, `failure`). Pruebas: enlaces de cada tipo, con parámetros de sobra, sin esquema, maliciosos (`youtube.com.evil.com`, usuario en la dirección, `file://`), direcciones privadas IPv4 e IPv6, títulos de vídeo reales y mensajes reales de yt-dlp.
-- [ ] **2. Leer y descargar** (`ytmusic`, `ytdlp`, `convert`, `fake`). El yt-dlp falso entiende las mismas opciones y crea un tono con el FFmpeg del sistema. Pruebas: respuesta reducida guardada de YouTube Music; lista, avance, cancelación y cada error; tabla de copiar o convertir; conversiones reales leídas por `rustycast-media`.
-- [ ] **3. Cola en la base de datos** (`v4.sql`, `downloads.rs`). Pruebas: orden, reinicio, visibilidad por carpeta, historial que caduca sin tocar lo pendiente, origen que desaparece con la pista.
-- [ ] **4. Reservar herramientas y ajustes** (`downloads.rs`, `jobs.rs`). Pruebas: actualizar y desinstalar con una descarga en curso.
-- [ ] **5. Vista previa, cola e importación** en el servidor. Pruebas con herramientas falsas: cada formato, cada error, bloqueo y pausa de la fuente, cancelar, reiniciar a mitad, disco lleno, playlist de estación, alerta `DownloadsFailing`.
-- [ ] **6. API, eventos y permisos.** Pruebas: cada ruta con cada rol, gerente limitado, otros sitios solo para administradores, API key sin preferencias, vista previa ajena.
-- [ ] **7. Página Descargas y ajustes en Módulos.** Textos en los dos idiomas, teléfono, teclado, prueba de extremo a extremo.
-- [ ] **8. Documentación y prueba real:** descargas de verdad con una estación sonando y 512 MB de memoria en Docker.
+- [x] **1. Enlaces, canciones y errores** (`link`, `song`, `failure`). Pruebas: enlaces de cada tipo, con parámetros de sobra, sin esquema, maliciosos (`youtube.com.evil.com`, usuario en la dirección, `file://`), direcciones privadas IPv4 e IPv6, títulos de vídeo reales y mensajes reales de yt-dlp.
+- [x] **2. Leer y descargar** (`ytmusic`, `ytdlp`, `convert`, `fake`). El yt-dlp falso entiende las mismas opciones y crea un tono con el FFmpeg del sistema. Pruebas: respuesta reducida guardada de YouTube Music; lista, avance, cancelación y cada error; tabla de copiar o convertir; conversiones reales leídas por `rustycast-media`.
+- [x] **3. Cola en la base de datos** (`v4.sql`, `downloads.rs`). Pruebas: orden, reinicio, visibilidad por carpeta, historial que caduca sin tocar lo pendiente, origen que desaparece con la pista.
+- [x] **4. Reservar herramientas y ajustes** (`downloads.rs`, `jobs.rs`). Pruebas: actualizar y desinstalar con una descarga en curso.
+- [x] **5. Vista previa, cola e importación** en el servidor. Pruebas con herramientas falsas: cada formato, cada error, bloqueo y pausa de la fuente, cancelar, reiniciar a mitad, disco lleno, playlist de estación, alerta `DownloadsFailing`.
+- [x] **6. API, eventos y permisos.** Pruebas: cada ruta con cada rol, gerente limitado, otros sitios solo para administradores, API key sin preferencias, vista previa ajena.
+- [x] **7. Página Descargas y ajustes en Módulos.** Textos en los dos idiomas, teléfono, teclado, prueba de extremo a extremo.
+- [x] **8. Documentación y prueba real:** descargas de verdad con una estación sonando y 512 MB de memoria en Docker.
+
+## Prueba real (2026-12-27)
+
+Imagen `latest` en ARM64 con 512 MB de memoria y sin swap, una estación sonando y el FFmpeg del módulo:
+
+- Seis canciones de YouTube, en original y en MP3 a 192 kbps, con nombres, álbum, año y carátula. Entre 12 y 15 s cada una, con la pausa de 3 s.
+- Uso máximo observado del contenedor: 472 MB. Ningún programa terminado por falta de memoria.
+- La radio, grabada 60 s durante las descargas, no tuvo cortes ni silencios.
+- Tras reiniciar el contenedor, la cola y las opciones siguen ahí.

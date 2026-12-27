@@ -69,7 +69,7 @@ RustyCast plays MP3, FLAC, WAV, AIFF, ALAC, AAC-LC, Ogg Vorbis and Opus by itsel
 
 ## Download module
 
-An optional module installs yt-dlp and what it needs, from the panel under Administration > Modules. It needs more memory and disk than the radio itself. See [Download module](downloads.md).
+An optional module downloads music with yt-dlp. An administrator installs it from the panel under Administration > Modules. It needs more memory and disk than the radio itself. See [Download module](downloads.md).
 
 ## Updates
 
