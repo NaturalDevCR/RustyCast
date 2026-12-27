@@ -15,6 +15,10 @@ use utoipa::ToSchema;
 pub enum Source {
     Youtube,
     Soundcloud,
+    /// Only tells which songs there are. They come from YouTube.
+    Spotify,
+    /// Like Spotify.
+    Deezer,
     /// Any other site that yt-dlp knows.
     Other,
 }
@@ -25,6 +29,13 @@ pub enum Kind {
     Track,
     Album,
     Playlist,
+}
+
+impl Source {
+    /// Whether it has names but no sound.
+    pub fn is_catalogue(self) -> bool {
+        matches!(self, Self::Spotify | Self::Deezer)
+    }
 }
 
 /// Something on a known site.
@@ -79,6 +90,8 @@ impl Link {
             }
             (Source::Youtube, _) => format!("https://www.youtube.com/playlist?list={id}"),
             (Source::Soundcloud, _) => format!("https://soundcloud.com/{id}"),
+            (Source::Spotify, kind) => format!("https://open.spotify.com/{}/{id}", kind.path()),
+            (Source::Deezer, kind) => format!("https://www.deezer.com/{}/{id}", kind.path()),
             (Source::Other, _) => id.clone(),
         }
     }
@@ -94,7 +107,30 @@ fn within(host: &str, domain: &str) -> bool {
     host.strip_suffix(domain).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
-const KNOWN: [&str; 4] = ["youtube.com", "youtu.be", "youtube-nocookie.com", "soundcloud.com"];
+const KNOWN: [&str; 7] = [
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "soundcloud.com",
+    "spotify.com",
+    "spotify.link",
+    "deezer.com",
+];
+
+impl Kind {
+    /// How Spotify and Deezer call it in their addresses.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Album => "album",
+            Self::Playlist => "playlist",
+        }
+    }
+
+    fn of_path(path: &str) -> Option<Self> {
+        [Self::Track, Self::Album, Self::Playlist].into_iter().find(|kind| kind.path() == path)
+    }
+}
 
 struct Address<'a> {
     host: String,
@@ -118,6 +154,13 @@ pub fn read(text: &str) -> Result<Target, LinkError> {
     }
     if text.len() > LONGEST || text.chars().any(char::is_control) {
         return Err(LinkError::Invalid);
+    }
+    // What the program of Spotify copies.
+    if let Some(uri) = text.strip_prefix("spotify:") {
+        return match uri.split(':').collect::<Vec<_>>()[..] {
+            [kind, id] | ["user", _, kind, id] => spotify(kind, id),
+            _ => Err(LinkError::Unsupported),
+        };
     }
     let one_word = !text.contains(char::is_whitespace);
     let lower = text.to_ascii_lowercase();
@@ -167,9 +210,47 @@ pub fn read(text: &str) -> Result<Target, LinkError> {
         }
     } else if known("soundcloud.com") {
         soundcloud(&address)
+    } else if known("spotify.link") {
+        match address.parts[..] {
+            [code] if plain(code) => Ok(Target::Short(format!("https://spotify.link/{code}"))),
+            _ => Err(LinkError::Unsupported),
+        }
+    } else if known("spotify.com") {
+        match address.parts[..] {
+            // A language or another view can come first.
+            [.., kind, id] => spotify(kind, id),
+            _ => Err(LinkError::Unsupported),
+        }
+    } else if address.host == "link.deezer.com" {
+        match address.parts[..] {
+            ["s", code] if plain(code) => {
+                Ok(Target::Short(format!("https://link.deezer.com/s/{code}")))
+            }
+            _ => Err(LinkError::Unsupported),
+        }
+    } else if known("deezer.com") {
+        match address.parts[..] {
+            [kind, id] | [_, kind, id] => deezer(kind, id),
+            _ => Err(LinkError::Unsupported),
+        }
     } else {
         Ok(Target::Site(uri.to_string()))
     }
+}
+
+fn spotify(kind: &str, id: &str) -> Result<Target, LinkError> {
+    let kind = Kind::of_path(kind).filter(|_| is_spotify(id)).ok_or(LinkError::Unsupported)?;
+    Ok(Target::Link(Link::new(Source::Spotify, kind, id)))
+}
+
+pub(crate) fn is_spotify(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn deezer(kind: &str, id: &str) -> Result<Target, LinkError> {
+    let number = (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+    let kind = Kind::of_path(kind).filter(|_| number).ok_or(LinkError::Unsupported)?;
+    Ok(Target::Link(Link::new(Source::Deezer, kind, id)))
 }
 
 fn is_video(id: &str) -> bool {
@@ -379,6 +460,30 @@ mod tests {
                 Playlist,
                 "https://soundcloud.com/some-one/sets/best/s-AbC",
             ),
+            (
+                "https://open.spotify.com/intl-es/track/5sNESr6pQfIhL3krM8CtZn?si=x",
+                Spotify,
+                Track,
+                "https://open.spotify.com/track/5sNESr6pQfIhL3krM8CtZn",
+            ),
+            (
+                "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+                Spotify,
+                Playlist,
+                "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            ),
+            (
+                "open.spotify.com/user/somebody/playlist/37i9dQZF1DXcBWIGoYBM5M",
+                Spotify,
+                Playlist,
+                "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            ),
+            (
+                "https://www.deezer.com/es/album/302127",
+                Deezer,
+                Album,
+                "https://www.deezer.com/album/302127",
+            ),
         ] {
             assert_eq!(link(text), (source, kind, url.into()), "{text}");
         }
@@ -396,6 +501,12 @@ mod tests {
             "https://soundcloud.com/discover/sets/x",
             "https://soundcloud.com/a/b%2f..%2fc",
             "https://on.soundcloud.com/a/b",
+            "https://open.spotify.com/artist/3nFkdlSjzX9mRTtwJOzDYB",
+            "https://open.spotify.com/track/short",
+            "https://open.spotify.com/episode/5sNESr6pQfIhL3krM8CtZn",
+            "spotify:artist:3nFkdlSjzX9mRTtwJOzDYB",
+            "https://www.deezer.com/artist/27",
+            "https://www.deezer.com/track/12a",
         ] {
             assert_eq!(read(text), Err(LinkError::Unsupported), "{text}");
         }

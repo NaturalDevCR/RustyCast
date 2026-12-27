@@ -35,13 +35,20 @@ const PICTURES: [&str; 8] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sites {
     pub(crate) youtube_music: String,
+    pub(crate) spotify: String,
+    pub(crate) deezer: String,
     /// Tests may read pictures from here.
     pub(crate) pictures: Option<String>,
 }
 
 impl Default for Sites {
     fn default() -> Self {
-        Self { youtube_music: "https://music.youtube.com".into(), pictures: None }
+        Self {
+            youtube_music: "https://music.youtube.com".into(),
+            spotify: "https://open.spotify.com".into(),
+            deezer: "https://api.deezer.com".into(),
+            pictures: None,
+        }
     }
 }
 
@@ -50,7 +57,12 @@ impl Sites {
     pub fn at(origin: &str) -> Self {
         let origin = origin.trim_end_matches('/');
         let site = |name: &str| format!("{origin}/{name}");
-        Self { youtube_music: site("youtube-music"), pictures: Some(site("pictures")) }
+        Self {
+            youtube_music: site("youtube-music"),
+            spotify: site("spotify"),
+            deezer: site("deezer"),
+            pictures: Some(site("pictures")),
+        }
     }
 }
 
@@ -125,6 +137,27 @@ pub(crate) fn post_json(
         let text = response.body_mut().with_config().limit(MAX_ANSWER).read_to_string();
         parse(site, &text.map_err(|e| refused(site, e))?)
     })
+}
+
+/// `site` is its name for people.
+pub(crate) fn get_text(
+    site: &'static str,
+    url: String,
+    cancelled: Cancelled,
+) -> Result<String, Failure> {
+    unless(cancelled, move || {
+        let mut response = agent(&url, 3).get(&url).call().map_err(|e| refused(site, e))?;
+        let text = response.body_mut().with_config().limit(MAX_ANSWER).read_to_string();
+        text.map_err(|e| refused(site, e))
+    })
+}
+
+pub(crate) fn get_json(
+    site: &'static str,
+    url: String,
+    cancelled: Cancelled,
+) -> Result<Value, Failure> {
+    parse(site, &get_text(site, url, cancelled)?)
 }
 
 fn parse(site: &str, text: &str) -> Result<Value, Failure> {

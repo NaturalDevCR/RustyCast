@@ -5,6 +5,7 @@ pub mod archive;
 pub mod check;
 pub mod convert;
 pub mod cookies;
+pub mod deezer;
 pub mod failure;
 #[cfg(feature = "fake")]
 #[doc(hidden)]
@@ -15,6 +16,7 @@ pub mod memory;
 pub mod process;
 pub mod release;
 pub mod song;
+pub mod spotify;
 pub mod tools;
 pub mod web;
 pub mod ytdlp;
