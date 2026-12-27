@@ -70,8 +70,12 @@ fn folders_feed_playlists() {
     assert_eq!(ids(&s), [d, a, b], "listed first, then from folders, without repeating");
     s.order_playlist_tracks(p.id, &[a, d]).unwrap();
     assert_eq!(ids(&s), [a, d, b]);
-    s.mark_failed(d, "broken").unwrap();
-    s.mark_missing(&[a]).unwrap();
+    // Looked at under a name that they no longer have.
+    s.mark_failed(d, "old.mp3", "broken").unwrap();
+    s.mark_missing(&[(a, "jazz/old.mp3")]).unwrap();
+    assert_eq!(ids(&s), [a, d, b]);
+    s.mark_failed(d, "d.mp3", "broken").unwrap();
+    s.mark_missing(&[(a, "jazz/a.mp3")]).unwrap();
     assert_eq!(ids(&s), [b]);
     assert_eq!(s.playlist(p.id).unwrap().tracks, 1);
     let q = |filter| s.tracks(&TrackQuery { filter, ..Default::default() }).unwrap();

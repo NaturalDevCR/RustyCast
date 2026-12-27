@@ -180,12 +180,16 @@ pub fn scan(app: &App) -> Result<bool, StoreError> {
             app.library_changed();
         }
     }
-    let vanished: Vec<i64> = gone
-        .iter()
-        .filter(|(path, k)| !k.missing && !media.join(path).exists())
-        .map(|(_, k)| k.id)
-        .collect();
-    app.store.mark_missing(&vanished)?;
+    {
+        // Renaming changes the disk first and the database after it.
+        let _files = lock(&app.files);
+        let vanished: Vec<(i64, &str)> = gone
+            .iter()
+            .filter(|(path, k)| !k.missing && !media.join(path).exists())
+            .map(|(path, k)| (k.id, path.as_str()))
+            .collect();
+        app.store.mark_missing(&vanished)?;
+    }
     if changes {
         app.analyze.notify();
         app.library_changed();
@@ -243,5 +247,46 @@ pub fn watch(app: Weak<App>, media: PathBuf) {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn a_scan_during_a_renaming_misses_no_track() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(Config::load(dir.path(), |_| None).unwrap()).unwrap();
+        let (old, new) =
+            (app.config.media_dir.join("old.wav"), app.config.media_dir.join("new.wav"));
+        std::fs::write(&old, "x").unwrap();
+        // Long enough ago to count as complete.
+        let time = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(time).unwrap();
+        scan(&app).unwrap();
+        let id = app.store.track_by_path("old.wav").unwrap().unwrap().id;
+
+        std::thread::scope(|scope| {
+            let files = lock(&app.files);
+            std::fs::rename(&old, &new).unwrap();
+            // Goes away as soon as the scan has read the database and the folders.
+            app.alert("media", AlertKind::MediaUnavailable, None, "");
+            let scan = scope.spawn(|| scan(&app).unwrap());
+            while !app.alerts().is_empty() {
+                assert!(!scan.is_finished(), "the alert stayed");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            app.store.move_track(id, "new.wav").unwrap();
+            drop(files);
+            assert!(scan.join().unwrap(), "it should look again");
+        });
+        assert!(!app.store.track(id).unwrap().missing);
+
+        std::fs::remove_file(&new).unwrap();
+        std::fs::write(dir.path().join("media/other.txt"), "x").unwrap();
+        scan(&app).unwrap();
+        assert!(app.store.track(id).unwrap().missing, "really gone");
     }
 }

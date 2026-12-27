@@ -369,13 +369,15 @@ impl Store {
         })
     }
 
-    pub fn mark_missing(&self, ids: &[i64]) -> Result<()> {
+    /// Tracks and the paths where they were looked for. Those with another path by now stay.
+    pub fn mark_missing(&self, tracks: &[(i64, &str)]) -> Result<()> {
         self.write(|t| {
             let mut s = t.prepare(
-                "UPDATE track SET missing_since = ?2 WHERE id = ?1 AND missing_since IS NULL",
+                "UPDATE track SET missing_since = ?3
+                 WHERE id = ?1 AND path = ?2 AND missing_since IS NULL",
             )?;
-            for id in ids {
-                s.execute([*id, now()])?;
+            for (id, path) in tracks {
+                s.execute(params![id, path, now()])?;
             }
             Ok(())
         })
@@ -433,12 +435,13 @@ impl Store {
         })
     }
 
-    /// Takes a track out of circulation until its file changes or it is analyzed again.
-    pub fn mark_failed(&self, id: i64, error: &str) -> Result<()> {
+    /// Takes a track out of circulation until its file changes or it is analyzed again. Does
+    /// nothing if it no longer has the path that was tried.
+    pub fn mark_failed(&self, id: i64, path: &str, error: &str) -> Result<()> {
         self.write(|t| {
             t.execute(
-                "UPDATE track SET analysis = 'failed', error = ?2 WHERE id = ?1",
-                params![id, error],
+                "UPDATE track SET analysis = 'failed', error = ?3 WHERE id = ?1 AND path = ?2",
+                params![id, path, error],
             )?;
             Ok(())
         })
