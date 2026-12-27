@@ -983,6 +983,46 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
     s.shut_down();
 }
 
+#[test]
+fn tempo_and_key_are_corrected_and_filtered() {
+    let s = Server::new();
+    let admin = s.admin();
+    s.wait("analysis", || {
+        let stats = s.api(&admin, "GET", "/library", Value::Null).ok();
+        stats["tracks"] == 6 && stats["pending"] == 0
+    });
+    let list = |query: &str| s.api(&admin, "GET", &format!("/tracks?{query}"), Value::Null);
+    let track = list("search=artist+3").ok()["tracks"][0]["id"].as_i64().unwrap();
+    let put = |body: Value| s.api(&admin, "PUT", &format!("/tracks/{track}/rhythm"), body);
+
+    let saved = put(json!({ "bpm": 123.456, "key": "8a" })).ok();
+    assert_eq!((&saved["tempo"]["value"], &saved["key"]["value"]), (&json!(123.46), &json!("8A")));
+    assert_eq!(
+        (&saved["tempo"]["source"], &saved["key"]["doubtful"]),
+        (&json!("manual"), &json!(false))
+    );
+    for wrong in [json!({ "bpm": 10 }), json!({ "bpm": 301 }), json!({ "key": "13A" })] {
+        assert_eq!(put(wrong).status, 422);
+    }
+    let unknown = s.api(&admin, "PUT", "/tracks/999999/rhythm", json!({ "bpm": 100 }));
+    assert_eq!(unknown.status, 404);
+    assert_eq!(list("bpm_min=120&bpm_max=126&key=9A&compatible=true").ok()["total"], 1);
+    assert_eq!(list("key=9A").ok()["total"], 0);
+    assert_eq!(list("bpm_max=100").ok()["total"], 0);
+    assert_eq!(list("sort=tempo&descending=true").ok()["tracks"][0]["id"], track);
+    assert_eq!((list("key=H").status, list("bpm_min=130&bpm_max=120").status), (422, 422));
+
+    let back = put(json!({ "bpm": null, "key": null })).ok();
+    assert_eq!((&back["tempo"]["value"], &back["key"]["source"]), (&Value::Null, &Value::Null));
+
+    let user = json!({ "name": "Eva", "password": PASSWORD, "role": "operator" });
+    s.api(&admin, "POST", "/users", user).ok();
+    let login = json!({ "name": "Eva", "password": PASSWORD });
+    let eva = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    let path = format!("/tracks/{track}/rhythm");
+    assert_eq!(s.api(&eva, "PUT", &path, json!({ "bpm": 100 })).status, 403);
+}
+
 /// Forty seconds of a drum at 120 beats per minute.
 fn drum(path: PathBuf) {
     tone(path.clone(), 220.0, 40.0);

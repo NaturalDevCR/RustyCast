@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rustycast_media::TagEdit;
+use rustycast_media::{MusicalKey, TagEdit};
 use rustycast_store::{CuePoints, DuplicateGroup, LibraryStats, Role, Track, TrackQuery};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -27,6 +27,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(set_tags))
         .routes(routes!(bulk_tags))
         .routes(routes!(set_cue))
+        .routes(routes!(set_rhythm))
         .routes(routes!(rename))
         .routes(routes!(waveform))
         .routes(routes!(audio))
@@ -60,6 +61,14 @@ async fn tracks(
     auth: Auth,
     Query(mut q): Query<TrackQuery>,
 ) -> ApiResult<Json<TrackPage>> {
+    if let Some(key) = &q.key {
+        parse_key(key)?;
+    }
+    if let (Some(min), Some(max)) = (q.bpm_min, q.bpm_max)
+        && min > max
+    {
+        return Err(ApiError::invalid("the lowest tempo must not be above the highest"));
+    }
     app.blocking(move |a| {
         match q.playlist {
             // May contain tracks of another station.
@@ -199,6 +208,43 @@ async fn set_cue(
             return Err(ApiError::invalid("the points must be in order: start, mix, end"));
         }
         a.store.set_cue(id, &manual, body.gain_db)?;
+        Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+fn parse_key(text: &str) -> ApiResult<MusicalKey> {
+    MusicalKey::parse(text)
+        .ok_or_else(|| ApiError::invalid("the key must be a code from 1A to 12B"))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct RhythmEdit {
+    /// Beats per minute. `null` returns to the value of the file or the analysis.
+    #[schema(minimum = 20, maximum = 300)]
+    bpm: Option<f64>,
+    /// Camelot code, for example `8A`. `null` returns to the value of the file or the analysis.
+    key: Option<String>,
+}
+
+/// Correct tempo and key by hand. The file stays as it is.
+///
+/// Both values are replaced: a field that is missing means the same as `null`.
+#[utoipa::path(put, path = "/tracks/{track}/rhythm", tag = "library", params(("track" = i64, Path)),
+    responses((status = OK, body = Track)))]
+async fn set_rhythm(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<RhythmEdit>,
+) -> ApiResult<Json<Track>> {
+    change(app, auth, vec![id], "track.rhythm", id.to_string(), move |a| {
+        if body.bpm.is_some_and(|bpm| !(20.0..=300.0).contains(&bpm)) {
+            return Err(ApiError::invalid("the tempo must be between 20 and 300"));
+        }
+        let bpm = body.bpm.map(|bpm| (bpm * 100.0).round() / 100.0);
+        let key = body.key.as_deref().map(parse_key).transpose()?;
+        a.store.set_rhythm(id, bpm, key)?;
         Ok(Json(a.store.track(id)?))
     })
     .await

@@ -1145,6 +1145,7 @@ export const texts = {
   'action.station.update': ['Station settings changed', 'Ajustes de estación cambiados'],
   'action.track.tags': ['Tags changed', 'Etiquetas cambiadas'],
   'action.track.cue': ['Mixing points changed', 'Puntos de mezcla cambiados'],
+  'action.track.rhythm': ['Tempo or key corrected', 'Tempo o tonalidad corregidos'],
   'action.track.rename': ['File renamed', 'Archivo renombrado'],
   'action.track.artwork': ['Cover changed', 'Carátula cambiada'],
   'action.track.trash': ['Moved to the trash', 'Movidas a la papelera'],
