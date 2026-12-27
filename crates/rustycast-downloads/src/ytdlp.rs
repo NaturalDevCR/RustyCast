@@ -204,6 +204,7 @@ fn listing(source: Source, text: &str) -> Result<Listing, Failure> {
         }
     }
     list.total = Some(list.total.unwrap_or(0).max(lines.len()));
+    list.cut = lines.len() > MOST;
     Ok(list)
 }
 

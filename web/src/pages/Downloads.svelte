@@ -10,15 +10,17 @@
   import Empty from '../ui/Empty.svelte'
   import Found from './downloads/Found.svelte'
   import Row from './downloads/Row.svelte'
+  import Watches from './downloads/Watches.svelte'
 
   const PAGE = 100
   /** The most that one request gives. */
   const MOST = 500
-  type View = 'queue' | 'choice' | 'history'
+  type View = 'queue' | 'choice' | 'history' | 'watches'
   const views: [View, string, Key][] = [
     ['queue', '/downloads', 'downloads.queue'],
     ['choice', '/downloads/choice', 'downloads.choice'],
     ['history', '/downloads/history', 'downloads.history'],
+    ['watches', '/downloads/watches', 'downloads.watches'],
   ]
   const view = $derived<View>(views.find(([, path]) => path === route.path)?.[0] ?? 'queue')
 
@@ -26,13 +28,15 @@
   let limit = $state(PAGE)
   let shown = $state<View | null>(null)
 
-  async function read(view: View, limit: number) {
+  async function read(tab: View, limit: number) {
+    // The watched playlists are read there. Only what belongs to all tabs is needed.
+    const [view, most] = tab === 'watches' ? (['queue', 1] as const) : [tab, limit]
     const part = (offset: number) => {
-      const query = { view, limit: Math.min(MOST, limit - offset), offset }
+      const query = { view, limit: Math.min(MOST, most - offset), offset }
       return ok(api.GET('/api/v1/downloads', { params: { query } }))
     }
     const all = await part(0)
-    for (let offset = MOST; offset < Math.min(limit, all.total); offset += MOST) {
+    for (let offset = MOST; offset < Math.min(most, all.total); offset += MOST) {
       const next = await part(offset)
       // Between two requests, some can move from one part to the other.
       const known = new Set(all.downloads.map((d) => d.id))
@@ -115,11 +119,17 @@
     text = ''
     if (view !== 'queue') route.go('/downloads')
   }
+  function watched() {
+    found = null
+    text = ''
+    route.go('/downloads/watches')
+  }
 
   const act = (path: '/api/v1/downloads/pause' | '/api/v1/downloads/resume') =>
     attempt(() => ok(api.POST(path)))
   /** Only of this tab: the others of the group are not seen here. */
   const cancel = (batch: number) => {
+    if (view === 'watches') return
     const params = { path: { batch }, query: { view } }
     return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/cancel', { params })))
   }
@@ -169,7 +179,13 @@
 
 {#if found && list}
   {#key found.id}
-    <Found {found} options={list.options} onclose={() => (found = null)} ondone={added} />
+    <Found
+      {found}
+      options={list.options}
+      onclose={() => (found = null)}
+      ondone={added}
+      onwatched={watched}
+    />
   {/key}
 {/if}
 
@@ -200,12 +216,17 @@
   {/each}
 </nav>
 
-{#if list && shown === view}
+{#if view === 'watches'}
+  <Watches />
+{:else if list && shown === view}
   {#each groups as g (g.key)}
     <section class="panel">
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
         <div class="min-w-0 grow basis-56">
-          <h2 class="truncate">{g.batch.title}</h2>
+          <h2 class="truncate">
+            {g.batch.title}
+            {#if g.batch.watch}<span class="tag">{t('watch.tag')}</span>{/if}
+          </h2>
           <p class="hint truncate">
             {g.batch.folder || t('library.root')} · {g.batch.created_by}{g.batch.total > 1
               ? ` · ${t('downloads.of', { n: g.batch.finished, total: g.batch.total })}`

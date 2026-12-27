@@ -145,6 +145,11 @@ export const messages: Record<string, string> = {
   'the quality must be 128, 192, 256 or 320': 'La calidad debe ser 128, 192, 256 o 320',
   'API keys have to send all options': 'Las claves de API deben enviar todas las opciones',
   'choose at least one song': 'Elige al menos una canción',
+  'only an account can watch playlists, not an API key':
+    'Solo una cuenta puede vigilar listas, no una clave de API',
+  'only playlists can be watched': 'Solo se pueden vigilar listas',
+  'the interval must be 6, 12, 24 or 168 hours': 'El intervalo debe ser de 6, 12, 24 o 168 horas',
+  'this playlist is paused': 'Esta lista está en pausa',
   'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',
   'internal error, see the server log': 'Error interno, revisa el registro del servidor',
 }

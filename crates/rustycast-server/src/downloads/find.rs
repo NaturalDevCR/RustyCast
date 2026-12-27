@@ -21,6 +21,8 @@ pub(super) enum Found {
     Song(Box<Song>),
     /// Somebody has to say which one.
     Several(Vec<Song>),
+    /// Nothing is certain, and YouTube Music did not answer. YouTube itself did.
+    Unsure(Failure),
 }
 
 /// What a list did not tell. Without it, the song is good all the same.
@@ -82,7 +84,9 @@ pub(super) fn find(
     match (safe, problem) {
         (Some(song), _) => Ok(Found::Song(Box::new(song))),
         // It could have been certain there, so nobody is asked yet.
-        (None, Some(e)) if e.kind == FailureKind::Network && !last => Err(e),
+        (None, Some(e)) if e.kind == FailureKind::Network && (!last || possible.is_empty()) => {
+            Ok(Found::Unsure(e))
+        }
         (None, _) if !possible.is_empty() => Ok(Found::Several(possible)),
         (None, Some(e)) => Err(e),
         (None, None) => {

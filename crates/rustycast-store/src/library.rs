@@ -354,6 +354,7 @@ impl Store {
                 ("playlist_folder", "folder"),
                 ("folder_access", "folder"),
                 ("download_batch", "folder"),
+                ("watch", "folder"),
             ] {
                 t.execute(
                     &format!(

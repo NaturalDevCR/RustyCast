@@ -108,6 +108,7 @@ fn run(app: &Arc<App>, job: Job, quiet: bool) {
     tell(app, &state);
     drop(state);
     super::queue::changed(app);
+    super::watch::wake(app);
 }
 
 /// The versions in use, for the log.
@@ -460,14 +461,20 @@ fn uninstall(app: &App) -> Result<(), ToolError> {
     let module = &app.downloads;
     let _leaving = Leaving(app);
     module.leaving.store(true, Ordering::Release);
-    super::queue::cancel_all(app).map_err(not_saved)?;
     let start = Instant::now();
-    while !lock(&module.state).reserved.is_empty() {
-        if start.elapsed() > END {
-            return Err(ToolError::Io(std::io::Error::other("a download does not end")));
+    let wait = |over: &dyn Fn() -> bool| {
+        while !over() {
+            if start.elapsed() > END {
+                return Err(ToolError::Io(std::io::Error::other("a download does not end")));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        Ok(())
+    };
+    // It could still put songs into the queue.
+    wait(&|| super::watch::is_idle(app))?;
+    super::queue::cancel_all(app).map_err(not_saved)?;
+    wait(&|| lock(&module.state).reserved.is_empty())?;
     // Whatever cannot be deleted, the cookies go first.
     module.cookies.remove()?;
     super::song::tidy(app)?;

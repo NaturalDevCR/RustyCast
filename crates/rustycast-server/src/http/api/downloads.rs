@@ -12,6 +12,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
+use crate::downloads::watch::{self as watched, NewWatchedPlaylist, WatchChange, WatchStatus};
 use crate::downloads::{self, Answer, DownloadList, NewDownload, Preview};
 use crate::error::ApiResult;
 use crate::http::auth::Auth;
@@ -25,6 +26,9 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(cancel))
         .routes(routes!(retry))
         .routes(routes!(choose))
+        .routes(routes!(watches, watch))
+        .routes(routes!(change_watch, delete_watch))
+        .routes(routes!(check_watch))
         .routes(routes!(cancel_batch))
         .routes(routes!(retry_batch))
 }
@@ -179,4 +183,61 @@ async fn retry_batch(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     change(app, auth, move |a, auth| downloads::retry(a, auth, Which::Batch(id))).await
+}
+
+/// The watched playlists with folders that you may use.
+#[utoipa::path(get, path = "/downloads/watches", tag = "downloads",
+    responses((status = OK, body = Vec<WatchStatus>)))]
+async fn watches(State(app): State<Arc<App>>, auth: Auth) -> ApiResult<Json<Vec<WatchStatus>>> {
+    auth.need(Role::Manager)?;
+    app.blocking(move |a| watched::list(a, &auth).map(Json)).await
+}
+
+/// Watch a playlist, and download what is added to it. It acts with your permissions, so API keys
+/// cannot do this.
+#[utoipa::path(post, path = "/downloads/watches", tag = "downloads",
+    responses((status = CREATED, body = WatchStatus)))]
+async fn watch(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<NewWatchedPlaylist>,
+) -> ApiResult<(StatusCode, Json<WatchStatus>)> {
+    auth.need(Role::Manager)?;
+    let watch = app.blocking(move |a| watched::create(a, &auth, body)).await?;
+    Ok((StatusCode::CREATED, Json(watch)))
+}
+
+/// What is left out stays as it is.
+#[utoipa::path(patch, path = "/downloads/watches/{watch}", tag = "downloads",
+    params(("watch" = i64, Path)), responses((status = OK, body = WatchStatus)))]
+async fn change_watch(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<WatchChange>,
+) -> ApiResult<Json<WatchStatus>> {
+    auth.need(Role::Manager)?;
+    app.blocking(move |a| watched::change(a, &auth, id, body).map(Json)).await
+}
+
+/// Stop watching a playlist. Its songs stay in the library.
+#[utoipa::path(delete, path = "/downloads/watches/{watch}", tag = "downloads",
+    params(("watch" = i64, Path)), responses((status = NO_CONTENT)))]
+async fn delete_watch(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    change(app, auth, move |a, auth| watched::delete(a, auth, id)).await
+}
+
+/// Look for new songs now.
+#[utoipa::path(post, path = "/downloads/watches/{watch}/check", tag = "downloads",
+    params(("watch" = i64, Path)), responses((status = NO_CONTENT)))]
+async fn check_watch(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    change(app, auth, move |a, auth| watched::check(a, auth, id)).await
 }

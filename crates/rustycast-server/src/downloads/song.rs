@@ -27,9 +27,15 @@ const RESERVE: u64 = 500 << 20;
 pub(super) enum Outcome {
     Done(i64),
     /// It is this track of the library.
-    Skipped(i64),
+    Skipped {
+        track: i64,
+        /// Sites were asked before that was clear.
+        asked: bool,
+    },
     /// It could be one of these.
     Several(Vec<Song>),
+    /// Only a part of the places answered, and nothing there is certain.
+    Unsure(Failure),
     /// The tools cannot be used right now, which is no fault of the song.
     Later,
 }
@@ -213,7 +219,7 @@ pub(super) fn download(
         && let Some(track) = known(app, &download.song, &batch).map_err(not_stored)?
     {
         add_to_playlist(app, options.playlist, track);
-        return Ok(Outcome::Skipped(track));
+        return Ok(Outcome::Skipped { track, asked: false });
     }
     let mut target = download.choice.as_ref().unwrap_or(&download.song).clone();
     if target.source == Source::Other {
@@ -244,6 +250,7 @@ pub(super) fn download(
             target = match find(app, tools, &download.song, last, &cancelled)? {
                 Found::Song(song) => *song,
                 Found::Several(songs) => return Ok(Outcome::Several(songs)),
+                Found::Unsure(e) => return Ok(Outcome::Unsure(e)),
             };
             download.choice = Some(target.clone());
         }
@@ -254,7 +261,7 @@ pub(super) fn download(
             let source = download.song.source;
             app.store.add_track_source(track, source, &download.song.id).map_err(not_stored)?;
             add_to_playlist(app, options.playlist, track);
-            return Ok(Outcome::Skipped(track));
+            return Ok(Outcome::Skipped { track, asked: true });
         }
     }
 

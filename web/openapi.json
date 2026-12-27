@@ -464,6 +464,142 @@
         }
       }
     },
+    "/api/v1/downloads/watches": {
+      "get": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "The watched playlists with folders that you may use.",
+        "operationId": "downloads_watches",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WatchStatus"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Watch a playlist, and download what is added to it. It acts with your permissions, so API keys\ncannot do this.",
+        "operationId": "downloads_watch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWatchedPlaylist"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/downloads/watches/{watch}": {
+      "delete": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Stop watching a playlist. Its songs stay in the library.",
+        "operationId": "downloads_delete_watch",
+        "parameters": [
+          {
+            "name": "watch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "What is left out stays as it is.",
+        "operationId": "downloads_change_watch",
+        "parameters": [
+          {
+            "name": "watch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/downloads/watches/{watch}/check": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Look for new songs now.",
+        "operationId": "downloads_check_watch",
+        "parameters": [
+          {
+            "name": "watch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
     "/api/v1/downloads/{download}/cancel": {
       "post": {
         "tags": [
@@ -5202,6 +5338,14 @@
             "type": "integer",
             "format": "int64",
             "description": "How many downloads it has, how many of them are over, and how many failed."
+          },
+          "watch": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The watched playlist these songs are from."
           }
         }
       },
@@ -7697,6 +7841,34 @@
           }
         }
       },
+      "NewWatchedPlaylist": {
+        "type": "object",
+        "required": [
+          "preview",
+          "all",
+          "options"
+        ],
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "Download the songs that are in it now. Otherwise, only those that are added later."
+          },
+          "every": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours between two looks at it: 6, 12, 24 or 168.",
+            "default": 24,
+            "minimum": 0
+          },
+          "options": {
+            "$ref": "#/components/schemas/DownloadOptions"
+          },
+          "preview": {
+            "type": "string",
+            "description": "Of a preview of a playlist."
+          }
+        }
+      },
       "NowPlaying": {
         "type": "object",
         "required": [
@@ -8479,7 +8651,7 @@
           },
           "incomplete": {
             "type": "boolean",
-            "description": "There are more, or could be, than those that could be read."
+            "description": "Only the first ones could be read. Some that are missing in between do not count."
           },
           "kind": {
             "oneOf": [
@@ -10406,6 +10578,170 @@
             "description": "A link to a song, an album or a playlist, or words to look for."
           }
         }
+      },
+      "Watch": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "link",
+          "source",
+          "options",
+          "every",
+          "created_at",
+          "next_at",
+          "message",
+          "incomplete",
+          "songs"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind",
+                "description": "Why the last look failed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "every": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Hours between two looks at it.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Only a part of the playlist can be read, so new songs can be missed."
+          },
+          "link": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "next_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "options": {
+            "$ref": "#/components/schemas/DownloadOptions"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account with whose permissions it downloads."
+          },
+          "paused": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WatchPause"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "songs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many songs were seen in it so far."
+          },
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "WatchChange": {
+        "type": "object",
+        "properties": {
+          "every": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "options": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` also looks at it at once."
+          },
+          "take_over": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "It belongs to whoever asks from now on. Only for administrators."
+          }
+        },
+        "additionalProperties": false
+      },
+      "WatchPause": {
+        "type": "string",
+        "description": "Why a playlist is not looked at any more.",
+        "enum": [
+          "person",
+          "owner_gone",
+          "owner_role",
+          "folder",
+          "playlist",
+          "other_sites"
+        ]
+      },
+      "WatchStatus": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Watch"
+          },
+          {
+            "type": "object",
+            "required": [
+              "checking"
+            ],
+            "properties": {
+              "checking": {
+                "type": "boolean",
+                "description": "It is being looked at right now."
+              }
+            }
+          }
+        ]
       },
       "Webhook": {
         "type": "object",

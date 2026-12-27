@@ -227,6 +227,62 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/downloads/watches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The watched playlists with folders that you may use. */
+        get: operations["downloads_watches"];
+        put?: never;
+        /**
+         * Watch a playlist, and download what is added to it. It acts with your permissions, so API keys
+         *     cannot do this.
+         */
+        post: operations["downloads_watch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/watches/{watch}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop watching a playlist. Its songs stay in the library. */
+        delete: operations["downloads_delete_watch"];
+        options?: never;
+        head?: never;
+        /** What is left out stays as it is. */
+        patch: operations["downloads_change_watch"];
+        trace?: never;
+    };
+    "/api/v1/downloads/watches/{watch}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look for new songs now. */
+        post: operations["downloads_check_watch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/downloads/{download}/cancel": {
         parameters: {
             query?: never;
@@ -2002,6 +2058,11 @@ export interface components {
              * @description How many downloads it has, how many of them are over, and how many failed.
              */
             total: number;
+            /**
+             * Format: int64
+             * @description The watched playlist these songs are from.
+             */
+            watch?: number | null;
         };
         /** @description A site that is left alone because it wants no more requests. */
         Blocked: {
@@ -3105,6 +3166,19 @@ export interface components {
             /** @description `null` means all stations. */
             stations?: number[] | null;
         };
+        NewWatchedPlaylist: {
+            /** @description Download the songs that are in it now. Otherwise, only those that are added later. */
+            all: boolean;
+            /**
+             * Format: int32
+             * @description Hours between two looks at it: 6, 12, 24 or 168.
+             * @default 24
+             */
+            every: number;
+            options: components["schemas"]["DownloadOptions"];
+            /** @description Of a preview of a playlist. */
+            preview: string;
+        };
         NowPlaying: {
             album: string;
             artist: string;
@@ -3425,7 +3499,7 @@ export interface components {
         Preview: {
             /** @description To download some of these songs. Can be used for an hour. */
             id: string;
-            /** @description There are more, or could be, than those that could be read. */
+            /** @description Only the first ones could be read. Some that are missing in between do not count. */
             incomplete: boolean;
             kind?: components["schemas"]["Kind"] | null;
             /** @description Live streams, and what is longer than 4 hours. They cannot be downloaded. */
@@ -4150,6 +4224,55 @@ export interface components {
             /** @description A link to a song, an album or a playlist, or words to look for. */
             text: string;
         };
+        Watch: {
+            /** Format: int64 */
+            checked_at?: number | null;
+            /** Format: int64 */
+            created_at: number;
+            error?: components["schemas"]["FailureKind"] | null;
+            /**
+             * Format: int32
+             * @description Hours between two looks at it.
+             */
+            every: number;
+            /** Format: int64 */
+            id: number;
+            /** @description Only a part of the playlist can be read, so new songs can be missed. */
+            incomplete: boolean;
+            link: string;
+            message: string;
+            /** Format: int64 */
+            next_at: number;
+            options: components["schemas"]["DownloadOptions"];
+            /** @description The account with whose permissions it downloads. */
+            owner?: string | null;
+            paused?: components["schemas"]["WatchPause"] | null;
+            /**
+             * Format: int64
+             * @description How many songs were seen in it so far.
+             */
+            songs: number;
+            source: components["schemas"]["DownloadSource"];
+            title: string;
+        };
+        WatchChange: {
+            /** Format: int32 */
+            every?: number | null;
+            options?: components["schemas"]["DownloadOptions"] | null;
+            /** @description `false` also looks at it at once. */
+            paused?: boolean | null;
+            /** @description It belongs to whoever asks from now on. Only for administrators. */
+            take_over?: boolean | null;
+        };
+        /**
+         * @description Why a playlist is not looked at any more.
+         * @enum {string}
+         */
+        WatchPause: "person" | "owner_gone" | "owner_role" | "folder" | "playlist" | "other_sites";
+        WatchStatus: components["schemas"]["Watch"] & {
+            /** @description It is being looked at right now. */
+            checking: boolean;
+        };
         Webhook: {
             enabled: boolean;
             events: components["schemas"]["WebhookEvent"][];
@@ -4551,6 +4674,111 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_watches: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchStatus"][];
+                };
+            };
+        };
+    };
+    downloads_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewWatchedPlaylist"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchStatus"];
+                };
+            };
+        };
+    };
+    downloads_delete_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_change_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchStatus"];
+                };
+            };
+        };
+    };
+    downloads_check_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                watch: number;
+            };
             cookie?: never;
         };
         requestBody?: never;

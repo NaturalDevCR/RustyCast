@@ -37,6 +37,7 @@ mod jobs;
 mod preview;
 mod queue;
 mod song;
+pub mod watch;
 
 pub use jobs::{daily, recover, start};
 pub use preview::{NewDownload, Preview, PreviewSong, create, preview};
@@ -271,6 +272,7 @@ pub struct Module {
     leaving: AtomicBool,
     queue: queue::Queue,
     previews: preview::Previews,
+    watcher: watch::Watcher,
 }
 
 /// The tools of the versions in use. They stay on the disk until this is dropped, even if others
@@ -393,6 +395,7 @@ impl Module {
             leaving: AtomicBool::new(false),
             queue: queue::Queue::new(store),
             previews: preview::Previews::default(),
+            watcher: watch::Watcher::default(),
         }
     }
 

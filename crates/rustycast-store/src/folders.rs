@@ -133,7 +133,8 @@ impl Store {
                      WHERE (a.folder = ?1 OR substr(a.folder, 1, length(?1) + 1) = ?1 || '/')
                      AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})
                      -- Downloads make the folder again, also those that somebody tries again later.
-                     AND NOT EXISTS (SELECT 1 FROM download_batch t WHERE {LIMITED})"
+                     AND NOT EXISTS (SELECT 1 FROM download_batch t WHERE {LIMITED})
+                     AND NOT EXISTS (SELECT 1 FROM watch t WHERE {LIMITED})"
                 ),
                 [folder],
             )?;

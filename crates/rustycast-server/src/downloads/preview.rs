@@ -4,6 +4,7 @@
 //! No address comes from outside twice.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,7 +58,7 @@ pub struct Preview {
     pub left_out: usize,
     /// How many there are, if not all of them could be read.
     pub total: Option<usize>,
-    /// There are more, or could be, than those that could be read.
+    /// Only the first ones could be read. Some that are missing in between do not count.
     pub incomplete: bool,
 }
 
@@ -74,6 +75,31 @@ pub(super) struct Previews {
     found: Mutex<Vec<Found>>,
     /// Held while something is looked for: each search needs memory.
     busy: Mutex<()>,
+    /// How many people look for something, or wait until it is their turn.
+    people: AtomicUsize,
+}
+
+impl Previews {
+    /// Whoever reads something that nobody waits for lets them go first.
+    pub fn people_wait(&self) -> bool {
+        self.people.load(Ordering::Acquire) > 0
+    }
+}
+
+/// Somebody who waits for an answer.
+struct Person<'a>(&'a AtomicUsize);
+
+impl<'a> Person<'a> {
+    fn new(people: &'a AtomicUsize) -> Self {
+        people.fetch_add(1, Ordering::AcqRel);
+        Self(people)
+    }
+}
+
+impl Drop for Person<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 fn unusable(e: LinkError) -> ApiError {
@@ -164,6 +190,59 @@ pub(super) fn may_use_other_sites(app: &App, auth: &Auth) -> ApiResult<()> {
     Ok(())
 }
 
+/// What a link leads to, or what was found for some words.
+pub(super) struct Read {
+    pub link: String,
+    pub source: Source,
+    pub kind: Option<Kind>,
+    pub listing: Result<Listing, Failure>,
+}
+
+/// Only one at a time. Fails if the tools cannot be used, or if it takes too long until it is this
+/// one's turn.
+pub(super) fn read_target(app: &App, target: &Target, cancelled: Cancelled) -> ApiResult<Read> {
+    let module = &app.downloads;
+    let _one = loop {
+        if let Some(turn) = try_lock(&module.previews.busy) {
+            break turn;
+        }
+        if cancelled() {
+            return Err(refused(Failure::new(FailureKind::Cancelled, "it took too long")));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let reserved = module.reserve()?;
+    let read = |source, url: &str| {
+        with_account(app, source, &reserved.tools, cancelled, &mut |session| {
+            ytdlp::read(session, source, url)
+        })
+    };
+    Ok(match target {
+        Target::Link(link) => {
+            let sites = &app.config.sites;
+            let listing = match link.source {
+                Source::Spotify => spotify::read(sites, link, cancelled),
+                Source::Deezer => deezer::read(sites, link, cancelled),
+                source => read(source, &link.url()),
+            };
+            Read { link: link.url(), source: link.source, kind: Some(link.kind), listing }
+        }
+        Target::Site(url) | Target::Short(url) => {
+            let listing = read(Source::Other, url);
+            Read { link: url.clone(), source: Source::Other, kind: Some(Kind::Track), listing }
+        }
+        Target::Search(words) => {
+            let videos = || {
+                with_account(app, Source::Youtube, &reserved.tools, cancelled, &mut |session| {
+                    ytdlp::search(session, words, VIDEOS)
+                })
+            };
+            let listing = search(app, words, cancelled, videos);
+            Read { link: words.clone(), source: Source::Youtube, kind: None, listing }
+        }
+    })
+}
+
 /// Reads a link, or looks for words. Takes a while.
 pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
     let module = &app.downloads;
@@ -175,46 +254,12 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
     }
     let start = Instant::now();
     let cancelled = || start.elapsed() > PATIENCE || app.is_stopping() || module.is_leaving();
-    let _one = loop {
-        if let Some(turn) = try_lock(&module.previews.busy) {
-            break turn;
-        }
-        if cancelled() {
-            return Err(refused(Failure::new(FailureKind::Cancelled, "it took too long")));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let reserved = module.reserve()?;
     if let Target::Short(short) = target {
         target = Target::Link(web::resolve(short, &cancelled).map_err(refused)?);
     }
-    let read = |source, url: &str| {
-        with_account(app, source, &reserved.tools, &cancelled, &mut |session| {
-            ytdlp::read(session, source, url)
-        })
-    };
-    let (link, source, kind, listing) = match &target {
-        Target::Link(link) => {
-            let sites = &app.config.sites;
-            let listing = match link.source {
-                Source::Spotify => spotify::read(sites, link, &cancelled),
-                Source::Deezer => deezer::read(sites, link, &cancelled),
-                source => read(source, &link.url()),
-            };
-            (link.url(), link.source, Some(link.kind), listing)
-        }
-        Target::Site(url) | Target::Short(url) => {
-            (url.clone(), Source::Other, Some(Kind::Track), read(Source::Other, url))
-        }
-        Target::Search(words) => {
-            let videos = || {
-                with_account(app, Source::Youtube, &reserved.tools, &cancelled, &mut |session| {
-                    ytdlp::search(session, words, VIDEOS)
-                })
-            };
-            (words.clone(), Source::Youtube, None, search(app, words, &cancelled, videos))
-        }
-    };
+    let person = Person::new(&module.previews.people);
+    let Read { link, source, kind, listing } = read_target(app, &target, &cancelled)?;
+    drop(person);
     let listing = listing.map_err(|e| match e.kind {
         FailureKind::Cancelled => refused(Failure::new(e.kind, "it took too long")),
         _ => refused(e),
@@ -247,7 +292,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
         left_out: listing.left_out,
         total: listing.total.filter(|total| *total > read),
-        incomplete: listing.cut || listing.total.is_some_and(|total| total > read),
+        incomplete: listing.cut,
     };
     let mut found = lock(&module.previews.found);
     found.retain(|f| f.at.elapsed() < EXPIRES);
@@ -269,7 +314,8 @@ pub struct NewDownload {
     pub options: Option<DownloadOptions>,
 }
 
-/// The options as they are used and the folder for the files, if whoever wants them may.
+/// The options as they are used and the folder for the files, if whoever wants them may. Changes
+/// nothing: whoever goes on with them calls [`Auth::target`] for the folder.
 /// `title`: of an album or playlist.
 pub(super) fn check_options(
     app: &App,
@@ -285,7 +331,7 @@ pub(super) fn check_options(
         Some(title) if options.subfolder => own_folder(&options.folder, title),
         _ => options.folder.clone(),
     };
-    auth.target(app, &folder)?;
+    auth.may_put(app, &folder)?;
     if let Some(id) = options.playlist {
         let playlist = app.store.playlist(id)?;
         auth.station(Role::Manager, playlist.station)?;
@@ -307,6 +353,22 @@ pub(super) fn own_folder(folder: &str, title: &str) -> String {
     if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") }
 }
 
+/// Something that somebody found, and its link.
+pub(super) fn take(app: &App, auth: &Auth, id: &str) -> ApiResult<(Preview, String)> {
+    let found = lock(&app.downloads.previews.found);
+    let owner = owner(auth);
+    let found =
+        found.iter().find(|f| f.preview.id == id && f.owner == owner && f.at.elapsed() < EXPIRES);
+    let found = found.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::GONE,
+            "preview_expired",
+            "this preview has expired, look for the link again",
+        )
+    })?;
+    Ok((found.preview.clone(), found.link.clone()))
+}
+
 /// Puts songs of a preview into the queue.
 pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch> {
     let module = &app.downloads;
@@ -316,36 +378,22 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
         (None, Some(user)) => app.store.download_preference(user)?.unwrap_or_default(),
         (None, None) => return Err(ApiError::invalid("API keys have to send all options")),
     };
-    let (title, link, source, kind, songs) = {
-        let found = lock(&module.previews.found);
-        let owner = owner(auth);
-        let found = found
-            .iter()
-            .find(|f| f.preview.id == new.preview && f.owner == owner && f.at.elapsed() < EXPIRES)
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::GONE,
-                    "preview_expired",
-                    "this preview has expired, look for the link again",
-                )
-            })?;
-        let preview = &found.preview;
-        let mut seen = HashSet::new();
-        let songs: Option<Vec<(Song, bool)>> = new
-            .songs
-            .iter()
-            .filter(|i| seen.insert(**i))
-            // Whoever chooses one that is there wants it again.
-            .map(|i| preview.songs.get(*i).map(|s| (s.song.clone(), s.track.is_some())))
-            .collect();
-        let songs = songs.filter(|songs| !songs.is_empty());
-        let songs = songs.ok_or_else(|| ApiError::invalid("choose at least one song"))?;
-        let title =
-            if preview.title.is_empty() { songs[0].0.title.clone() } else { preview.title.clone() };
-        (title, found.link.clone(), preview.source, preview.kind, songs)
-    };
+    let (preview, link) = take(app, auth, &new.preview)?;
+    let mut seen = HashSet::new();
+    let songs: Option<Vec<(Song, bool)>> = new
+        .songs
+        .iter()
+        .filter(|i| seen.insert(**i))
+        // Whoever chooses one that is there wants it again.
+        .map(|i| preview.songs.get(*i).map(|s| (s.song.clone(), s.track.is_some())))
+        .collect();
+    let songs = songs.filter(|songs| !songs.is_empty());
+    let songs = songs.ok_or_else(|| ApiError::invalid("choose at least one song"))?;
+    let Preview { source, kind, title, .. } = preview;
+    let title = if title.is_empty() { songs[0].0.title.clone() } else { title };
     let list = matches!(kind, Some(Kind::Album | Kind::Playlist));
     let (options, folder) = check_options(app, auth, options, list.then_some(title.as_str()))?;
+    auth.target(app, &folder)?;
     let batch = NewBatch {
         title: &title,
         link: &link,
@@ -353,6 +401,7 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
         options: &options,
         folder: &folder,
         created_by: &auth.name,
+        watch: None,
     };
     let id = app.store.add_downloads(&batch, &songs)?;
     if let Some(user) = auth.user {

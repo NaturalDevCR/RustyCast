@@ -132,6 +132,18 @@ impl Queue {
         }
     }
 
+    /// Until when a site is left alone, if it is.
+    pub fn blocked_until(&self, source: Source) -> Option<i64> {
+        lock(&self.state).blocked.get(&source).copied().filter(|until| *until > now())
+    }
+
+    /// Leaves a site alone that wants no more requests. Gives until when.
+    pub fn block(&self, source: Source) -> i64 {
+        let until = now() + BLOCKED;
+        lock(&self.state).blocked.insert(source, until);
+        until
+    }
+
     pub fn needs_account(&self, source: Source) -> bool {
         lock(&self.state).account.get(&source).is_some_and(|since| since.elapsed() < ACCOUNT)
     }
@@ -264,11 +276,12 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     });
     let saved = match &result {
         Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
-        Ok(Outcome::Skipped(track)) => app.store.finish_download(id, *track, true),
+        Ok(Outcome::Skipped { track, .. }) => app.store.finish_download(id, *track, true),
         Ok(Outcome::Several(songs)) => {
             let why = Failure::new(FailureKind::NoMatch, "no version is certainly this song");
             app.store.ask_download(id, songs, &why)
         }
+        Ok(Outcome::Unsure(e)) => again(app, id, attempts, e),
         Ok(Outcome::Later) => app.store.requeue_download(id, None, false, Some(now() + RETRY[0])),
         Err(e) => failed(app, id, attempts, site, cancel, e),
     };
@@ -279,8 +292,8 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     {
         let mut state = lock(&app.downloads.queue.state);
         state.running.remove(&id);
-        // Nobody was asked for anything if the song was there.
-        state.last = (!matches!(result, Ok(Outcome::Skipped(_)))).then(Instant::now);
+        let asked = !matches!(result, Ok(Outcome::Skipped { asked: false, .. }));
+        state.last = asked.then(Instant::now);
         if matches!(result, Ok(Outcome::Done(_))) {
             (state.blocks, state.misreads) = (0, 0);
         }
@@ -298,8 +311,9 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
 fn got_answer(result: &Result<Outcome, Failure>) -> bool {
     use FailureKind::{Blocked, Extractor, NeedsLogin, NoMatch, TooLong, Unavailable};
     match result {
-        Ok(Outcome::Done(_) | Outcome::Several(_)) => true,
-        Ok(Outcome::Skipped(_) | Outcome::Later) => false,
+        Ok(Outcome::Done(_) | Outcome::Several(_) | Outcome::Unsure(_)) => true,
+        Ok(Outcome::Skipped { asked, .. }) => *asked,
+        Ok(Outcome::Later) => false,
         Err(e) => {
             matches!(e.kind, Blocked | Extractor | NeedsLogin | NoMatch | TooLong | Unavailable)
         }
@@ -311,6 +325,17 @@ fn site(download: &Download) -> Source {
     match download.choice.as_ref().unwrap_or(&download.song).source {
         source if source.is_catalogue() => Source::Youtube,
         source => source,
+    }
+}
+
+/// Tries it another time, unless that was the last attempt.
+fn again(app: &App, id: i64, attempts: i64, e: &Failure) -> Result<(), StoreError> {
+    match RETRY.get(usize::try_from(attempts).unwrap_or(usize::MAX)) {
+        Some(wait) => app.store.requeue_download(id, Some(e), true, Some(now() + wait)),
+        None => {
+            log(id, e);
+            app.store.fail_download(id, e)
+        }
     }
 }
 
@@ -335,13 +360,7 @@ fn failed(
             store.requeue_download(id, Some(e), false, Some(now() + REST))
         }
         FailureKind::Network | FailureKind::Memory | FailureKind::Damaged => {
-            match RETRY.get(usize::try_from(attempts).unwrap_or(usize::MAX)) {
-                Some(wait) => store.requeue_download(id, Some(e), true, Some(now() + wait)),
-                None => {
-                    log(id, e);
-                    store.fail_download(id, e)
-                }
-            }
+            again(app, id, attempts, e)
         }
         FailureKind::Blocked => {
             log(id, e);

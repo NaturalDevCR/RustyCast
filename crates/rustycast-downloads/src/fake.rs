@@ -47,8 +47,14 @@ pub struct Behavior {
     pub warning: Option<String>,
     /// What YouTube Music finds, whatever somebody looks for.
     pub music: Vec<Found>,
+    /// YouTube Music has trouble.
+    pub music_fails: bool,
     /// Every picture.
     pub picture: Vec<u8>,
+    /// How many songs every list of Spotify and Deezer has. Otherwise, their addresses say it.
+    pub list: Option<u64>,
+    /// How many more songs lists of Deezer say they have, without showing them.
+    pub hidden: u64,
 }
 
 /// A song that YouTube Music finds.
@@ -73,7 +79,10 @@ impl Default for Behavior {
             huge: false,
             warning: None,
             music: Vec::new(),
+            music_fails: false,
             picture: Vec::new(),
+            list: None,
+            hidden: 0,
         }
     }
 }
@@ -158,6 +167,9 @@ fn serve(mut stream: TcpStream, state: &State, origin: &str) {
     // Like GitHub, the address of a file leads to another one that serves it.
     let (status, location, body) =
         match (answer(path, &behavior, origin), path.strip_prefix("/files/")) {
+            _ if behavior.music_fails && path.starts_with("/youtube-music/") => {
+                ("503 Service Unavailable", String::new(), Vec::new())
+            }
             (Some(_), Some(file)) => {
                 ("302 Found", format!("location: {origin}/served/{file}\r\n"), Vec::new())
             }
@@ -219,7 +231,10 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             let rows: Vec<_> = behavior.music.iter().map(row).collect();
             Some(serde_json::json!({ "contents": rows }).to_string().into_bytes())
         }
-        ["", "spotify", "embed", kind, id] => spotify(kind, number(id), origin),
+        ["", "spotify", "embed", "track", id] => spotify("track", number(id), origin),
+        ["", "spotify", "embed", kind, id] => {
+            spotify(kind, behavior.list.unwrap_or(number(id)), origin)
+        }
         ["", "spotify", "playlist", _] => {
             Some(b"<meta name=\"music:song_count\" content=\"340\"/>".to_vec())
         }
@@ -231,14 +246,15 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             } else if kind == "track" {
                 deezer(n, origin)
             } else {
-                serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": n })
+                let songs = behavior.list.unwrap_or(n) + behavior.hidden;
+                serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": songs })
             };
             Some(answer.to_string().into_bytes())
         }
         ["", "deezer", "album" | "playlist", id, tracks] => {
             let (limit, index) = tracks.strip_prefix("tracks?limit=")?.split_once("&index=")?;
             let (limit, index): (u64, u64) = (limit.parse().ok()?, index.parse().ok()?);
-            let (n, end) = (number(id), index + limit);
+            let (n, end) = (behavior.list.unwrap_or(number(id)), index + limit);
             let rows: Vec<_> = (index + 1..=end.min(n)).map(|i| deezer(i, origin)).collect();
             let next = (end < n).then_some("more");
             Some(serde_json::json!({ "data": rows, "next": next }).to_string().into_bytes())

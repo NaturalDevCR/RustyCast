@@ -110,14 +110,22 @@ impl Auth {
         }
     }
 
+    /// Checks whether somebody may put something into a folder, or see what is put there.
+    pub fn may_put(&self, app: &App, folder: &str) -> ApiResult<()> {
+        match self.limit() {
+            Some(s) if !app.store.folder_rules()?.allow(&clean_path(folder)?, s) => {
+                Err(ApiError::not_found())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Prepares a folder that something is put into. A new one at the top belongs to the stations of
     /// whoever creates it.
     pub fn target(&self, app: &App, folder: &str) -> ApiResult<()> {
+        self.may_put(app, folder)?;
         let folder = clean_path(folder)?;
         let Some(stations) = self.limit() else { return Ok(()) };
-        if !app.store.folder_rules()?.allow(&folder, stations) {
-            return Err(ApiError::not_found());
-        }
         let top = folder.split('/').next().unwrap_or_default();
         if !top.is_empty() && !app.config.media_dir.join(top).exists() {
             app.store.set_folder_stations(top, Some(stations))?;

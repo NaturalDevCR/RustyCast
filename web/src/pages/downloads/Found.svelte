@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Download, ExternalLink, X } from '@lucide/svelte'
+  import { Download, ExternalLink, Eye, X } from '@lucide/svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import { untrack } from 'svelte'
   import { api, ok, type S } from '../../lib/api'
@@ -7,18 +7,21 @@
   import { t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
   import Options from './Options.svelte'
+  import WatchDialog from './WatchDialog.svelte'
 
   let {
     found,
     options: last,
     onclose,
     ondone,
+    onwatched,
   }: {
     found: S['Preview']
     /** The last ones of this account. */
     options: S['DownloadOptions']
     onclose: () => void
     ondone: () => void
+    onwatched: () => void
   } = $props()
 
   // The playlist belongs to the songs before.
@@ -41,6 +44,7 @@
   }
 
   let sending = $state(false)
+  let watching = $state(false)
   async function download() {
     if (!chosen.size || sending) return
     sending = true
@@ -117,12 +121,19 @@
   <div class="grid gap-4 p-4">
     <Options bind:options {list} />
     <p class="hint">{t('downloads.rights')}</p>
-    <button
-      class="btn btn-primary justify-self-start"
-      aria-disabled={!chosen.size || sending}
-      onclick={download}
-    >
-      <Download size={18} />{t('downloads.download', { n: chosen.size })}
-    </button>
+    <div class="flex flex-wrap gap-2">
+      <button class="btn btn-primary" aria-disabled={!chosen.size || sending} onclick={download}>
+        <Download size={18} />{t('downloads.download', { n: chosen.size })}
+      </button>
+      {#if found.kind === 'playlist'}
+        <button class="btn" onclick={() => (watching = true)}>
+          <Eye size={18} />{t('watch.new')}
+        </button>
+      {/if}
+    </div>
   </div>
 </section>
+
+{#if watching}
+  <WatchDialog {found} {options} onclose={() => (watching = false)} ondone={onwatched} />
+{/if}

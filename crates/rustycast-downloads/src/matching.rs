@@ -310,6 +310,8 @@ impl Name {
             && self.title.is(&other.title)
             && (!self.title.with || other.has_guests_of(self))
             && (!other.title.with || self.has_guests_of(other))
+            // One can leave out the guests, but not name others.
+            && (self.has_guests_of(other) || other.has_guests_of(self))
     }
 }
 
@@ -324,7 +326,7 @@ pub struct Match {
 /// Compares a song with what a search gave.
 pub fn choose(wanted: &Song, found: &[Song]) -> Match {
     let name = Name::new(&wanted.artist, &wanted.title);
-    let mut safe: Vec<(i64, bool, &Song)> = Vec::new();
+    let mut safe: Vec<(bool, i64, &Song)> = Vec::new();
     let mut possible: Vec<(bool, i64, bool, &Song)> = Vec::new();
     for song in found {
         let other = Name::new(&song.artist, &song.title);
@@ -337,16 +339,16 @@ pub fn choose(wanted: &Song, found: &[Song]) -> Match {
         // Seconds are rounded in some places.
         let steps = difference.map_or(i64::MAX, |d| (d / 2.0) as i64);
         if same && difference.is_some_and(|d| d <= SAFE) {
-            safe.push((steps, fewer, song));
+            safe.push((fewer, steps, song));
         }
         let near = difference.is_none_or(|d| d <= POSSIBLE);
         if near || (!same && other.title.song == name.title.song) {
             possible.push((!same, steps, fewer, song));
         }
     }
-    // Of two that are as close, the one with the same names, and then that of YouTube Music, which
-    // has no other sounds in it.
-    safe.sort_by_key(|(steps, fewer, song)| (*steps, *fewer, !song.exact));
+    // The one with the same names, and then the closest. Of two that are as close, that of YouTube
+    // Music, which has no other sounds in it.
+    safe.sort_by_key(|(fewer, steps, song)| (*fewer, *steps, !song.exact));
     possible.sort_by_key(|(other, steps, fewer, song)| (*other, *steps, *fewer, !song.exact));
     Match {
         safe: safe.first().map(|(.., song)| (*song).clone()),
@@ -429,6 +431,7 @@ mod tests {
             ("Song", "Song ft. Somebody Remix"),
             ("Song", "Song ft. Somebody Live at the Grammys 2001"),
             ("Song", "Song (with The Royal Philharmonic Orchestra)"),
+            ("Song (feat. Ann)", "Song (feat. Bob)"),
         ] {
             let found = choose(&song("Band", a, 200.0, true), &[song("Band", b, 200.0, true)]);
             assert_eq!(found.safe, None, "{a} {b}");
@@ -473,7 +476,7 @@ mod tests {
     fn the_one_with_the_same_guests_wins() {
         let wanted = song("Band", "Song (feat. Ann)", 200.0, true);
         let (alone, both) =
-            (song("Band", "Song", 200.0, true), song("Band, Ann", "Song", 201.0, true));
+            (song("Band", "Song", 200.0, true), song("Band, Ann", "Song", 203.0, true));
         assert_eq!(choose(&wanted, &[alone, both.clone()]).safe, Some(both));
     }
 
