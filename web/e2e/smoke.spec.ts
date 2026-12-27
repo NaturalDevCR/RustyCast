@@ -343,12 +343,64 @@ test('the public page can be designed', async ({ browser }) => {
   await guest.close()
 })
 
+test('the download module is installed, gets cookies and is removed', async () => {
+  await go('Administration')
+  await go('Modules')
+  const heading = page.getByRole('heading', { name: 'Downloader' })
+  const confirm = (name: string) => page.getByRole('dialog').getByRole('button', { name }).click()
+  await button('Install').click()
+  await confirm('Install')
+  await expect(page.getByText('2026.12.12').first()).toBeVisible({ timeout: 30_000 })
+  // The button is gone, and the focus did not go back to the start of the page.
+  await expect(heading).toBeFocused()
+
+  const content = page.getByLabel('Content of cookies.txt')
+  await content.fill('nonsense')
+  await button('Save cookies').click()
+  await expect(page.getByText('not a cookie file in Netscape format')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  const file = page.getByLabel('Choose cookies.txt')
+  const upload = (buffer: Buffer) =>
+    file.setInputFiles({ name: 'cookies.txt', mimeType: 'text/plain', buffer })
+  // Too large for the server, so it is not even read.
+  await upload(Buffer.alloc((1 << 20) + 1, 'x'))
+  await expect(page.getByText('The file is larger than 1 MB')).toBeVisible()
+  await expect(file).toHaveValue('')
+  await expect(content).toHaveValue('')
+  const line = ['.youtube.com', 'TRUE', '/', 'TRUE', '4000000000', 'LOGIN_INFO', 'x'].join('\t')
+  await upload(Buffer.from(line))
+  await expect(content).toHaveValue(line)
+  await button('Save cookies').click()
+  await expect(content).toHaveValue('')
+  await expect(file).toHaveValue('')
+  await button('Test cookies').click()
+  await expect(page.getByText('YouTube accepts them')).toBeVisible()
+
+  await button('Remove module').click()
+  await confirm('Remove module')
+  await expect(button('Install')).toBeVisible({ timeout: 15_000 })
+  await expect(heading).toBeFocused()
+  // Back to the station, where the next test starts.
+  await page.getByRole('link', { name: /^Lobby/ }).click()
+})
+
 test('all pages open, in both languages', async () => {
   for (const name of ['History', 'Listeners', 'Settings', 'Administration']) {
     await go(name)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(name)
   }
-  for (const name of ['Users', 'Server', 'API keys', 'Webhooks', 'Backups', 'Log', 'System']) {
+  const sections = [
+    'Users',
+    'Server',
+    'Modules',
+    'API keys',
+    'Webhooks',
+    'Backups',
+    'Log',
+    'System',
+  ]
+  for (const name of sections) {
     await go(name)
     await expect(page.getByRole('link', { name, exact: true })).toHaveAttribute(
       'aria-current',

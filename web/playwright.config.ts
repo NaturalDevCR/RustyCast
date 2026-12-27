@@ -17,6 +17,8 @@ export default defineConfig({
   webServer: {
     command: 'node e2e/server.ts',
     url: 'http://127.0.0.1:8765/healthz',
+    // The fake releases may have to be compiled first.
+    timeout: 180_000,
     stdout: 'pipe',
   },
 })
