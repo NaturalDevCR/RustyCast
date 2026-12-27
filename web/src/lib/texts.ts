@@ -1015,6 +1015,8 @@ export const texts = {
     'YouTube could not be tested: there was too little memory.',
     'No se pudo probar YouTube: faltó memoria.',
   ],
+  'module.test': ['Test again', 'Probar de nuevo'],
+  'module.youtube_works': ['YouTube works', 'YouTube funciona'],
   'module.details': ['Details', 'Detalles'],
   'module.no_news': ['No new versions', 'No hay versiones nuevas'],
   'module.problem.download': ['The download failed', 'Falló la descarga'],

@@ -169,6 +169,8 @@ pub enum Job {
     Uninstall,
     Update(Tool),
     Check,
+    /// Asks YouTube again with the versions in use.
+    Test,
     TestCookies,
 }
 

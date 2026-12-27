@@ -128,6 +128,7 @@ fn perform(app: &App, job: Job) -> Result<(), ToolError> {
             result
         }
         Job::Check => look_for_news(app),
+        Job::Test => test_youtube(app),
         Job::TestCookies => test_cookies(app),
     }
 }
@@ -169,6 +170,13 @@ fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError>
             Ok(Some(e))
         }
     }
+}
+
+/// The answer is no failure of the job, whatever it is.
+fn test_youtube(app: &App) -> Result<(), ToolError> {
+    let module = &app.downloads;
+    let refused = try_youtube(app, &module.toolbox(&module.stored())?)?;
+    remember(app, |s| s.tested(refused.as_ref())).map_err(not_saved)
 }
 
 fn install(app: &App) -> Result<(), ToolError> {

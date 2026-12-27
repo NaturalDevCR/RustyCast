@@ -24,6 +24,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
         .routes(routes!(status, install, settings, uninstall))
         .routes(routes!(check))
+        .routes(routes!(test))
         .routes(routes!(update))
         .routes(routes!(activate))
         .routes(routes!(rollback))
@@ -87,6 +88,13 @@ async fn uninstall(State(app): State<Arc<App>>, auth: Auth) -> Started {
     responses((status = ACCEPTED, body = ModuleStatus)))]
 async fn check(State(app): State<Arc<App>>, auth: Auth) -> Started {
     launch(app, auth, Job::Check, None).await
+}
+
+/// Ask YouTube again with the versions in use.
+#[utoipa::path(post, path = "/modules/downloader/test", tag = "modules",
+    responses((status = ACCEPTED, body = ModuleStatus)))]
+async fn test(State(app): State<Arc<App>>, auth: Auth) -> Started {
+    launch(app, auth, Job::Test, None).await
 }
 
 /// Get the newest version of a tool, and use it if it works.

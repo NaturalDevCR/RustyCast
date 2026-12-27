@@ -1210,7 +1210,7 @@ fn the_download_module_is_installed_updated_and_removed() {
 
     // Nothing happens without the module.
     assert_eq!(get()["state"], "not_installed");
-    for path in ["/check", "/cookies/test", "/tools/yt_dlp/update"] {
+    for path in ["/check", "/test", "/cookies/test", "/tools/yt_dlp/update"] {
         assert_eq!(post(path).code(), (409, "module_not_installed".into()), "{path}");
     }
     let cookies = COOKIES;
@@ -1322,6 +1322,7 @@ fn the_download_module_is_for_administrators() {
         ("DELETE", "", Value::Null),
         ("PATCH", "", json!({ "channel": "nightly" })),
         ("POST", "/check", Value::Null),
+        ("POST", "/test", Value::Null),
         ("POST", "/tools/yt_dlp/update", Value::Null),
         ("POST", "/tools/yt_dlp/activate", Value::Null),
         ("POST", "/tools/yt_dlp/rollback", Value::Null),
@@ -1403,7 +1404,7 @@ fn the_download_module_refuses_what_it_cannot_do() {
     });
     assert_eq!(post("/tools/yt_dlp/update").status, 202);
     let busy = (409, "module_busy".to_owned());
-    for path in ["", "/check", "/cookies/test", "/tools/yt_dlp/update"] {
+    for path in ["", "/check", "/test", "/cookies/test", "/tools/yt_dlp/update"] {
         assert_eq!(post(path).code(), busy, "{path}");
     }
     for path in ["/tools/yt_dlp/activate", "/tools/yt_dlp/rollback"] {
@@ -1416,6 +1417,9 @@ fn the_download_module_refuses_what_it_cannot_do() {
     std::fs::write(s.dir.path().join("modules/downloader/tools/home/go"), "").unwrap();
     s.module_idle(&admin, "the update");
     post("/tools/yt_dlp/rollback").ok();
+    // Like looking for new versions, this changes nothing and is not recorded.
+    assert_eq!(post("/test").status, 202);
+    assert_eq!(s.module_idle(&admin, "the test of YouTube")["youtube"], Value::Null);
 
     // Who did what, newest first.
     let entries = log();

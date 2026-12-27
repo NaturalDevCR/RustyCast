@@ -63,7 +63,8 @@
 
   // How jobs end is told where one is working: the card at the top can be far away.
   /** A job that was started here and has something to say when it ends well. */
-  type Started = { job: 'test' | 'check' } | { job: 'update'; tool: S['Tool']; from: string }
+  type Started =
+    { job: 'test' | 'check' | 'youtube' } | { job: 'update'; tool: S['Tool']; from: string }
   let started: Started | null = null
   let running = false
   let last: S['ModuleStatus'] | null = null
@@ -93,6 +94,10 @@
     if (done.job === 'test') {
       const answer = now.cookies.youtube
       if (answer !== 'untested') toasts.show(t(`cookies.${answer}`), answer === 'rejected')
+      return
+    }
+    if (done.job === 'youtube') {
+      toasts.show(youtube ?? t('module.youtube_works'), !!youtube)
       return
     }
     let found = now.tools.some(newVersion)
@@ -315,7 +320,17 @@
             {/if}
           </div>
           {#if youtube}
-            <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
+              <button
+                class="btn"
+                aria-disabled={busy}
+                aria-label="{t('module.test')}: YouTube"
+                onclick={() => job({ job: 'youtube' }, '/test')}
+              >
+                {t('module.test')}
+              </button>
+            </div>
             <details>
               <summary class="hint">{t('module.details')}</summary>
               <p class="hint break-words" lang="en">{m.untested ?? m.youtube}</p>

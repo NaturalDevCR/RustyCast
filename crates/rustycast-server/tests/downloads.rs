@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
-use rustycast_downloads::fake::{Fake, set_memory};
+use rustycast_downloads::fake::{Fake, QUICKJS_KILLED, set_memory};
 use rustycast_downloads::tools::{Channel, Tool};
 use rustycast_server::app::{App, Event};
 use rustycast_server::config::Config;
@@ -170,7 +170,7 @@ fn nothing_happens_without_the_module() {
     s.recover();
     daily(&s.app);
     let missing = (409, "module_not_installed");
-    for job in [Job::Uninstall, Job::Update(Tool::YtDlp), Job::Check, Job::TestCookies] {
+    for job in [Job::Uninstall, Job::Update(Tool::YtDlp), Job::Check, Job::Test, Job::TestCookies] {
         assert_eq!(code(start(&s.app, job)), missing, "{job:?}");
     }
     assert_eq!(code(rollback(&s.app, Tool::YtDlp)), missing);
@@ -460,7 +460,7 @@ fn one_thing_at_a_time() {
     assert!(status.busy && status.state == ModuleState::Ready);
     assert!(s.app.downloads.ready().is_ok());
     let busy = (409, "module_busy");
-    for job in [Job::Install, Job::Uninstall, Job::Check, Job::TestCookies] {
+    for job in [Job::Install, Job::Uninstall, Job::Check, Job::Test, Job::TestCookies] {
         assert_eq!(code(start(&s.app, job)), busy, "{job:?}");
     }
     assert_eq!(code(rollback(&s.app, Tool::YtDlp)), busy);
@@ -651,6 +651,12 @@ fn too_little_memory_for_youtube_is_no_failure() {
     s.memory(300);
     let status = s.run(Job::Install);
     assert_eq!((s.problem(), status.untested.as_deref()), (None, Some(why)));
+    // QuickJS can also be ended by the kernel, while yt-dlp goes on.
+    s.memory(1000);
+    s.replace(OLD, &format!("echo 'WARNING: {QUICKJS_KILLED}' >&2; echo opus"));
+    let status = s.run(Job::Test);
+    assert_eq!((status.youtube, s.problem()), (None, None));
+    assert!(status.untested.unwrap().contains("QuickJS"));
 }
 
 #[test]
@@ -721,6 +727,25 @@ fn memory_that_runs_out_damages_nothing() {
     let status = s.run(Job::Install);
     assert_eq!((status.state, s.problem()), (ModuleState::Ready, Some("memory")));
     assert_eq!((s.versions(), s.fake.requests()), (vec![OLD.to_owned()], requests));
+}
+
+#[test]
+fn youtube_is_tested_again_on_request() {
+    let s = Server::new();
+    s.fake.set(|b| b.youtube = false);
+    assert!(s.run(Job::Install).youtube.unwrap().contains("page changed"));
+    let requests = s.fake.requests();
+    // Still the same, which is an answer and no failure of the job.
+    let status = s.run(Job::Test);
+    assert!(status.youtube.unwrap().contains("page changed") && status.problem.is_none());
+    s.replace(OLD, "echo opus");
+    let status = s.run(Job::Test);
+    assert_eq!((status.youtube, status.untested, s.problem()), (None, None, None));
+    assert_eq!((status.state, s.fake.requests()), (ModuleState::Ready, requests));
+    // Only yt-dlp was asked. What it says is also remembered.
+    s.replace(OLD, "echo 'ERROR: no video' >&2; exit 1");
+    s.run(Job::Test);
+    assert_eq!(s.restart().status().youtube.as_deref(), Some("ERROR: no video"));
 }
 
 /// systemd sends its signal to the tools and to the server at the same moment.

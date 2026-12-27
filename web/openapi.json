@@ -751,6 +751,26 @@
         }
       }
     },
+    "/api/v1/modules/downloader/test": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Ask YouTube again with the versions in use.",
+        "operationId": "modules_test",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/modules/downloader/tools/{tool}/activate": {
       "post": {
         "tags": [
