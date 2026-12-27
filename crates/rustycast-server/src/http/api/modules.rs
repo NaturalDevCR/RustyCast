@@ -90,7 +90,7 @@ async fn check(State(app): State<Arc<App>>, auth: Auth) -> Started {
     launch(app, auth, Job::Check, None).await
 }
 
-/// Ask YouTube again with the versions in use.
+/// Ask YouTube again with the versions in use, and with its cookies if there are some.
 #[utoipa::path(post, path = "/modules/downloader/test", tag = "modules",
     responses((status = ACCEPTED, body = ModuleStatus)))]
 async fn test(State(app): State<Arc<App>>, auth: Auth) -> Started {

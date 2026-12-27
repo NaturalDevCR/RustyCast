@@ -151,26 +151,32 @@ fn unreadable(message: &str) -> bool {
     message.contains("cookies file") || message.contains("cookie file entry")
 }
 
-fn cookies_not_read() -> ToolError {
-    ToolError::Test("yt-dlp could not read the cookies".into())
+const NOT_READ: &str = "yt-dlp could not read the cookies";
+
+/// What to say instead of a message of a run with `--cookies`, if it could show some of them.
+fn instead_of(message: &str, cookies: &CookieCopy) -> Option<&'static str> {
+    /// Longer than any message of yt-dlp that is worth showing. Only the end of a very long line
+    /// is kept, which may be part of a quoted cookie without the words before it.
+    const LONGEST: usize = 2000;
+    if unreadable(&message.to_ascii_lowercase()) {
+        Some(NOT_READ)
+    } else if message.len() > LONGEST {
+        Some("yt-dlp failed with a message that is too long to show")
+    } else if cookies.quoted_in(message) {
+        Some("yt-dlp failed with a message that quotes the cookies")
+    } else {
+        None
+    }
 }
 
 /// The error of a run of yt-dlp with `--cookies`, safe to show and to log. When yt-dlp cannot read
 /// the file it quotes lines of it, with their values; such a message is replaced. Every run with
 /// cookies has to report its errors through this.
-pub fn failed_with_cookies(error: ProcessError) -> ToolError {
-    /// Longer than any message of yt-dlp that is worth showing. Only the end of a very long line
-    /// is kept, which may be part of a quoted cookie without the words before it.
-    const LONGEST: usize = 2000;
-    if matches!(error, ProcessError::Failed { .. }) {
-        let line = error.to_string().to_ascii_lowercase();
-        if unreadable(&line) {
-            return cookies_not_read();
-        }
-        if line.len() > LONGEST {
-            let message = "yt-dlp failed with a message that is too long to show";
-            return ToolError::Test(message.into());
-        }
+pub fn failed_with_cookies(error: ProcessError, cookies: &CookieCopy) -> ToolError {
+    if matches!(error, ProcessError::Failed { .. })
+        && let Some(message) = instead_of(&error.to_string(), cookies)
+    {
+        return ToolError::Test(message.into());
     }
     error.into()
 }
@@ -197,22 +203,33 @@ pub fn youtube_login(
     } else if succeeded {
         Ok(true)
     } else if unreadable(&stderr) {
-        Err(cookies_not_read())
+        Err(ToolError::Test(NOT_READ.into()))
     } else {
         Err(ToolError::Test("yt-dlp failed, but not because YouTube refused the cookies".into()))
     }
 }
 
-/// Reads the formats of a video. Can also fail because of the address of this server. With
-/// [`ToolError::Memory`], nothing is known about YouTube.
-pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
+/// Reads the formats of a video, with the cookies of YouTube if there are some. Can also fail
+/// because of the address of this server. With [`ToolError::Memory`], nothing is known about
+/// YouTube. No error quotes the cookies.
+pub fn youtube(
+    tools: &Toolbox,
+    cookies: Option<&CookieCopy>,
+    cancelled: Cancelled,
+) -> Result<(), ToolError> {
     tools.memory.need(YOUTUBE, cancelled)?;
     let mut c = yt_dlp(tools);
+    if let Some(copy) = cookies {
+        c.arg("--cookies").arg(copy.path());
+    }
     c.args(["--simulate", "-f", "bestaudio", "--print", "%(acodec)s", "--", VIDEO]);
     let out = run(c, ONLINE, &tools.memory, cancelled, &mut |_| {}).map_err(|e| match e {
         ProcessError::Killed => ToolError::Memory("the system stopped yt-dlp".into()),
         ProcessError::Failed { ref stderr, .. } => {
-            quickjs_ended(stderr, cancelled).unwrap_or(e.into())
+            quickjs_ended(stderr, cancelled).unwrap_or_else(|| match cookies {
+                Some(copy) => failed_with_cookies(e, copy),
+                None => e.into(),
+            })
         }
         e => e.into(),
     })?;
@@ -220,6 +237,7 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
         return Err(e);
     }
     if let Some(line) = out.stderr.lines().find(|line| without_quickjs(line)) {
+        let line = cookies.and_then(|copy| instead_of(line, copy)).unwrap_or(line);
         return Err(ToolError::Test(format!("yt-dlp could not use QuickJS: {line}")));
     }
     if out.stdout.trim().is_empty() {
@@ -231,15 +249,8 @@ pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cookies::{Cookies, Site};
     use crate::fake::QUICKJS_KILLED;
-
-    fn failed(stderr: &str) -> String {
-        let e = ProcessError::Failed { code: Some(1), stderr: stderr.into() };
-        match failed_with_cookies(e) {
-            ToolError::Test(message) => message,
-            e => panic!("{e:?}"),
-        }
-    }
 
     #[test]
     fn quickjs_can_be_ended_by_a_shutdown() {
@@ -253,6 +264,18 @@ mod tests {
 
     #[test]
     fn no_message_quotes_the_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        let cookies = Cookies::new(dir.path().join("cookies.txt"));
+        let line = |value| format!(".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\t{value}\n");
+        cookies.save(&(line("old-value") + &line("no").replace("LOGIN_INFO", "PREF"))).unwrap();
+        let copy = cookies.copy_for(Site::Youtube, dir.path()).unwrap().unwrap();
+        let failed = |stderr: &str| {
+            let e = ProcessError::Failed { code: Some(1), stderr: stderr.into() };
+            match failed_with_cookies(e, &copy) {
+                ToolError::Test(message) => message,
+                e => panic!("{e:?}"),
+            }
+        };
         for line in [
             "http.cookiejar.LoadError: invalid Netscape format cookies file '/x': 'a\\tsecret'",
             "WARNING: skipping cookie file entry due to invalid length 6: 'a\\tsecret'",
@@ -265,7 +288,14 @@ mod tests {
         let long = failed(&format!("first\n{}\n", "secret".repeat(1000)));
         assert_eq!(long, "yt-dlp failed with a message that is too long to show");
         assert_eq!(failed("secret cookies file\nERROR: login required\n"), "ERROR: login required");
-        let e = failed_with_cookies(ProcessError::Cancelled);
+        // Whatever it is about. Very short values are in many messages by chance.
+        std::fs::write(copy.path(), line("new-value")).unwrap();
+        for value in ["old-value", "new-value"] {
+            let message = failed(&format!("ERROR: HTTP Error 400 for {value}\n"));
+            assert_eq!(message, "yt-dlp failed with a message that quotes the cookies");
+        }
+        assert_eq!(failed("ERROR: no video\n"), "ERROR: no video");
+        let e = failed_with_cookies(ProcessError::Cancelled, &copy);
         assert!(matches!(e, ToolError::Cancelled));
     }
 }

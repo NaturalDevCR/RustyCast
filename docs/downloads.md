@@ -68,7 +68,7 @@ Open Administration > Modules and choose **Install**. In our tests with a fast c
 
 At the end the module asks YouTube about one video, without downloading it. If YouTube does not answer, the module is installed all the same, and the page shows a hint.
 
-**Test YouTube** repeats this at any time. YouTube can also refuse because of the address of your server. The test uses no cookies, so saving some does not change its result.
+**Test YouTube** repeats this at any time. YouTube can also refuse because of the address of your server. The test uses the [cookies](#cookies) of YouTube if you have saved some, so they can solve this: save them and choose **Test YouTube** again.
 
 ## Updates
 
@@ -90,7 +90,7 @@ If a tool is missing or does not work, the page says so and offers **Repair**. I
 
 ## Cookies
 
-Some videos need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account. This version stores and tests them. They have no other use yet.
+Some videos need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account. This version stores them, tests them, and uses those of YouTube for the test of YouTube, also in updates.
 
 > **Whoever has this file is signed in as the account.** YouTube can also block an account that is used this way, temporarily or forever. Use a secondary account, not your own.
 
@@ -131,7 +131,7 @@ The [backups](installation.md#backups) of RustyCast contain only the database. T
 | The files could not be written | Check that the user of the service can write in the data folder. |
 | A program took too long | Try again when the server has less to do. If it was the test of YouTube, check the connection. |
 | Some tools are missing or do not work | Choose **Repair**. This also happens after removing the FFmpeg of the system. |
-| YouTube did not answer at the last test | Look for a new version of yt-dlp, or try Nightly. The reason can also be the address of the server. |
+| YouTube did not answer at the last test | Look for a new version of yt-dlp, or try Nightly. The reason can also be the address of the server. Then [cookies](#cookies) can help: save them and choose **Test YouTube**. |
 | … is installed, but YouTube did not work with it | The old version is still in use. Wait for the next one, or choose **Use … anyway**. |
 | A test did not pass | The details name the tool or the reason. After an update, the version from before is still in use. |
 | This is not a cookie file in Netscape format | Export the cookies again as `cookies.txt`, not as JSON. |

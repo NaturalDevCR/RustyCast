@@ -184,11 +184,13 @@ fn fetch(app: &App, tool: Tool, release: &Release) -> Result<Version, ToolError>
 /// Why YouTube does not answer, or was not asked for lack of memory, if so. Fails if the server
 /// stops, or if the machine has a problem that has nothing to do with YouTube.
 fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError> {
-    match noticed(app, check::youtube(set, &|| app.is_stopping())) {
+    // Only a copy, which goes away here: what yt-dlp writes into it is not kept.
+    let cookies = app.downloads.cookies.copy_for(Site::Youtube, &set.home)?;
+    match noticed(app, check::youtube(set, cookies.as_ref(), &|| app.is_stopping())) {
         Ok(()) => Ok(None),
         Err(e @ (ToolError::Cancelled | ToolError::NotExecutable | ToolError::Io(_))) => Err(e),
         Err(e) => {
-            // No cookies are used for this, so none can be in the text.
+            // Never with the text of a cookie: see `check::failed_with_cookies`.
             match e {
                 ToolError::Memory(_) => tracing::warn!("YouTube could not be tested: {e}"),
                 _ => tracing::warn!("YouTube did not work: {e}"),

@@ -336,7 +336,7 @@ fn every_tool_is_installed_checked_and_replaced() {
         for tool in Tool::ALL {
             check::basic(tool, &set, &|| false).unwrap();
         }
-        check::youtube(&set, &|| false).unwrap();
+        check::youtube(&set, None, &|| false).unwrap();
     }
 
     fake.set(|b| b.yt_dlp = "2026.12.20".into());
@@ -371,9 +371,9 @@ fn the_tools_of_this_system_are_checked() {
     for tool in Tool::ALL {
         check::basic(tool, &set, &|| false).unwrap();
     }
-    check::youtube(&set, &|| false).unwrap();
+    check::youtube(&set, None, &|| false).unwrap();
     assert_eq!(inside(&set.home), [""; 0]);
-    assert!(matches!(check::youtube(&set, &|| true), Err(ToolError::Cancelled)));
+    assert!(matches!(check::youtube(&set, None, &|| true), Err(ToolError::Cancelled)));
 }
 
 /// A folder with scripts called `ffmpeg` and `ffprobe`.
@@ -775,7 +775,7 @@ fn youtube_needs_quickjs() {
         fake.set(|b| (b.yt_dlp, b.warning) = (version.into(), Some(warning.into())));
         let yt_dlp = install(&t, Tool::YtDlp).version;
         let version = |x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() });
-        check::youtube(&t.toolbox(&version).unwrap(), &|| false)
+        check::youtube(&t.toolbox(&version).unwrap(), None, &|| false)
     };
     for (i, warning) in [
         "[youtube] x: Signature solving failed: Some formats may be missing",
@@ -812,12 +812,12 @@ fn too_little_memory_is_told_before_it_hurts() {
 
     // Enough for all that the tools need, except for YouTube.
     memory(413);
-    let e = check::youtube(&set, &|| false).unwrap_err();
+    let e = check::youtube(&set, None, &|| false).unwrap_err();
     let text = "there is not enough memory: 414 MB have to be free, and there are 413 MB";
     assert_eq!((e.code(), e.to_string().as_str()), ("memory", text));
     check::basic(Tool::YtDlp, &set, &|| false).unwrap();
     memory(414);
-    check::youtube(&set, &|| false).unwrap();
+    check::youtube(&set, None, &|| false).unwrap();
 
     // It was enough at the start.
     let file = dir.path().join("proc/meminfo");
@@ -827,7 +827,7 @@ fn too_little_memory_is_told_before_it_hurts() {
     for youtube in [true, false] {
         memory(1000);
         let result = if youtube {
-            check::youtube(&set, &|| false)
+            check::youtube(&set, None, &|| false)
         } else {
             check::basic(Tool::YtDlp, &set, &|| false)
         };
@@ -839,10 +839,10 @@ fn too_little_memory_is_told_before_it_hurts() {
     // The kernel was faster.
     memory(1000);
     script(&set.yt_dlp, "kill -KILL $$", 0o755);
-    assert_eq!(check::youtube(&set, &|| false).unwrap_err().code(), "memory");
+    assert_eq!(check::youtube(&set, None, &|| false).unwrap_err().code(), "memory");
     // yt-dlp can also give up after it has lost QuickJS.
     script(&set.yt_dlp, &format!("echo 'WARNING: {QUICKJS_KILLED}' >&2; exit 1"), 0o755);
-    assert_eq!(check::youtube(&set, &|| false).unwrap_err().code(), "memory");
+    assert_eq!(check::youtube(&set, None, &|| false).unwrap_err().code(), "memory");
 }
 
 #[cfg(target_os = "linux")]

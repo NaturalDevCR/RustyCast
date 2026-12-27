@@ -351,6 +351,15 @@ impl CookieCopy<'_> {
         &self.path
     }
 
+    /// Whether a text contains the value of one of these cookies, as it was or as yt-dlp has renewed
+    /// it. Not for very short values: they are no secrets, and are in many texts by chance.
+    pub(crate) fn quoted_in(&self, text: &str) -> bool {
+        [self.from.read(), self.read()].into_iter().flatten().flatten().any(|file| {
+            let values = file.lines().filter_map(Cookie::parse).map(|c| c.value);
+            values.into_iter().any(|value| value.len() >= 8 && text.contains(value))
+        })
+    }
+
     /// Stores what yt-dlp has renewed in place of the cookies of this site. `false`, and nothing
     /// changes, if the stored file has changed since the copy was made, if the copy is no longer
     /// valid, or if it has lost the session.

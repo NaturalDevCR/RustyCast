@@ -3,8 +3,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
@@ -595,6 +595,98 @@ fn cookies_are_tested_and_never_shown() {
     delete_cookies(&s.app).unwrap();
     set_cookies(&s.app, COOKIES).unwrap();
     assert_eq!(s.status().cookies.youtube, CookieState::Untested);
+    // They can also go while the module does not work.
+    s.damage(OLD);
+    s.recover();
+    let status = s.status();
+    assert_eq!((status.state, status.cookies.sites.len()), (ModuleState::Broken, 1));
+    delete_cookies(&s.app).unwrap();
+    assert!(!file.exists() && s.status().cookies.sites.is_empty());
+}
+
+#[test]
+fn youtube_is_tested_with_the_cookies() {
+    let s = Server::installed();
+    let file = s.folder().join("cookies.txt");
+    // YouTube blocks this address, but not somebody who is signed in. Like yt-dlp, it writes into
+    // the file that it gets.
+    s.answer(
+        OLD,
+        "for a; do [ \"$last\" != --cookies ] || { echo x >> \"$a\"; echo opus; exit 0; }; last=$a; done
+        echo 'ERROR: Sign in to confirm you are not a bot' >&2; exit 1",
+    );
+    assert!(s.run(Job::Test).youtube.unwrap().contains("not a bot"));
+    // Those of another site do not matter.
+    let other = ".soundcloud.com\tTRUE\t/\tTRUE\t4000000000\toauth_token\ttop-secret\n";
+    set_cookies(&s.app, other).unwrap();
+    assert!(s.run(Job::Test).youtube.unwrap().contains("not a bot"));
+
+    set_cookies(&s.app, COOKIES).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let status = s.run(Job::Test);
+    assert_eq!((status.youtube, s.problem()), (None, None));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(names(&s.home()).is_empty(), "the copy is gone");
+
+    let blocked = "'; [ \"$cookies\" = 1 ] || { echo blocked >&2; exit 1; }; echo '";
+    s.fake.set(|b| (b.yt_dlp, b.warning) = (NEW.into(), Some(blocked.into())));
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(NEW), Some(OLD), None], None));
+}
+
+/// What all tests of this file have logged so far.
+fn logged() -> String {
+    static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    struct Log;
+    impl std::io::Write for Log {
+        fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+            LOG.lock().unwrap().write(text)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let _ = tracing_subscriber::fmt().with_ansi(false).with_writer(|| Log).try_init();
+    String::from_utf8_lossy(&LOG.lock().unwrap()).into_owned()
+}
+
+#[test]
+fn the_test_of_youtube_never_shows_the_cookies() {
+    logged();
+    let s = Server::installed();
+    set_cookies(&s.app, &COOKIES.replace("top-secret", "hidden-value")).unwrap();
+    let mut events = s.app.events.subscribe();
+    let load = "http.cookiejar.LoadError: invalid Netscape format cookies file";
+    let solving = "WARNING: [youtube] Error solving n challenge";
+    for (i, (script, shown)) in [
+        (format!("echo \"{load}: hidden-value\" >&2; exit 1"), "could not read the cookies"),
+        ("echo 'ERROR: refused hidden-value' >&2; exit 1".into(), "quotes the cookies"),
+        // It goes on without QuickJS.
+        (format!("echo '{solving}: hidden-value' >&2; echo opus"), "quotes the cookies"),
+        // What is not theirs is still told.
+        ("echo 'ERROR: page changed, case 7' >&2; exit 1".into(), "page changed, case 7"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.answer(OLD, &script);
+        let status = s.run(Job::Test);
+        assert!(status.youtube.as_ref().unwrap().contains(shown), "{i}: {:?}", status.youtube);
+        assert!(!serde_json::to_string(&status).unwrap().contains("hidden-value"), "{i}");
+        let saved: serde_json::Value = s.app.store.setting("downloader").unwrap().unwrap();
+        assert!(!saved.to_string().contains("hidden-value"), "{i}");
+    }
+    while let Ok(Event::Module { module }) = events.try_recv() {
+        assert!(!serde_json::to_string(&module).unwrap().contains("hidden-value"));
+    }
+    // An update tells the reason as its problem.
+    let blocked = "'; echo 'ERROR: hidden-value' >&2; exit 1; echo '";
+    s.fake.set(|b| (b.yt_dlp, b.warning) = (NEW.into(), Some(blocked.into())));
+    let problem = s.run(Job::Update(Tool::YtDlp)).problem.unwrap();
+    assert!(problem.message.contains("quotes the cookies"), "{}", problem.message);
+    let log = logged();
+    assert!(log.contains("page changed, case 7"));
+    assert!(!log.contains("hidden-value"));
 }
 
 #[test]
