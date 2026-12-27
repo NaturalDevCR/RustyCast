@@ -1,10 +1,10 @@
 <script lang="ts">
   import { Upload } from '@lucide/svelte'
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { api, ok, send, type S } from '../../lib/api'
   import { bytes, dateTime } from '../../lib/format'
   import { has, t } from '../../lib/i18n.svelte'
-  import { live } from '../../lib/live.svelte'
+  import { live, newVersion } from '../../lib/live.svelte'
   import { attempt, toasts } from '../../lib/toast.svelte'
   import { ask } from '../../ui/ask.svelte'
   import Field from '../../ui/Field.svelte'
@@ -20,8 +20,10 @@
   const MAX_COOKIES = 1 << 20
 
   let text = $state('')
-  let file = $state<HTMLInputElement>()
+  /** A request is on its way. */
+  let sending = $state(false)
   const m = $derived(live.module)
+  const busy = $derived(sending || !!m?.busy)
   const problem = $derived.by(() => {
     if (!m?.problem) return null
     const key = `module.problem.${m.problem.code}`
@@ -55,57 +57,120 @@
     return yes
   }
 
+  // How jobs end is told where one is working: the card at the top can be far away.
+  /** A job that was started here and has something to say when it ends well. */
+  type Started = { job: 'test' | 'check' } | { job: 'update'; tool: S['Tool']; from: string }
+  let started: Started | null = null
+  let running = false
+  let last: S['ModuleStatus'] | null = null
+  $effect(() => {
+    const now = m
+    untrack(() => {
+      const before = last
+      last = now
+      if (!now) return
+      const { code, message } = now.problem ?? {}
+      // Not what was there when the page was opened.
+      if (before && code && (code !== before.problem?.code || message !== before.problem.message))
+        toasts.show(problem!, true)
+      if (now.busy) running = true
+      else if (running && started) {
+        if (!now.problem) tell(started, now)
+        started = null
+      }
+    })
+  })
+  // The end of a job can be lost with the connection. A later one is not to be taken for it.
+  $effect(() => {
+    void live.connections
+    started = null
+  })
+  function tell(done: Started, now: S['ModuleStatus']) {
+    if (done.job === 'test') {
+      const answer = now.cookies.youtube
+      if (answer !== 'untested') toasts.show(t(`cookies.${answer}`), answer === 'rejected')
+      return
+    }
+    let found = now.tools.some(newVersion)
+    if (done.job === 'update') {
+      const { tool, from } = done
+      found = now.tools.some((x) => x.tool === tool && (x.active.name !== from || newVersion(x)))
+    }
+    if (!found) toasts.show(t('module.no_news'))
+  }
+
   /** Every answer contains the new state. Buttons stay focusable while busy, so this checks. */
   async function act(method: string, path: string, done?: string, body?: BodyInit) {
-    if (!m || m.busy) return false
-    return attempt(
+    if (!m || busy) return false
+    sending = true
+    const worked = await attempt(
       () => live.takeModule(() => send<S['ModuleStatus']>(method, PATH + path, body)),
       done,
     )
+    sending = false
+    return worked
+  }
+  async function job(what: Started, path: string) {
+    if (busy) return
+    // Before asking: events can arrive before the answer.
+    started = what
+    running = false
+    if (!(await act('POST', path))) started = null
+  }
+  /** Asks first, and says why nothing happens if a job has started in the meantime. */
+  async function sure(question: string, action: string) {
+    if (!(await confirmed(question, action))) return false
+    if (m?.busy) toasts.show(t('error.module_busy'), true)
+    return !m?.busy
   }
 
   async function install() {
-    if (!m || m.busy) return
+    if (!m || busy) return
     const n = m.system_ffmpeg ? 40 : 100
-    if (
-      m.state === 'broken' ||
-      (await confirmed(t('module.install_ask', { n }), t('module.install')))
-    )
+    if (m.state === 'broken' || (await sure(t('module.install_ask', { n }), t('module.install'))))
       await act('POST', '')
   }
   async function remove() {
-    if (!m || m.busy) return
-    if (!(await confirmed(t('module.remove_ask'), t('module.remove')))) return
-    if (await act('DELETE', '')) forget()
+    if (busy) return
+    if (await sure(t('module.remove_ask'), t('module.remove'))) await act('DELETE', '')
   }
 
-  function forget() {
-    text = ''
-    if (file) file.value = ''
-  }
+  // Typed cookies go with the module, whoever removes it.
+  $effect(() => {
+    if (m?.state === 'not_installed') text = ''
+  })
   function tooLarge(size: number) {
     if (size <= MAX_COOKIES) return false
-    forget()
+    text = ''
     toasts.show(t('error.cookies_too_large'), true)
     return true
   }
   async function pick(input: HTMLInputElement) {
     const chosen = input.files?.[0]
+    // Or choosing the same file again, once corrected, would do nothing.
+    input.value = ''
     // Not even read if the server would not take it.
     if (!chosen || tooLarge(chosen.size)) return
     await attempt(async () => (text = await chosen.text()))
   }
   async function saveCookies() {
     if (!text || tooLarge(new Blob([text]).size)) return
-    if (await act('PUT', '/cookies', t('saved'), text)) forget()
+    if (await act('PUT', '/cookies', t('saved'), text)) text = ''
   }
 
   async function channel(select: HTMLSelectElement) {
+    // It stays enabled, to keep the focus.
+    if (busy) {
+      select.value = m!.channel
+      return
+    }
+    sending = true
     const body = { channel: select.value as S['Channel'] }
     const changed = await attempt(
       () => live.takeModule(() => ok(api.PATCH(PATH, { body }))),
       t('saved'),
     )
+    sending = false
     if (!changed && m) select.value = m.channel
   }
 </script>
@@ -126,7 +191,7 @@
           </p>
         </div>
         {#if m.state === 'not_installed' || m.state === 'broken'}
-          <button class="btn btn-primary" onclick={install} aria-disabled={m.busy}>
+          <button class="btn btn-primary" onclick={install} aria-disabled={busy}>
             {t(m.state === 'broken' ? 'module.repair' : 'module.install')}
           </button>
         {/if}
@@ -144,7 +209,7 @@
         <p class="font-medium text-bad" role="alert">{t('module.broken')}</p>
       {/if}
       {#if m.problem}
-        <p class="font-medium text-bad" role="alert">{problem}</p>
+        <p class="font-medium text-bad">{problem}</p>
         <details>
           <summary class="hint">{t('module.details')}</summary>
           <p class="hint break-words" lang="en">{m.problem.message}</p>
@@ -166,9 +231,9 @@
                 <p class="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span class="min-w-20 font-medium">{name}</span>
                   <span class="num break-all">{x.active.name}</span>
-                  {#if x.update && x.update.name !== x.waiting?.name}
+                  {#if newVersion(x)}
                     <span class="tag bg-accent-soft text-ink">
-                      {t('module.new', { version: x.update.name })}
+                      {t('module.new', { version: newVersion(x)!.name })}
                     </span>
                   {/if}
                 </p>
@@ -181,9 +246,9 @@
                   {const label = $derived(t('module.activate', { version: x.waiting.name }))}
                   <button
                     class="btn whitespace-normal"
-                    aria-disabled={m.busy}
+                    aria-disabled={busy}
                     aria-label="{label}: {name}"
-                    onclick={() => act('POST', `/tools/${x.tool}/activate`)}
+                    onclick={(e) => e.detail < 2 && act('POST', `/tools/${x.tool}/activate`)}
                   >
                     {label}
                   </button>
@@ -192,18 +257,22 @@
                   {const label = $derived(t('module.rollback', { version: x.previous.name }))}
                   <button
                     class="btn whitespace-normal"
-                    aria-disabled={m.busy}
+                    aria-disabled={busy}
                     aria-label="{label}: {name}"
-                    onclick={() => act('POST', `/tools/${x.tool}/rollback`)}
+                    onclick={(e) => e.detail < 2 && act('POST', `/tools/${x.tool}/rollback`)}
                   >
                     {label}
                   </button>
                 {/if}
                 <button
                   class="btn"
-                  aria-disabled={m.busy}
+                  aria-disabled={busy}
                   aria-label="{t('module.update')}: {name}"
-                  onclick={() => act('POST', `/tools/${x.tool}/update`)}
+                  onclick={() =>
+                    job(
+                      { job: 'update', tool: x.tool, from: x.active.name },
+                      `/tools/${x.tool}/update`,
+                    )}
                 >
                   {t('module.update')}
                 </button>
@@ -219,9 +288,9 @@
             class="max-w-sm justify-self-start"
           >
             <select
-              class="input"
+              class="input aria-disabled:cursor-not-allowed aria-disabled:opacity-45"
               value={m.channel}
-              disabled={m.busy}
+              aria-disabled={busy}
               onchange={(e) => channel(e.currentTarget)}
             >
               <option value="stable">{t('module.channel.stable')}</option>
@@ -229,7 +298,11 @@
             </select>
           </Field>
           <div class="flex flex-wrap items-center gap-3">
-            <button class="btn" aria-disabled={m.busy} onclick={() => act('POST', '/check')}>
+            <button
+              class="btn"
+              aria-disabled={busy}
+              onclick={() => job({ job: 'check' }, '/check')}
+            >
               {t('module.check')}
             </button>
             {#if m.checked_at}
@@ -268,7 +341,6 @@
             type="file"
             accept=".txt,text/plain"
             class="sr-only"
-            bind:this={file}
             onchange={(e) => pick(e.currentTarget)}
           />
         </label>
@@ -281,17 +353,21 @@
             spellcheck="false"></textarea>
         </Field>
         <div class="flex flex-wrap gap-2">
-          <button class="btn btn-primary" aria-disabled={!text || m.busy} onclick={saveCookies}>
+          <button class="btn btn-primary" aria-disabled={!text || busy} onclick={saveCookies}>
             {t('cookies.save')}
           </button>
           <!-- The test asks YouTube, so it needs cookies of YouTube. -->
           {#if m.cookies.sites.some((s) => s.site === 'youtube')}
-            <button class="btn" aria-disabled={m.busy} onclick={() => act('POST', '/cookies/test')}>
+            <button
+              class="btn"
+              aria-disabled={busy}
+              onclick={() => job({ job: 'test' }, '/cookies/test')}
+            >
               {t('cookies.test')}
             </button>
           {/if}
           {#if m.cookies.uploaded_at}
-            <button class="btn" aria-disabled={m.busy} onclick={() => act('DELETE', '/cookies')}>
+            <button class="btn" aria-disabled={busy} onclick={() => act('DELETE', '/cookies')}>
               {t('cookies.delete')}
             </button>
           {/if}
@@ -299,7 +375,7 @@
       </section>
     {/if}
     {#if m.state === 'ready' || m.state === 'broken'}
-      <button class="btn btn-bad justify-self-start" onclick={remove} aria-disabled={m.busy}>
+      <button class="btn btn-bad justify-self-start" onclick={remove} aria-disabled={busy}>
         {t('module.remove')}
       </button>
     {/if}

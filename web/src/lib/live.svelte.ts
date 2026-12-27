@@ -13,7 +13,10 @@ class Live {
   #received = new Map<number, number>()
   alerts = $state.raw<S['Alert'][]>([])
   library = $state.raw<S['LibraryStats'] | null>(null)
-  /** The download module. Only for administrators, and only once a page has asked for it. */
+  /**
+   * The download module, for administrators. The administration asks for it, and the server sends
+   * them every change, whether or not somebody has asked.
+   */
   module = $state.raw<S['ModuleStatus'] | null>(null)
   /** Counts up with every connection, to read again what the greeting does not tell. */
   connections = $state(0)
@@ -180,3 +183,8 @@ class Live {
 }
 
 export const live = new Live()
+
+/** A newer version of a tool that is worth telling about: the one that already waits is not. */
+export function newVersion(tool: S['ToolStatus']): S['Version'] | null {
+  return tool.update && tool.update.name !== tool.waiting?.name ? tool.update : null
+}

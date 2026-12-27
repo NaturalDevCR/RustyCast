@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import { api, ok } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
-  import { live } from '../lib/live.svelte'
+  import { live, newVersion } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Backups from './admin/Backups.svelte'
@@ -28,9 +28,7 @@
   const tab = $derived((route.match('/admin/:tab')?.[0] ?? 'system') as Tab)
   const Page = $derived(tabs[tab])
   // Only where the tools are listed is there something to do about it.
-  const updates = $derived(
-    live.module?.state === 'ready' && live.module.tools.some((x) => x.update),
-  )
+  const updates = $derived(live.module?.state === 'ready' && live.module.tools.some(newVersion))
 
   // For the badge, and again after a reconnection, during which changes can be missed.
   $effect(() => {

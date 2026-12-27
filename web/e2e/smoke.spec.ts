@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import type { components } from '../src/lib/schema.d.ts'
 import { data, wav } from './data.ts'
 
 test.describe.configure({ mode: 'serial' })
@@ -368,14 +369,22 @@ test('the download module is installed, gets cookies and is removed', async () =
   await expect(page.getByText('The file is larger than 1 MB')).toBeVisible()
   await expect(file).toHaveValue('')
   await expect(content).toHaveValue('')
+  // Emptied at once, or choosing the corrected file of the same name would do nothing.
+  await upload(Buffer.from('still nonsense'))
+  await expect(content).toHaveValue('still nonsense')
+  await expect(file).toHaveValue('')
+  await button('Save cookies').click()
+  await expect.poll(() => problems.length).toBe(1)
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
   const line = ['.youtube.com', 'TRUE', '/', 'TRUE', '4000000000', 'LOGIN_INFO', 'x'].join('\t')
   await upload(Buffer.from(line))
   await expect(content).toHaveValue(line)
+  await expect(file).toHaveValue('')
   await button('Save cookies').click()
   await expect(content).toHaveValue('')
   await expect(file).toHaveValue('')
   await button('Test cookies').click()
-  await expect(page.getByText('YouTube accepts them')).toBeVisible()
+  await expect(page.locator('[popover]').getByText('YouTube accepts them.')).toBeVisible()
 
   await button('Remove module').click()
   await confirm('Remove module')
@@ -383,6 +392,156 @@ test('the download module is installed, gets cookies and is removed', async () =
   await expect(heading).toBeFocused()
   // Back to the station, where the next test starts.
   await page.getByRole('link', { name: /^Lobby/ }).click()
+})
+
+// States that the fake releases cannot reach: the module answers and its events are made up here.
+test('the module page answers where the administrator works', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: await page.context().storageState() })
+  const view = await context.newPage()
+  const errors: string[] = []
+  view.on('pageerror', (e) => errors.push(e.message))
+  view.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+
+  type Status = components['schemas']['ModuleStatus']
+  const version = (name: string) => ({ name, published_at: 0 })
+  const tool = { tool: 'yt_dlp' as const, active: version('2026.12.20') }
+  const kept = { ...tool, previous: version('2026.12.12') }
+  const newer = version('2026.12.22')
+  let status: Status = {
+    state: 'ready',
+    busy: false,
+    channel: 'stable',
+    system_ffmpeg: true,
+    tools: [{ ...kept, waiting: newer, update: newer }],
+    problem: { code: 'checksum', message: 'from before' },
+    cookies: {
+      uploaded_at: 1,
+      youtube: 'untested',
+      sites: [{ site: 'youtube', logged_in: true }],
+    },
+  }
+  let socket: WebSocketRoute | undefined
+  await view.routeWebSocket(/\/api\/v1\/events/, (ws) => {
+    socket = ws
+    ws.connectToServer()
+  })
+  const sent: string[] = []
+  let delay = 0
+  await view.route('**/api/v1/modules/downloader**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.split('/modules/downloader')[1]
+    if (request.method() !== 'GET') sent.push(`${request.method()} ${path}`)
+    await new Promise((r) => setTimeout(r, delay))
+    await route.fulfill({ json: status })
+  })
+  const emit = (change: Partial<Status>) => {
+    status = { ...status, ...change }
+    socket!.send(JSON.stringify({ type: 'module', module: status }))
+  }
+  /** A job from its start to its end. */
+  const job = async (end: Partial<Status> = {}) => {
+    emit({ busy: true, problem: null })
+    await expect(view.getByRole('status').filter({ hasText: 'Working' })).toBeVisible()
+    emit({ ...end, busy: false })
+  }
+  const click = (name: string | RegExp) => view.getByRole('button', { name }).click()
+  const messages = view.locator('[popover]')
+  const dismiss = async () => {
+    while (await messages.count()) await messages.getByRole('button').first().click()
+  }
+  const badge = view.getByText('Update available')
+
+  await view.goto('/admin/modules')
+  // What was wrong before the page was opened is only written in it.
+  await expect(view.getByText('The downloaded file is damaged')).toBeVisible()
+  await expect(messages).toHaveCount(0)
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  // The only newer version is the one that waits: nothing to announce.
+  await expect(view.getByText('is installed, but YouTube')).toBeVisible()
+  await expect(badge).toHaveCount(0)
+  emit({ tools: [{ ...kept, update: newer }] })
+  await expect(badge).toHaveCount(1)
+  await expect(view.getByText('New: 2026.12.22')).toBeVisible()
+  emit({ tools: [kept] })
+
+  // A new problem is also told where one is working, once, whoever started the job.
+  await job({ problem: { code: 'download', message: 'no route' } })
+  await expect(messages.getByText('The download failed')).toBeVisible()
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  await dismiss()
+  // The job of somebody else that ends well is not commented.
+  await job()
+  await expect(view.getByRole('status').filter({ hasText: 'Working' })).toHaveCount(0)
+  await expect(messages).toHaveCount(0)
+
+  // What was started here says how it ended.
+  const cookies = status.cookies
+  await click('Test cookies')
+  await job({ cookies: { ...cookies, youtube: 'accepted' } })
+  await expect(messages.getByText('YouTube accepts them.')).toBeVisible()
+  await dismiss()
+  await click('Test cookies')
+  await job({ cookies: { ...cookies, youtube: 'rejected' } })
+  await expect(messages.getByText('YouTube rejects them.')).toBeVisible()
+  await dismiss()
+  await click('Look for new versions')
+  await job()
+  await expect(messages.getByText('No new versions')).toBeVisible()
+  await dismiss()
+  await click('Update: yt-dlp')
+  await job()
+  await expect(messages.getByText('No new versions')).toBeVisible()
+  await dismiss()
+  await click('Look for new versions')
+  await job({ tools: [{ ...kept, update: newer }] })
+  await expect(badge).toHaveCount(1)
+  await expect(messages).toHaveCount(0)
+  await click('Update: yt-dlp')
+  await job({ tools: [{ ...kept, active: newer }] })
+  await expect(view.getByRole('button', { name: /^Update: yt-dlp/ })).toBeEnabled()
+  await expect(messages).toHaveCount(0)
+
+  // Twice clicked is once done, whether or not the answer has arrived in between.
+  for (delay of [0, 500]) {
+    sent.length = 0
+    await view.getByRole('button', { name: /^Return to/ }).dblclick()
+    await expect(view.getByRole('button', { name: /^Return to/ })).toBeEnabled()
+    expect(sent).toEqual(['POST /tools/yt_dlp/rollback'])
+  }
+  delay = 0
+
+  // The list of channels keeps the focus while a job runs, and changes nothing then.
+  const channel = view.getByLabel('Versions of yt-dlp')
+  await channel.focus()
+  sent.length = 0
+  emit({ busy: true })
+  await expect(channel).toHaveAttribute('aria-disabled', 'true')
+  await expect(channel).toBeFocused()
+  await channel.evaluate((select: HTMLSelectElement) => {
+    select.value = 'nightly'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(channel).toHaveValue('stable')
+  expect(sent).toEqual([])
+  emit({ busy: false })
+
+  // A job that starts while the question is open is explained.
+  await click('Remove module')
+  emit({ busy: true })
+  await view.getByRole('dialog').getByRole('button', { name: 'Remove module' }).click()
+  await expect(messages.getByText('Something is still being done')).toBeVisible()
+  expect(sent).toEqual([])
+  emit({ busy: false })
+
+  // What was typed goes with the module.
+  const content = view.getByLabel('Content of cookies.txt')
+  await content.fill('typed')
+  emit({ state: 'not_installed' })
+  await expect(content).toHaveCount(0)
+  emit({ state: 'ready' })
+  await expect(content).toHaveValue('')
+  expect(errors).toEqual([])
+  await context.close()
 })
 
 test('all pages open, in both languages', async () => {

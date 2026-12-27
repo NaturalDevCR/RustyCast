@@ -1008,6 +1008,7 @@ export const texts = {
     'YouTube no respondió en la última prueba. Pueden ayudar las cookies u otra versión.',
   ],
   'module.details': ['Details', 'Detalles'],
+  'module.no_news': ['No new versions', 'No hay versiones nuevas'],
   'module.problem.download': ['The download failed', 'Falló la descarga'],
   'module.problem.checksum': [
     'The downloaded file is damaged',
