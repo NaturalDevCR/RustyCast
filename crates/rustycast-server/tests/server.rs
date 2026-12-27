@@ -1051,6 +1051,32 @@ fn the_name_of_a_missing_track_is_taken() {
 }
 
 #[test]
+fn a_file_that_cannot_be_moved_stays_where_it_was() {
+    let songs = Songs::new();
+    let (ghost, id) = (&songs.ids[0], &songs.ids[1]);
+    let name = "Artist 0 - Song 0.wav";
+    let into = |id: &Value| {
+        let body = json!({ "tracks": [id], "folder": "Other" });
+        songs.s.api(&songs.admin, "POST", "/tracks/move", body)
+    };
+    into(ghost).ok();
+    let other = songs.s.dir.path().join("media/Other").join(name);
+    std::fs::remove_file(&other).unwrap();
+    songs.s.wait("the file to be missed", || {
+        let path = format!("/tracks/{ghost}");
+        songs.s.api(&songs.admin, "GET", &path, Value::Null).ok()["missing"] == true
+    });
+    let path = format!("/tracks/{id}/name");
+    songs.s.api(&songs.admin, "PUT", &path, json!({ "name": name })).ok();
+
+    // The place is free on the disk, but not in the database.
+    assert_eq!(into(id).status, 409);
+    assert!(songs.holds(name) && !other.exists());
+    assert_eq!(songs.path(id), format!("Songs/{name}"));
+    songs.s.shut_down();
+}
+
+#[test]
 fn a_name_that_is_left_is_free_in_any_case() {
     let songs = Songs::new();
     songs.title(&songs.ids[0], "Shout");

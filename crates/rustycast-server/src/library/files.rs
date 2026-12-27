@@ -220,8 +220,7 @@ pub fn move_tracks(app: &App, ids: &[i64], folder: &str) -> ApiResult<()> {
         if track.path.rsplit_once('/').map_or("", |p| p.0) == folder {
             continue;
         }
-        move_file(&media.join(&track.path), &media.join(&target))?;
-        app.store.move_track(*id, &target)?;
+        put(app, &track, &target)?;
     }
     Ok(())
 }
@@ -251,13 +250,11 @@ fn one_file((a, links): ((u64, u64), u64), (b, _): ((u64, u64), u64)) -> bool {
 fn put(app: &App, track: &Track, to: &str) -> ApiResult<()> {
     let media = &app.config.media_dir;
     let (old, new) = (media.join(&track.path), media.join(to));
-    if same_file(&old, &new) {
-        std::fs::rename(&old, &new)?;
-    } else {
-        move_file(&old, &new)?;
-    }
+    // Back in the same way: another folder may be on another disk.
+    let step = if same_file(&old, &new) { |a, b| std::fs::rename(a, b) } else { move_file };
+    step(&old, &new)?;
     if let Err(e) = app.store.move_track(track.id, to) {
-        std::fs::rename(&new, &old)?;
+        step(&new, &old)?;
         return Err(e.into());
     }
     Ok(())
