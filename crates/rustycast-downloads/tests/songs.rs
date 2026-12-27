@@ -58,7 +58,7 @@ fn lists_and_searches_are_read() {
     let list =
         read(&session(&tools), Source::Youtube, "https://www.youtube.com/playlist?list=PLfake2001");
     let list = list.unwrap();
-    assert_eq!((list.songs.len(), list.total), (2000, Some(2001)));
+    assert_eq!((list.songs.len(), list.total, list.cut), (2000, Some(2001), true));
 
     fake.set(|b| {
         b.picture = b"picture".to_vec();
@@ -205,13 +205,13 @@ fn catalogues_are_read() {
     assert!(full.artwork.is_some() && full.id == list.songs[0].id);
     // The page shows only some of a long one.
     let list = read(&format!("spotify:playlist:{}", id(100))).unwrap();
-    assert_eq!((list.songs.len(), list.total), (100, Some(340)));
+    assert_eq!((list.songs.len(), list.total, list.cut), (100, Some(340), true));
     let gone = read(&format!("spotify:playlist:{}", id(404))).unwrap_err();
     assert_eq!(gone.kind, FailureKind::Unavailable);
 
     let read = |text: &str| deezer::read(&sites, &link(text), &never);
     let list = read("https://www.deezer.com/en/playlist/250").unwrap();
-    assert_eq!((list.songs.len(), list.total), (250, Some(250)));
+    assert_eq!((list.songs.len(), list.total, list.cut), (250, Some(250), false));
     assert_eq!(list.songs[249].title, "Song 250");
     assert_eq!(read("https://www.deezer.com/track/2").unwrap().songs[0].album, "Album 2");
     let gone = read("https://www.deezer.com/playlist/404").unwrap_err();

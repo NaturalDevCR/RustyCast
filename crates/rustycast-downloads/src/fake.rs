@@ -53,6 +53,8 @@ pub struct Behavior {
     pub picture: Vec<u8>,
     /// How many songs every list of Spotify and Deezer has. Otherwise, their addresses say it.
     pub list: Option<u64>,
+    /// How many more songs lists of Deezer say they have, without showing them.
+    pub hidden: u64,
 }
 
 /// A song that YouTube Music finds.
@@ -80,6 +82,7 @@ impl Default for Behavior {
             music_fails: false,
             picture: Vec::new(),
             list: None,
+            hidden: 0,
         }
     }
 }
@@ -243,7 +246,7 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             } else if kind == "track" {
                 deezer(n, origin)
             } else {
-                let songs = behavior.list.unwrap_or(n);
+                let songs = behavior.list.unwrap_or(n) + behavior.hidden;
                 serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": songs })
             };
             Some(answer.to_string().into_bytes())

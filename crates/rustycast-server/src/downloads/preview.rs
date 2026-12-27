@@ -58,7 +58,7 @@ pub struct Preview {
     pub left_out: usize,
     /// How many there are, if not all of them could be read.
     pub total: Option<usize>,
-    /// There are more, or could be, than those that could be read.
+    /// Only the first ones could be read. Some that are missing in between do not count.
     pub incomplete: bool,
 }
 
@@ -292,7 +292,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
         left_out: listing.left_out,
         total: listing.total.filter(|total| *total > read),
-        incomplete: listing.cut || listing.total.is_some_and(|total| total > read),
+        incomplete: listing.cut,
     };
     let mut found = lock(&module.previews.found);
     found.retain(|f| f.at.elapsed() < EXPIRES);

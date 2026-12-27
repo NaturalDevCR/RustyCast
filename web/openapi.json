@@ -8651,7 +8651,7 @@
           },
           "incomplete": {
             "type": "boolean",
-            "description": "There are more, or could be, than those that could be read."
+            "description": "Only the first ones could be read. Some that are missing in between do not count."
           },
           "kind": {
             "oneOf": [

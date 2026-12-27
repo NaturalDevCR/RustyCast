@@ -49,6 +49,8 @@ pub fn read(sites: &Sites, link: &Link, cancelled: Cancelled) -> Result<Listing,
         }
     }
     listing.songs.truncate(MOST);
+    // Fewer than it says are no sign of that: some are not shown to everybody.
+    listing.cut = total > MOST && read >= MOST;
     Ok(listing)
 }
 
