@@ -1204,6 +1204,8 @@ export const texts = {
   ],
   'downloads.in_library': ['In the library', 'En la biblioteca'],
   'downloads.all': ['Choose all', 'Elegir todas'],
+  'downloads.correct': ['Correct the names', 'Corregir los nombres'],
+  'downloads.needs_title': ['A song needs a title', 'Una canción necesita un título'],
   'downloads.open': ['Open the original', 'Abrir el original'],
   'downloads.format': ['Format', 'Formato'],
   'downloads.format.original': ['Original', 'Original'],

@@ -301,6 +301,10 @@ pub(super) fn download(
         return Err(Failure::new(FailureKind::Cancelled, "cancelled"));
     }
     app.store.set_download_song(id, &song, download.choice.as_ref()).map_err(not_stored)?;
+    let song = match download.names {
+        Some(names) => Song { title: names.title, artist: names.artist, ..song },
+        None => song,
+    };
     let known =
         Names { artist: &song.artist, title: &song.title, album: &song.album, year: song.year };
     let count = |n: i64| usize::try_from(n).unwrap_or(0);

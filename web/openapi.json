@@ -5645,6 +5645,26 @@
           }
         }
       },
+      "Correction": {
+        "type": "object",
+        "required": [
+          "song",
+          "title"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "song": {
+            "type": "integer",
+            "description": "Which song of the preview, counted from 0.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "CountryMode": {
         "type": "string",
         "enum": [
@@ -5871,6 +5891,17 @@
           "message": {
             "type": "string",
             "description": "The same in the words of the program that failed."
+          },
+          "names": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GivenNames",
+                "description": "What it is called in the library, if somebody knows better than the site."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "retry_at": {
             "type": [
@@ -7159,6 +7190,22 @@
           }
         }
       },
+      "GivenNames": {
+        "type": "object",
+        "description": "Names that somebody wrote by hand. They count more than those of the site.",
+        "required": [
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "HighPassSettings": {
         "type": "object",
         "properties": {
@@ -7729,6 +7776,13 @@
           "songs"
         ],
         "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Correction"
+            },
+            "description": "Better names than those of the preview. The files and their tags get them."
+          },
           "options": {
             "oneOf": [
               {

@@ -155,6 +155,7 @@ export const messages: Record<string, string> = {
   'the quality must be 128, 192, 256 or 320': 'La calidad debe ser 128, 192, 256 o 320',
   'API keys have to send all options': 'Las claves de API deben enviar todas las opciones',
   'choose at least one song': 'Elige al menos una canción',
+  'a song needs a title': 'Una canción necesita un título',
   'only an account can watch playlists, not an API key':
     'Solo una cuenta puede vigilar listas, no una clave de API',
   'only playlists can be watched': 'Solo se pueden vigilar listas',

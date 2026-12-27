@@ -3,7 +3,7 @@
 //! What was found stays here for a while, so that whoever wants songs only has to say which of them.
 //! No address comes from outside twice.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use rustycast_downloads::link::{self, Kind, LinkError, Source, Target, check_sit
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::{Listing, Song};
 use rustycast_downloads::{deezer, spotify, web, ytdlp, ytmusic};
-use rustycast_store::{Batch, DownloadOptions, NewBatch, Role};
+use rustycast_store::{Batch, DownloadOptions, GivenNames, NewBatch, NewSong, Role};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -310,8 +310,36 @@ pub struct NewDownload {
     pub preview: String,
     /// Which of its songs, counted from 0.
     pub songs: Vec<usize>,
+    /// Better names than those of the preview. The files and their tags get them.
+    #[serde(default)]
+    pub names: Vec<Correction>,
     /// Without them, the last ones of the account are used. API keys always have to send them.
     pub options: Option<DownloadOptions>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct Correction {
+    /// Which song of the preview, counted from 0.
+    pub song: usize,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+}
+
+fn given(names: Vec<Correction>) -> ApiResult<HashMap<usize, GivenNames>> {
+    let clean = |text: &str| {
+        let text: String =
+            text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(500).collect();
+        text.trim().to_owned()
+    };
+    let checked = names.into_iter().map(|c| {
+        let names = GivenNames { title: clean(&c.title), artist: clean(&c.artist) };
+        if names.title.is_empty() {
+            return Err(ApiError::invalid("a song needs a title"));
+        }
+        Ok((c.song, names))
+    });
+    checked.collect()
 }
 
 /// The options as they are used and the folder for the files, if whoever wants them may. Changes
@@ -381,18 +409,28 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
         (None, None) => return Err(ApiError::invalid("API keys have to send all options")),
     };
     let (preview, link) = take(app, auth, &new.preview)?;
+    let mut names = given(new.names)?;
     let mut seen = HashSet::new();
-    let songs: Option<Vec<(Song, bool)>> = new
+    let songs: Option<Vec<NewSong>> = new
         .songs
         .iter()
         .filter(|i| seen.insert(**i))
-        // Whoever chooses one that is there wants it again.
-        .map(|i| preview.songs.get(*i).map(|s| (s.song.clone(), s.track.is_some())))
+        .map(|i| {
+            let s = preview.songs.get(*i)?;
+            // Whoever chooses one that is there wants it again.
+            let again = s.track.is_some();
+            Some(NewSong { song: s.song.clone(), again, names: names.remove(i) })
+        })
         .collect();
     let songs = songs.filter(|songs| !songs.is_empty());
     let songs = songs.ok_or_else(|| ApiError::invalid("choose at least one song"))?;
     let Preview { source, kind, title, .. } = preview;
-    let title = if title.is_empty() { songs[0].0.title.clone() } else { title };
+    let title = if title.is_empty() {
+        let first = &songs[0];
+        first.names.as_ref().map_or(&first.song.title, |n| &n.title).clone()
+    } else {
+        title
+    };
     let list = matches!(kind, Some(Kind::Album | Kind::Playlist));
     let (options, folder) = check_options(app, auth, options, list.then_some(title.as_str()))?;
     auth.target(app, &folder)?;

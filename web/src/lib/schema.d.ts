@@ -2175,6 +2175,12 @@ export interface components {
             /** @description Whether YouTube accepted them at the last test. */
             youtube: components["schemas"]["CookieState"];
         };
+        Correction: {
+            artist?: string;
+            /** @description Which song of the preview, counted from 0. */
+            song: number;
+            title: string;
+        };
         /** @enum {string} */
         CountryMode: "off" | "allow" | "block";
         /** @enum {string} */
@@ -2253,6 +2259,7 @@ export interface components {
             id: number;
             /** @description The same in the words of the program that failed. */
             message: string;
+            names?: components["schemas"]["GivenNames"] | null;
             /**
              * Format: int64
              * @description Not before this moment.
@@ -2928,6 +2935,11 @@ export interface components {
         GeoIpStatus: {
             database?: components["schemas"]["GeoIpInfo"] | null;
         };
+        /** @description Names that somebody wrote by hand. They count more than those of the site. */
+        GivenNames: {
+            artist: string;
+            title: string;
+        };
         HighPassSettings: {
             /** @default true */
             enabled: boolean;
@@ -3145,6 +3157,8 @@ export interface components {
             stations?: number[] | null;
         };
         NewDownload: {
+            /** @description Better names than those of the preview. The files and their tags get them. */
+            names?: components["schemas"]["Correction"][];
             options?: components["schemas"]["DownloadOptions"] | null;
             /** @description Of a preview. */
             preview: string;

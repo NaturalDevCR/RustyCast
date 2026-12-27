@@ -258,7 +258,8 @@ fn add_from(s: &Server, folder: &str, id: &str, source: Source, url: String) -> 
         created_by: "Boss",
         watch: None,
     };
-    s.app.store.add_downloads(&batch, &[(song.clone(), false)]).unwrap()
+    let new = rustycast_store::NewSong { song: song.clone(), again: false, names: None };
+    s.app.store.add_downloads(&batch, &[new]).unwrap()
 }
 
 #[test]
@@ -943,5 +944,67 @@ fn files_are_named_as_somebody_wants() {
         (&last["name"], &last["folder"]),
         (&json!("{n} {title} [{album}]"), &json!("Watched"))
     );
+    s.shut_down();
+}
+
+#[test]
+fn names_written_by_hand_count_more() {
+    let (s, _fake, admin) = installed();
+    let get = |link: &str, names: Value| {
+        let preview = s.preview(&admin, link).ok()["id"].clone();
+        let options = json!({ "format": "mp3", "quality": 128, "folder": "Mine" });
+        let body = json!({ "preview": preview, "songs": [0], "names": names, "options": options });
+        s.api(&admin, "POST", D, body)
+    };
+    let list = "https://www.youtube.com/playlist?list=PLmixed";
+    assert_eq!(get(list, json!([{ "song": 0, "title": "  " }])).status, 422);
+    // Names for a song that is not chosen do no harm.
+    let names = json!([
+        { "song": 0, "title": " Better\n", "artist": "Someone" },
+        { "song": 1, "title": "Not chosen" }
+    ]);
+    get(list, names).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(
+        (&done["song"]["title"], &done["names"]["title"]),
+        (&json!("Song 1"), &json!("Better"))
+    );
+    let folder = s.dir.path().join("media/Mine");
+    let tags = Tags::read(&folder.join("Someone - Better.mp3")).unwrap();
+    assert_eq!(
+        (tags.title.as_deref(), tags.artist.as_deref(), tags.album.as_deref()),
+        (Some("Better"), Some("Someone"), Some("Album 1"))
+    );
+    assert_eq!(s.preview(&admin, list).ok()["songs"][0]["track"], done["track"], "still known");
+
+    // The song is looked for with the names of the catalogue.
+    let names = json!([{ "song": 0, "title": "Otra", "artist": "" }]);
+    get("https://www.deezer.com/track/2", names).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!((&done["state"], &done["choice"]["id"]), (&json!("done"), &json!("song0000002")));
+    assert!(folder.join("Otra.mp3").exists());
+
+    // They are still there when somebody has to say which video it is.
+    let names = json!([{ "song": 0, "title": "Mine alone", "artist": "Me" }]);
+    get(&format!("https://open.spotify.com/track/Fake{:018}", 9), names).ok();
+    s.wait("the question", || s.list(&admin, "queue")["choices"] == 1);
+    let asks = s.list(&admin, "choice")["downloads"][0].clone();
+    assert_eq!(asks["names"]["title"], "Mine alone");
+    let path = format!("{D}/{}/choose", asks["id"]);
+    s.api(&admin, "POST", &path, json!({ "candidate": 0 })).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!(done["state"], "done", "{done}");
+    let tags = Tags::read(&folder.join("Me - Mine alone.mp3")).unwrap();
+    assert_eq!(tags.title.as_deref(), Some("Mine alone"));
+
+    // And after another attempt.
+    let names = json!([{ "song": 0, "title": "Kept", "artist": "Me" }]);
+    get(&video("private0001"), names).ok();
+    let failed = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    s.api(&admin, "POST", &format!("{D}/{}/retry", failed["id"]), Value::Null).ok();
+    let again = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!((&again["id"], &again["names"]["title"]), (&failed["id"], &json!("Kept")));
     s.shut_down();
 }

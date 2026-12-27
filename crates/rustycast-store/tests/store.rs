@@ -354,7 +354,8 @@ mod downloads {
             created_by: "Ana",
             watch: None,
         };
-        let songs: Vec<_> = songs.iter().map(|s| (s.clone(), false)).collect();
+        let new_song = |s: &Song| NewSong { song: s.clone(), again: false, names: None };
+        let songs: Vec<_> = songs.iter().map(new_song).collect();
         s.add_downloads(&new, &songs).unwrap()
     }
 
@@ -367,6 +368,47 @@ mod downloads {
 
     fn ids(s: &Store, view: DownloadView, limit: Option<&[i64]>) -> Vec<i64> {
         s.downloads(view, limit, 100, 0).unwrap().downloads.iter().map(|d| d.id).collect()
+    }
+
+    #[test]
+    fn downloads_of_version_5_survive() {
+        let (dir, s) = store();
+        add(&s, "", &[song(link::Source::Youtube, "a", "Band", "Song")]);
+        drop(s);
+        let path = dir.path().join("test.db");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("ALTER TABLE download DROP COLUMN names; PRAGMA user_version = 5")
+            .unwrap();
+        drop(old);
+        let s = Store::open(path).unwrap();
+        let d = next(&s, &[]).unwrap();
+        assert_eq!((&d.song.title[..], d.position, d.names), ("Song", 0, None));
+    }
+
+    #[test]
+    fn names_written_by_hand_survive_a_restart() {
+        let (dir, s) = store();
+        let names = GivenNames { title: "Mine".into(), artist: String::new() };
+        let new = NewSong {
+            song: song(link::Source::Youtube, "a", "Band", "Song"),
+            again: false,
+            names: Some(names.clone()),
+        };
+        let options = DownloadOptions::default();
+        let batch = NewBatch {
+            title: "List",
+            link: "https://example.com",
+            source: link::Source::Youtube,
+            options: &options,
+            folder: "",
+            created_by: "Ana",
+            watch: None,
+        };
+        s.add_downloads(&batch, &[new]).unwrap();
+        drop(s);
+        let s = Store::open(dir.path().join("test.db")).unwrap();
+        let d = next(&s, &[]).unwrap();
+        assert_eq!((&d.song.title[..], d.names), ("Song", Some(names)));
     }
 
     #[test]
