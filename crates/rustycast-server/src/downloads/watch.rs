@@ -302,21 +302,21 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewWatchedPlaylist) -> ApiResult
     Ok(status(app, app.store.watch(id)?))
 }
 
-#[derive(Debug, Default, Deserialize, ToSchema)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WatchChange {
     pub options: Option<DownloadOptions>,
     pub every: Option<u32>,
     /// `false` also looks at it at once.
     pub paused: Option<bool>,
     /// It belongs to whoever asks from now on. Only for administrators.
-    pub take_over: bool,
+    pub take_over: Option<bool>,
 }
 
 pub fn change(app: &Arc<App>, auth: &Auth, id: i64, new: WatchChange) -> ApiResult<WatchStatus> {
     let watch = seen(app, auth, id)?;
     let every = interval(new.every.unwrap_or(watch.every))?;
-    let owner = if new.take_over {
+    let owner = if new.take_over == Some(true) {
         auth.need(Role::Admin)?;
         Some(account(auth)?)
     } else {
