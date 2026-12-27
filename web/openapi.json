@@ -579,6 +579,288 @@
         }
       }
     },
+    "/api/v1/modules/downloader": {
+      "get": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "The download module: what is installed and what is being done.",
+        "operationId": "modules_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Install the module, or repair it. The progress arrives as events.",
+        "operationId": "modules_install",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Remove the module with its tools and cookies.",
+        "operationId": "modules_uninstall",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Change the settings of the module.",
+        "operationId": "modules_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModuleSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/check": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Look for newer versions of the tools.",
+        "operationId": "modules_check",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/cookies": {
+      "put": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Replace the cookies with a file in Netscape format.",
+        "operationId": "modules_set_cookies",
+        "requestBody": {
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Delete the cookies.",
+        "operationId": "modules_delete_cookies",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/cookies/test": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Ask YouTube whether it accepts the cookies.",
+        "operationId": "modules_test_cookies",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/test": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Ask YouTube again with the versions in use, and after a refusal also with its cookies.",
+        "operationId": "modules_test",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/tools/{tool}/activate": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Use the version that is waiting, although YouTube did not work with it or was not asked.",
+        "operationId": "modules_activate",
+        "parameters": [
+          {
+            "name": "tool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/tools/{tool}/rollback": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Return to the version that was in use before.",
+        "operationId": "modules_rollback",
+        "parameters": [
+          {
+            "name": "tool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/downloader/tools/{tool}/update": {
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "summary": "Get the newest version of a tool, and use it if it works.",
+        "operationId": "modules_update",
+        "parameters": [
+          {
+            "name": "tool",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Tool"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModuleStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/password": {
       "put": {
         "tags": [
@@ -4594,6 +4876,13 @@
           }
         }
       },
+      "Channel": {
+        "type": "string",
+        "enum": [
+          "stable",
+          "nightly"
+        ]
+      },
       "Clockwheel": {
         "type": "object",
         "required": [
@@ -4726,6 +5015,40 @@
           }
         },
         "additionalProperties": false
+      },
+      "CookieState": {
+        "type": "string",
+        "enum": [
+          "untested",
+          "accepted",
+          "rejected"
+        ]
+      },
+      "CookieStatus": {
+        "type": "object",
+        "required": [
+          "sites",
+          "youtube"
+        ],
+        "properties": {
+          "sites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SiteCookies"
+            }
+          },
+          "uploaded_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "youtube": {
+            "$ref": "#/components/schemas/CookieState",
+            "description": "Whether YouTube accepted them at the last test."
+          }
+        }
       },
       "CountryMode": {
         "type": "string",
@@ -5704,6 +6027,25 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Something about the download module has changed. Only sent to administrators.",
+            "required": [
+              "module",
+              "type"
+            ],
+            "properties": {
+              "module": {
+                "$ref": "#/components/schemas/ModuleStatus"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "module"
+                ]
+              }
+            }
           }
         ],
         "description": "Messages of the WebSocket at `/api/v1/events`."
@@ -6214,6 +6556,107 @@
           "short_term_lufs": {
             "type": "number",
             "format": "float"
+          }
+        }
+      },
+      "ModuleSettings": {
+        "type": "object",
+        "required": [
+          "channel"
+        ],
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/Channel",
+            "description": "Which versions of yt-dlp are offered."
+          }
+        }
+      },
+      "ModuleState": {
+        "type": "string",
+        "enum": [
+          "not_installed",
+          "installing",
+          "ready",
+          "broken",
+          "removing"
+        ]
+      },
+      "ModuleStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "busy",
+          "channel",
+          "tools",
+          "system_ffmpeg",
+          "cookies"
+        ],
+        "properties": {
+          "busy": {
+            "type": "boolean",
+            "description": "Something is being done, so nothing else can be started."
+          },
+          "channel": {
+            "$ref": "#/components/schemas/Channel"
+          },
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "cookies": {
+            "$ref": "#/components/schemas/CookieStatus"
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Problem",
+                "description": "Why the last attempt failed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/ModuleState"
+          },
+          "system_ffmpeg": {
+            "type": "boolean",
+            "description": "FFmpeg belongs to the system and is not updated here."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolStatus"
+            }
+          },
+          "untested": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why YouTube could not be asked at that test: too little memory. This says nothing about\nYouTube."
+          },
+          "work": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Work",
+                "description": "What is being downloaded right now."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "youtube": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why YouTube did not answer at the last test of the versions in use. This can have to do with\nthe address of the server."
           }
         }
       },
@@ -7209,6 +7652,21 @@
           }
         }
       },
+      "Problem": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
       "PublicPage": {
         "type": "object",
         "required": [
@@ -7644,6 +8102,37 @@
           },
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "Site": {
+        "type": "string",
+        "enum": [
+          "youtube",
+          "soundcloud"
+        ]
+      },
+      "SiteCookies": {
+        "type": "object",
+        "required": [
+          "site",
+          "logged_in"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the session cookie expires, in seconds since 1970, if it does."
+          },
+          "logged_in": {
+            "type": "boolean",
+            "description": "There is a session cookie that has not expired."
+          },
+          "site": {
+            "$ref": "#/components/schemas/Site"
           }
         }
       },
@@ -8502,6 +8991,68 @@
         "description": "Minutes since midnight, written as `HH:MM`.",
         "example": "18:30"
       },
+      "Tool": {
+        "type": "string",
+        "enum": [
+          "yt_dlp",
+          "ffmpeg",
+          "quickjs"
+        ]
+      },
+      "ToolStatus": {
+        "type": "object",
+        "required": [
+          "tool",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "$ref": "#/components/schemas/Version"
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Version"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool": {
+            "$ref": "#/components/schemas/Tool"
+          },
+          "untested": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why YouTube could not be asked with the version that is waiting: too little memory."
+          },
+          "update": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Version",
+                "description": "Set if there is something newer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Version",
+                "description": "Installed, but not in use because YouTube did not work with it, or could not be asked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Track": {
         "type": "object",
         "required": [
@@ -8842,6 +9393,22 @@
           "country_unknown"
         ]
       },
+      "Version": {
+        "type": "object",
+        "required": [
+          "name",
+          "published_at"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "published_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "Volume": {
         "type": "object",
         "required": [
@@ -8994,6 +9561,36 @@
           },
           "to": {
             "$ref": "#/components/schemas/TimeOfDay"
+          }
+        }
+      },
+      "Work": {
+        "type": "object",
+        "required": [
+          "done",
+          "total"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In bytes.",
+            "minimum": 0
+          },
+          "tool": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Tool"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       }

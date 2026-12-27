@@ -45,11 +45,22 @@ test('every translated explanation exists in the server', () => {
   expect(Object.keys(messages).filter((m) => !known.has(m))).toEqual([])
 })
 
+test('every problem of the download module has a text', () => {
+  const source = readFileSync(`${crates}rustycast-downloads/src/lib.rs`, 'utf8')
+  const codes = find(/Self::\w+(?:\(_\))? => "(\w+)",/g, source).map((m) => m[1]!)
+  expect(codes.length).toBeGreaterThan(10)
+  const named = Object.keys(texts).filter((key) => key.startsWith('module.problem.'))
+  // And one for those of a newer server.
+  const expected = [...codes, 'unknown'].map((code) => `module.problem.${code}`)
+  expect(named.sort()).toEqual(expected.sort())
+})
+
 test('every action in the log has a name', () => {
   const actions = [
     ...find(/\baudit\([^"]*?"([a-z_.]+)"/g, server),
     ...find(/\baudit\(a, if [^"]*"[^"]+" \} else \{ "([a-z_.]+)"/g, server),
     ...find(/\bchange(?:_playlist)?\([^"]*?"([a-z_.]+)"/g, server),
+    ...find(/\bbegin\([^"]*?"([a-z_.]+)"/g, server),
   ].map((m) => m[1]!)
   expect(new Set(actions).size).toBeGreaterThan(30)
   expect([...new Set(actions)].filter((a) => !(`action.${a}` in texts))).toEqual([])

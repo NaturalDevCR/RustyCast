@@ -84,6 +84,9 @@ jobs:
       - name: The API description is current
         run: pnpm run api && pnpm exec prettier --write openapi.json src/lib/schema.d.ts && git diff --exit-code
         working-directory: web
+      - name: Fake releases for the end-to-end tests
+        if: matrix.runner == 'ubuntu-24.04'
+        run: cargo build --locked -p rustycast-downloads --features fake --example fake-releases
       - name: End-to-end
         if: matrix.runner == 'ubuntu-24.04'
         run: pnpm run e2e
@@ -94,3 +97,17 @@ jobs:
           name: e2e
           path: web/test-results
           if-no-files-found: ignore
+
+  tools:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo deploy/linux/check-tools.sh

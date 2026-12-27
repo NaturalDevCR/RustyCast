@@ -1,7 +1,7 @@
 //! Resources, and chores that are done regularly.
 
 use std::path::Path;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use rustycast_store::now;
@@ -9,7 +9,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::{AlertKind, App};
-use crate::{backup, geoip, library};
+use crate::{backup, downloads, geoip, library};
 
 /// Below this, uploads are refused.
 const LOW_DISK: u64 = 1 << 30;
@@ -87,7 +87,7 @@ pub fn info(app: &App) -> SystemInfo {
 }
 
 /// Does the regular chores once.
-pub fn tidy_up(app: &App) {
+pub fn tidy_up(app: &Arc<App>) {
     let log = |what: &str, e: &str| tracing::error!("{what}: {e}");
     let settings = app.active().settings.clone();
     library::expire_uploads(app);
@@ -120,6 +120,7 @@ pub fn tidy_up(app: &App) {
         }
     }
     app.check_geoip();
+    downloads::daily(app);
 
     for (key, path) in [("disk-data", &app.config.data_dir), ("disk-media", &app.config.media_dir)]
     {

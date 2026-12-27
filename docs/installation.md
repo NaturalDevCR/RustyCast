@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/NaturalDevCR/RustyCast/main/deploy/
 
 This installs `/usr/local/bin/rustycast` and a service of systemd with a user of its own. All data is in `/var/lib/rustycast`. To see what the service says: `journalctl -u rustycast`.
 
-To remove it, `sudo rustycast-update --uninstall`. Music, settings and backups stay in `/var/lib/rustycast` until you delete that folder.
+To remove it, `sudo rustycast-update --uninstall`. Music, settings, backups and the [download module](downloads.md) with its cookies stay in `/var/lib/rustycast` until you delete that folder.
 
 ## Docker
 
@@ -67,6 +67,10 @@ ProtectHome=false
 
 RustyCast plays MP3, FLAC, WAV, AIFF, ALAC, AAC-LC, Ogg Vorbis and Opus by itself. For WMA, HE-AAC, Musepack and others, install FFmpeg, for example with `sudo apt install ffmpeg`, or use the Docker image with FFmpeg.
 
+## Download module
+
+An optional module installs yt-dlp and what it needs, from the panel under Administration > Modules. It needs more memory and disk than the radio itself. See [Download module](downloads.md).
+
 ## Updates
 
 | | |
@@ -79,7 +83,7 @@ On Linux and in Proxmox the update checks the download and saves the database. I
 
 ## Backups
 
-RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately.
+RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately. The [download module](downloads.md#backups) and its cookies are not in them either.
 
 To restore one:
 

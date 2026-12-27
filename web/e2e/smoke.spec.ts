@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import type { components } from '../src/lib/schema.d.ts'
 import { data, wav } from './data.ts'
 
 test.describe.configure({ mode: 'serial' })
@@ -380,12 +381,272 @@ test('the public page can be designed', async ({ browser }) => {
   await guest.close()
 })
 
+test('the download module is installed, gets cookies and is removed', async () => {
+  await go('Administration')
+  await go('Modules')
+  const heading = page.getByRole('heading', { name: 'Downloader' })
+  const confirm = (name: string) => page.getByRole('dialog').getByRole('button', { name }).click()
+  await button('Install').click()
+  await confirm('Install')
+  await expect(page.getByText('2026.12.12').first()).toBeVisible({ timeout: 30_000 })
+  // The button is gone, and the focus did not go back to the start of the page.
+  await expect(heading).toBeFocused()
+
+  const content = page.getByLabel('Content of cookies.txt')
+  await content.fill('nonsense')
+  await button('Save cookies').click()
+  await expect(page.getByText('not a cookie file in Netscape format')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  const file = page.getByLabel('Choose cookies.txt')
+  const upload = (buffer: Buffer) =>
+    file.setInputFiles({ name: 'cookies.txt', mimeType: 'text/plain', buffer })
+  // Too large for the server, so it is not even read.
+  await upload(Buffer.alloc((1 << 20) + 1, 'x'))
+  await expect(page.getByText('The file is larger than 1 MB')).toBeVisible()
+  await expect(file).toHaveValue('')
+  await expect(content).toHaveValue('')
+  // Emptied at once, or choosing the corrected file of the same name would do nothing.
+  await upload(Buffer.from('still nonsense'))
+  await expect(content).toHaveValue('still nonsense')
+  await expect(file).toHaveValue('')
+  await button('Save cookies').click()
+  await expect.poll(() => problems.length).toBe(1)
+  expect(problems.splice(0)).toEqual([expect.stringContaining('422')])
+  const line = ['.youtube.com', 'TRUE', '/', 'TRUE', '4000000000', 'LOGIN_INFO', 'x'].join('\t')
+  await upload(Buffer.from(line))
+  await expect(content).toHaveValue(line)
+  await expect(file).toHaveValue('')
+  await button('Save cookies').click()
+  await expect(content).toHaveValue('')
+  await expect(file).toHaveValue('')
+  await expect(page.getByText(/^Saved on .*\d/)).toBeVisible()
+  await button('Test cookies').click()
+  await expect(page.locator('[popover]').getByText('YouTube accepts them.')).toBeVisible()
+
+  await button('Remove module').click()
+  await confirm('Remove module')
+  await expect(button('Install')).toBeVisible({ timeout: 15_000 })
+  await expect(heading).toBeFocused()
+  // Back to the station, where the next test starts.
+  await page.getByRole('link', { name: /^Lobby/ }).click()
+})
+
+// States that the fake releases cannot reach: the module answers and its events are made up here.
+test('the module page answers where the administrator works', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: await page.context().storageState() })
+  const view = await context.newPage()
+  const errors: string[] = []
+  view.on('pageerror', (e) => errors.push(e.message))
+  view.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+
+  type Status = components['schemas']['ModuleStatus']
+  const version = (name: string) => ({ name, published_at: 0 })
+  const tool = { tool: 'yt_dlp' as const, active: version('2026.12.20') }
+  const kept = { ...tool, previous: version('2026.12.12') }
+  const newer = version('2026.12.22')
+  let status: Status = {
+    state: 'ready',
+    busy: false,
+    channel: 'stable',
+    system_ffmpeg: true,
+    tools: [{ ...kept, waiting: newer, update: newer }],
+    problem: { code: 'checksum', message: 'from before' },
+    cookies: {
+      uploaded_at: 1,
+      youtube: 'untested',
+      sites: [{ site: 'youtube', logged_in: true }],
+    },
+  }
+  let socket: WebSocketRoute | undefined
+  await view.routeWebSocket(/\/api\/v1\/events/, (ws) => {
+    socket = ws
+    ws.connectToServer()
+  })
+  const sent: string[] = []
+  let delay = 0
+  await view.route('**/api/v1/modules/downloader**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.split('/modules/downloader')[1]
+    if (request.method() !== 'GET') sent.push(`${request.method()} ${path}`)
+    await new Promise((r) => setTimeout(r, delay))
+    await route.fulfill({ json: status })
+  })
+  const emit = (change: Partial<Status>) => {
+    status = { ...status, ...change }
+    socket!.send(JSON.stringify({ type: 'module', module: status }))
+  }
+  /** A job from its start to its end. */
+  const job = async (end: Partial<Status> = {}) => {
+    emit({ busy: true, problem: null })
+    await expect(view.getByRole('status').filter({ hasText: 'Working' })).toBeVisible()
+    emit({ ...end, busy: false })
+  }
+  const click = (name: string | RegExp) => view.getByRole('button', { name }).click()
+  const messages = view.locator('[popover]')
+  const dismiss = async () => {
+    while (await messages.count()) await messages.getByRole('button').first().click()
+  }
+  const badge = view.getByText('Update available')
+
+  await view.goto('/admin/modules')
+  // What was wrong before the page was opened is only written in it.
+  await expect(view.getByText('The downloaded file is damaged')).toBeVisible()
+  await expect(messages).toHaveCount(0)
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  // The only newer version is the one that waits: nothing to announce.
+  await expect(view.getByText('is installed, but YouTube')).toBeVisible()
+  await expect(badge).toHaveCount(0)
+  emit({ tools: [{ ...kept, update: newer }] })
+  await expect(badge).toHaveCount(1)
+  await expect(view.getByText('New: 2026.12.22')).toBeVisible()
+  emit({ tools: [kept] })
+
+  // A new problem is also told where one is working, once, whoever started the job.
+  await job({ problem: { code: 'download', message: 'no route' } })
+  await expect(messages.getByText('The download failed')).toBeVisible()
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  await dismiss()
+  // The job of somebody else that ends well is not commented.
+  await job()
+  await expect(view.getByRole('status').filter({ hasText: 'Working' })).toHaveCount(0)
+  await expect(messages).toHaveCount(0)
+
+  // What was started here says how it ended.
+  const cookies = status.cookies
+  await click('Test cookies')
+  await job({ cookies: { ...cookies, youtube: 'accepted' } })
+  await expect(messages.getByText('YouTube accepts them.')).toBeVisible()
+  await dismiss()
+  await click('Test cookies')
+  await job({ cookies: { ...cookies, youtube: 'rejected' } })
+  await expect(messages.getByText('YouTube rejects them.')).toBeVisible()
+  await dismiss()
+  await click('Look for new versions')
+  await job()
+  await expect(messages.getByText('No new versions')).toBeVisible()
+  await dismiss()
+  await click('Update: yt-dlp')
+  await job()
+  await expect(messages.getByText('No new versions')).toBeVisible()
+  await dismiss()
+  await click('Look for new versions')
+  await job({ tools: [{ ...kept, update: newer }] })
+  await expect(badge).toHaveCount(1)
+  await expect(messages).toHaveCount(0)
+  await click('Update: yt-dlp')
+  await job({ tools: [{ ...kept, active: newer }] })
+  await expect(view.getByRole('button', { name: /^Update: yt-dlp/ })).toBeEnabled()
+  await expect(messages).toHaveCount(0)
+
+  // YouTube can be asked at any time, and the message says whether it was asked at all.
+  emit({ youtube: 'ERROR: page changed', tools: [kept] })
+  await expect(view.getByText('YouTube did not answer at the last test')).toBeVisible()
+  sent.length = 0
+  await click('Test YouTube')
+  const memory = 'there is not enough memory: 414 MB have to be free, and there are 300 MB'
+  await job({ youtube: null, untested: memory })
+  expect(sent).toEqual(['POST /test'])
+  await expect(messages.getByText('YouTube could not be tested')).toBeVisible()
+  await dismiss()
+  await expect(view.getByText('YouTube could not be tested')).toBeVisible()
+  await expect(view.getByText('Cookies or another version')).toHaveCount(0)
+  await view.getByText('Details').click()
+  await expect(view.getByText(memory)).toBeVisible()
+  await click('Test YouTube')
+  await job({ untested: null })
+  await expect(messages.getByText('YouTube works')).toBeVisible()
+  // Nothing says whether it was tested, so this is always offered.
+  await expect(view.getByRole('button', { name: 'Test YouTube' })).toBeEnabled()
+  await dismiss()
+  // A version that waits because of this says so, and so does the problem of its update.
+  await click('Update: yt-dlp')
+  await job({
+    tools: [{ ...kept, waiting: newer, untested: memory }],
+    problem: { code: 'memory', message: memory },
+  })
+  await expect(messages.getByText('There is too little memory')).toBeVisible()
+  await expect(view.getByText('too little memory to test it with YouTube')).toBeVisible()
+  await expect(view.getByText('YouTube did not work with it')).toHaveCount(0)
+  await dismiss()
+  emit({ tools: [kept], problem: null })
+
+  // After restoring a backup, the database knows nothing of cookies that are still there. They can
+  // be deleted, also while the module does not work.
+  for (const state of ['ready', 'broken'] as const) {
+    emit({ state, cookies: { youtube: 'untested', sites: cookies.sites } })
+    await expect(view.getByText('YouTube: with a session')).toBeVisible()
+    await expect(view.getByText(/^Saved on/)).toHaveCount(0)
+    sent.length = 0
+    await click('Delete cookies')
+    await expect.poll(() => sent).toEqual(['DELETE /cookies'])
+  }
+  // The rest needs the tools.
+  await expect(view.getByRole('button', { name: 'Save cookies' })).toHaveCount(0)
+  await expect(view.getByRole('button', { name: 'Test cookies' })).toHaveCount(0)
+  emit({ cookies: { youtube: 'untested', sites: [] } })
+  await expect(view.getByRole('heading', { name: 'Cookies' })).toHaveCount(0)
+  emit({ state: 'ready', cookies })
+
+  // Twice clicked is once done, whether or not the answer has arrived in between.
+  for (delay of [0, 500]) {
+    sent.length = 0
+    await view.getByRole('button', { name: /^Return to/ }).dblclick()
+    await expect(view.getByRole('button', { name: /^Return to/ })).toBeEnabled()
+    expect(sent).toEqual(['POST /tools/yt_dlp/rollback'])
+  }
+  delay = 0
+
+  // The list of channels keeps the focus while a job runs, and changes nothing then.
+  const channel = view.getByLabel('Versions of yt-dlp')
+  await channel.focus()
+  sent.length = 0
+  emit({ busy: true })
+  await expect(channel).toHaveAttribute('aria-disabled', 'true')
+  await expect(channel).toBeFocused()
+  await channel.evaluate((select: HTMLSelectElement) => {
+    select.value = 'nightly'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(channel).toHaveValue('stable')
+  expect(sent).toEqual([])
+  emit({ busy: false })
+
+  // A job that starts while the question is open is explained.
+  await click('Remove module')
+  emit({ busy: true })
+  await view.getByRole('dialog').getByRole('button', { name: 'Remove module' }).click()
+  await expect(messages.getByText('Something is still being done')).toBeVisible()
+  expect(sent).toEqual([])
+  emit({ busy: false })
+
+  // What was typed goes with the module.
+  const content = view.getByLabel('Content of cookies.txt')
+  await content.fill('typed')
+  emit({ state: 'not_installed' })
+  await expect(content).toHaveCount(0)
+  emit({ state: 'ready' })
+  await expect(content).toHaveValue('')
+  expect(errors).toEqual([])
+  await context.close()
+})
+
 test('all pages open, in both languages', async () => {
   for (const name of ['History', 'Listeners', 'Settings', 'Administration']) {
     await go(name)
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(name)
   }
-  for (const name of ['Users', 'Server', 'API keys', 'Webhooks', 'Backups', 'Log', 'System']) {
+  const sections = [
+    'Users',
+    'Server',
+    'Modules',
+    'API keys',
+    'Webhooks',
+    'Backups',
+    'Log',
+    'System',
+  ]
+  for (const name of sections) {
     await go(name)
     await expect(page.getByRole('link', { name, exact: true })).toHaveAttribute(
       'aria-current',

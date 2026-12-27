@@ -13,6 +13,17 @@ class Live {
   #received = new Map<number, number>()
   alerts = $state.raw<S['Alert'][]>([])
   library = $state.raw<S['LibraryStats'] | null>(null)
+  /**
+   * The download module, for administrators. The administration asks for it, and the server sends
+   * them every change, whether or not somebody has asked.
+   */
+  module = $state.raw<S['ModuleStatus'] | null>(null)
+  /** Counts up with every connection, to read again what the greeting does not tell. */
+  connections = $state(0)
+  /** Counts what makes an answer about the module out of date. */
+  #moduleNews = 0
+  /** The administrator that the module was read for. */
+  #administrator = ''
   meters = $state.raw<S['Meters'] | null>(null)
   spectrum = $state.raw<S['Spectrum'] | null>(null)
   /** Counts up when something has to be loaded again. */
@@ -41,6 +52,15 @@ class Live {
     return !!this.account && ROLES.indexOf(this.account.role) >= ROLES.indexOf(role)
   }
 
+  /** Takes over the state of the module that a request answers with. */
+  async takeModule(request: () => Promise<S['ModuleStatus']>) {
+    if (!this.can('admin')) return
+    const before = this.#moduleNews
+    const module = await request()
+    // An event that arrived in the meantime can be newer. One follows every change.
+    if (before === this.#moduleNews) this.module = module
+  }
+
   get list(): S['StationStatus'][] {
     return [...this.stations.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
@@ -54,6 +74,12 @@ class Live {
       this.unreachable = true
       setTimeout(() => this.refresh(), 3000)
       return
+    }
+    const administrator = this.can('admin') ? this.account!.name : ''
+    if (administrator !== this.#administrator) {
+      this.#administrator = administrator
+      this.#moduleNews++
+      this.module = null
     }
     if (this.account) {
       this.library = await ok(api.GET('/api/v1/library')).catch(() => null)
@@ -113,6 +139,7 @@ class Live {
     switch (e.type) {
       case 'hello': {
         this.connected = true
+        this.connections++
         const ids = new Set(e.stations.map((s) => s.id))
         for (const id of this.stations.keys()) if (!ids.has(id)) this.stations.delete(id)
         for (const s of e.stations) {
@@ -155,6 +182,10 @@ class Live {
       case 'alerts':
         this.alerts = e.alerts
         break
+      case 'module':
+        this.#moduleNews++
+        this.module = e.module
+        break
       case 'meters':
         if (e.station === this.metered) this.meters = e.meters
         break
@@ -166,3 +197,8 @@ class Live {
 }
 
 export const live = new Live()
+
+/** A newer version of a tool that is worth telling about: the one that already waits is not. */
+export function newVersion(tool: S['ToolStatus']): S['Version'] | null {
+  return tool.update && tool.update.name !== tool.waiting?.name ? tool.update : null
+}

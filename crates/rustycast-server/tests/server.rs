@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
+use rustycast_downloads::fake::Fake;
 use rustycast_server::app::{App, lock};
 use rustycast_server::config::Config;
 use rustycast_server::{backup, http, start};
@@ -98,6 +99,10 @@ impl Server {
     }
 
     fn open(dir: tempfile::TempDir) -> Self {
+        Self::open_with(dir, |_| {})
+    }
+
+    fn open_with(dir: tempfile::TempDir, change: impl FnOnce(&mut Config)) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
@@ -105,6 +110,7 @@ impl Server {
         let mut config = Config::load(dir.path(), |_| None).unwrap();
         config.listen = "127.0.0.1:0".parse().unwrap();
         config.mdns = false;
+        change(&mut config);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (app, address, stop, task) = runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind(config.listen).await.unwrap();
@@ -1271,5 +1277,283 @@ fn webhooks_are_signed_and_backups_can_be_restored() {
             && s.call(&Client::default(), "GET", "/api/v1/public/lobby", "").json()["state"]
                 == "playing"
     });
+    s.shut_down();
+}
+
+const MODULE: &str = "/modules/downloader";
+const COOKIES: &str = ".youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\ttop-secret\n";
+
+/// A server that reads releases from a fake.
+fn with_releases() -> (Server, Fake) {
+    let fake = Fake::start("127.0.0.1:0");
+    let origin = fake.url();
+    let dir = tempfile::tempdir().unwrap();
+    (Server::open_with(dir, |c| c.releases = origin), fake)
+}
+
+impl Server {
+    fn module(&self, client: &Client) -> Value {
+        self.api(client, "GET", MODULE, Value::Null).ok()
+    }
+
+    /// Waits until no job runs.
+    fn module_idle(&self, client: &Client, what: &str) -> Value {
+        self.wait(what, || self.module(client)["busy"] == false);
+        self.module(client)
+    }
+
+    fn put_cookies(&self, client: &Client, body: impl AsRef<[u8]>) -> Answer {
+        self.call(client, "PUT", &format!("/api/v1{MODULE}/cookies"), body)
+    }
+}
+
+fn yt_dlp(status: &Value) -> Value {
+    status["tools"].as_array().unwrap().iter().find(|t| t["tool"] == "yt_dlp").unwrap().clone()
+}
+
+#[test]
+fn the_download_module_is_installed_updated_and_removed() {
+    let (s, fake) = with_releases();
+    let admin = s.admin();
+    const M: &str = MODULE;
+    let get = || s.module(&admin);
+    let idle = |what: &str| s.module_idle(&admin, what);
+    let yt = yt_dlp;
+    let post = |path: &str| s.api(&admin, "POST", &format!("{M}{path}"), Value::Null);
+
+    // Nothing happens without the module.
+    assert_eq!(get()["state"], "not_installed");
+    for path in ["/check", "/test", "/cookies/test", "/tools/yt_dlp/update"] {
+        assert_eq!(post(path).code(), (409, "module_not_installed".into()), "{path}");
+    }
+    let cookies = COOKIES;
+    let put = |text: &str| s.put_cookies(&admin, text);
+    assert_eq!(put(cookies).code(), (409, "module_not_installed".into()));
+    assert_eq!(fake.requests(), 0);
+    assert!(!s.dir.path().join("modules").exists());
+
+    // Only administrators.
+    let manager =
+        json!({ "name": "Mia", "password": PASSWORD, "role": "manager", "stations": null });
+    s.api(&admin, "POST", "/users", manager).ok();
+    let login = json!({ "name": "Mia", "password": PASSWORD });
+    let mia = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    for (method, path) in [("GET", ""), ("POST", ""), ("DELETE", ""), ("DELETE", "/cookies")] {
+        assert_eq!(
+            s.api(&mia, method, &format!("{M}{path}"), Value::Null).status,
+            403,
+            "{method} {path}"
+        );
+    }
+
+    // A damaged download leaves nothing behind.
+    fake.set(|b| b.corrupt = true);
+    assert_eq!(post("").status, 202);
+    let status = idle("the failed installation");
+    assert_eq!(
+        (&status["state"], &status["problem"]["code"]),
+        (&json!("not_installed"), &json!("checksum"))
+    );
+    assert!(!s.dir.path().join("modules/downloader/tools").exists());
+
+    // YouTube is no reason to refuse the installation.
+    fake.set(|b| (b.corrupt, b.youtube) = (false, false));
+    post("").ok();
+    let status = idle("the installation");
+    assert_eq!((&status["state"], &status["problem"]), (&json!("ready"), &Value::Null));
+    assert!(status["youtube"].as_str().unwrap().contains("page changed"));
+
+    // An update that YouTube refuses waits for a decision.
+    fake.set(|b| b.yt_dlp = "2026.12.20".into());
+    post("/check").ok();
+    assert_eq!(yt(&idle("the check"))["update"]["name"], "2026.12.20");
+    post("/tools/yt_dlp/update").ok();
+    let status = idle("the refused update");
+    assert_eq!(yt(&status)["active"]["name"], "2026.12.12");
+    assert_eq!(yt(&status)["waiting"]["name"], "2026.12.20");
+    let status = post("/tools/yt_dlp/activate").ok();
+    assert_eq!(yt(&status)["active"]["name"], "2026.12.20");
+    let status = post("/tools/yt_dlp/rollback").ok();
+    assert_eq!(yt(&status)["active"]["name"], "2026.12.12");
+    assert_eq!(post("/tools/quickjs/rollback").status, 404);
+
+    // A version that does not even start is never offered.
+    fake.set(|b| (b.yt_dlp, b.starts) = ("2026.12.21".into(), false));
+    post("/tools/yt_dlp/update").ok();
+    let status = idle("the broken update");
+    assert_eq!(
+        (&status["problem"]["code"], &yt(&status)["waiting"]),
+        (&json!("test"), &Value::Null)
+    );
+
+    // Cookies stay on the server.
+    assert_eq!(put("not a cookie file").code(), (422, "cookies_format".into()));
+    let answer = put(cookies);
+    assert!(!String::from_utf8_lossy(&answer.body).contains("top-secret"));
+    assert_eq!(answer.ok()["cookies"]["sites"][0]["logged_in"], true);
+    assert!(!get().to_string().contains("top-secret"));
+    post("/cookies/test").ok();
+    let status = idle("the test of the cookies");
+    assert_eq!(status["cookies"]["youtube"], "accepted");
+    assert!(!status.to_string().contains("top-secret"));
+    let log = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
+    assert!(log.contains("cookies.set") && !log.contains("top-secret"));
+
+    // Restoring a backup on another computer brings no tools.
+    std::fs::remove_dir_all(s.dir.path().join("modules/downloader/tools/yt_dlp")).unwrap();
+    assert_eq!(get()["state"], "broken");
+    fake.set(|b| (b.starts, b.youtube) = (true, true));
+    post("").ok();
+    assert_eq!(idle("the repair")["state"], "ready");
+
+    s.api(&admin, "DELETE", M, Value::Null).ok();
+    assert_eq!(idle("the removal")["state"], "not_installed");
+    assert!(!s.dir.path().join("modules/downloader").exists());
+    let log = s.api(&admin, "GET", "/audit", Value::Null).ok();
+    let detail = |action: &str| {
+        let entry = log.as_array().unwrap().iter().find(|e| e["action"] == action);
+        entry.map(|e| e["detail"].as_str().unwrap())
+    };
+    assert_eq!(detail("module.activate"), Some("yt_dlp"));
+    assert_eq!(detail("module.uninstall"), Some(""));
+    s.shut_down();
+}
+
+#[test]
+fn the_download_module_is_for_administrators() {
+    let (s, fake) = with_releases();
+    let admin = s.admin();
+    let nobody = Client::default();
+    let manager =
+        json!({ "name": "Mia", "password": PASSWORD, "role": "manager", "stations": null });
+    s.api(&admin, "POST", "/users", manager).ok();
+    let login = json!({ "name": "Mia", "password": PASSWORD });
+    let mia = s.session(&s.api(&nobody, "POST", "/login", login));
+    for (method, path, body) in [
+        ("GET", "", Value::Null),
+        ("POST", "", Value::Null),
+        ("DELETE", "", Value::Null),
+        ("PATCH", "", json!({ "channel": "nightly" })),
+        ("POST", "/check", Value::Null),
+        ("POST", "/test", Value::Null),
+        ("POST", "/tools/yt_dlp/update", Value::Null),
+        ("POST", "/tools/yt_dlp/activate", Value::Null),
+        ("POST", "/tools/yt_dlp/rollback", Value::Null),
+        ("PUT", "/cookies", Value::Null),
+        ("DELETE", "/cookies", Value::Null),
+        ("POST", "/cookies/test", Value::Null),
+    ] {
+        let path = format!("{MODULE}{path}");
+        assert_eq!(s.api(&mia, method, &path, body.clone()).status, 403, "{method} {path}");
+        assert_eq!(s.api(&nobody, method, &path, body).status, 401, "{method} {path}");
+    }
+    assert_eq!(fake.requests(), 0);
+    let log = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
+    assert!(!log.contains("module.") && !log.contains("cookies."));
+    s.shut_down();
+}
+
+#[test]
+fn the_download_module_refuses_what_it_cannot_do() {
+    let (s, fake) = with_releases();
+    let admin = s.admin();
+    let call = |method: &str, path: &str, body: Value| {
+        s.api(&admin, method, &format!("{MODULE}{path}"), body)
+    };
+    let post = |path: &str| call("POST", path, Value::Null);
+    let nightly = || call("PATCH", "", json!({ "channel": "nightly" }));
+    let log = || s.api(&admin, "GET", "/audit", Value::Null).ok();
+
+    let missing = (409, "module_not_installed".to_owned());
+    assert_eq!(nightly().code(), missing);
+    assert_eq!(call("DELETE", "", Value::Null).code(), missing);
+    for path in ["/tools/yt_dlp/activate", "/tools/yt_dlp/rollback"] {
+        assert_eq!(post(path).code(), missing, "{path}");
+    }
+    assert_eq!(call("DELETE", "/cookies", Value::Null).code(), missing);
+    // What was refused is not recorded.
+    let refused = log().to_string();
+    assert!(!refused.contains("module.") && !refused.contains("cookies."));
+
+    for path in ["/tools/yt-dlp/update", "/tools/curl/activate", "/tools/YtDlp/rollback"] {
+        assert_eq!(post(path).code(), (400, "invalid".into()), "{path}");
+    }
+    assert_eq!(call("PATCH", "", json!({ "channel": "beta" })).code(), (422, "invalid".into()));
+
+    assert_eq!(post("").status, 202);
+    assert_eq!(s.module_idle(&admin, "the installation")["state"], "ready");
+
+    // Nothing from a file that is refused comes back.
+    let refused = |body: &[u8], code: &str| {
+        let answer = s.put_cookies(&admin, body);
+        assert!(!String::from_utf8_lossy(&answer.body).contains("top-secret"), "{code}");
+        assert_eq!(answer.code(), (422, code.to_owned()));
+    };
+    refused(b"top-secret", "cookies_format");
+    refused(&[COOKIES.as_bytes(), &[0xff]].concat(), "cookies_format");
+    refused(b".google.com\tTRUE\t/\tTRUE\t0\tSID\ttop-secret\n", "cookies_empty");
+    // One byte too many, and one byte more than a request may have at all.
+    for size in [(1 << 20) + 1, (2 << 20) + 1] {
+        let mut body = COOKIES.repeat(size / COOKIES.len() + 1).into_bytes();
+        body.truncate(size);
+        refused(&body, "cookies_too_large");
+    }
+    // The size says more than that it is no text.
+    refused(&vec![0xff; (1 << 20) + 1], "cookies_too_large");
+    assert!(!log().to_string().contains("cookies."));
+
+    s.put_cookies(&admin, COOKIES).ok();
+    let answer = call("DELETE", "/cookies", Value::Null);
+    assert!(!String::from_utf8_lossy(&answer.body).contains("top-secret"));
+    assert_eq!(answer.ok()["cookies"]["sites"], json!([]));
+    assert_eq!(nightly().ok()["channel"], "nightly");
+    call("PATCH", "", json!({ "channel": "stable" })).ok();
+
+    // While something is being done, nothing else can be.
+    fake.set(|b| {
+        b.yt_dlp = "2026.12.20".into();
+        // yt-dlp waits during its test of YouTube.
+        b.warning = Some("'; while [ ! -e go ]; do sleep 0.1; done; echo '".into());
+    });
+    assert_eq!(post("/tools/yt_dlp/update").status, 202);
+    let busy = (409, "module_busy".to_owned());
+    for path in ["", "/check", "/test", "/cookies/test", "/tools/yt_dlp/update"] {
+        assert_eq!(post(path).code(), busy, "{path}");
+    }
+    for path in ["/tools/yt_dlp/activate", "/tools/yt_dlp/rollback"] {
+        assert_eq!(post(path).code(), busy, "{path}");
+    }
+    assert_eq!(nightly().code(), busy);
+    assert_eq!(call("DELETE", "", Value::Null).code(), busy);
+    assert_eq!(s.put_cookies(&admin, COOKIES).code(), busy);
+    assert_eq!(call("DELETE", "/cookies", Value::Null).code(), busy);
+    std::fs::write(s.dir.path().join("modules/downloader/tools/home/go"), "").unwrap();
+    s.module_idle(&admin, "the update");
+    post("/tools/yt_dlp/rollback").ok();
+    // Like looking for new versions, this changes nothing and is not recorded.
+    assert_eq!(post("/test").status, 202);
+    assert_eq!(s.module_idle(&admin, "the test of YouTube")["youtube"], Value::Null);
+
+    // Who did what, newest first.
+    let entries = log();
+    let entries: Vec<(&str, &str)> = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["action"].as_str().unwrap(), e["detail"].as_str().unwrap()))
+        .filter(|(action, _)| action.starts_with("module.") || action.starts_with("cookies."))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            ("module.rollback", "yt_dlp"),
+            ("module.update", "yt_dlp"),
+            ("module.settings", "stable"),
+            ("module.settings", "nightly"),
+            ("cookies.delete", ""),
+            ("cookies.set", ""),
+            ("module.install", ""),
+        ]
+    );
     s.shut_down();
 }

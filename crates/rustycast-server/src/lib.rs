@@ -4,6 +4,7 @@ pub mod access;
 pub mod app;
 pub mod backup;
 pub mod config;
+pub mod downloads;
 pub mod error;
 pub mod geoip;
 pub mod http;
@@ -52,6 +53,7 @@ pub async fn start(app: &Arc<App>) -> Result<(), Box<dyn std::error::Error + Sen
     let weak = Arc::downgrade(app);
     thread("rc-chores").spawn(move || system::housekeeping(&weak))?;
     library::analyze_tracks(app)?;
+    downloads::recover(app);
     tokio::spawn(webhooks::run(Arc::downgrade(app)));
     tokio::spawn(http::PcmServers::run(Arc::downgrade(app)));
     Ok(())

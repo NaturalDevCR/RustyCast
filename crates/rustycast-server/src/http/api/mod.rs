@@ -3,6 +3,7 @@
 mod admin;
 mod files;
 mod library;
+mod modules;
 mod page;
 mod program;
 mod stations;
@@ -33,6 +34,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .merge(library::routes())
         .merge(files::routes())
         .merge(admin::routes())
+        .merge(modules::routes())
 }
 
 fn live(app: &App, id: i64) -> ApiResult<Arc<Live>> {

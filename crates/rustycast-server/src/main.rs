@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use rustycast_server::app::{App, ServerSettings, lock, random_token};
@@ -41,10 +42,21 @@ enum Command {
     Restore { file: PathBuf },
     /// Print the description of the API.
     Openapi,
+    /// Used by the server itself, so that large archives do not take its memory.
+    #[command(hide = true)]
+    Unpack { archive: PathBuf, folder: PathBuf },
 }
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(Command::Unpack { archive, folder }) = &cli.command {
+        // The server reads the reason from the last line. See `Tools::new`.
+        if let Err(e) = rustycast_downloads::archive::unpack(archive, folder) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run(cli) {
         eprintln!("Error: {e}");
         std::process::exit(1);
@@ -56,9 +68,12 @@ fn run(cli: Cli) -> Result<()> {
         println!("{}", http::openapi());
         return Ok(());
     }
-    let config = Config::load(&cli.data_dir, |name| std::env::var(name).ok())?;
+    let mut config = Config::load(&cli.data_dir, |name| std::env::var(name).ok())?;
     match cli.command.unwrap_or(Command::Run) {
-        Command::Run => serve(config),
+        Command::Run => {
+            config.unpacker = std::env::current_exe().ok();
+            serve(config)
+        }
         Command::Healthcheck => healthcheck(&config),
         Command::ResetPassword { name } => {
             let store = existing(&config)?;
@@ -99,7 +114,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("Restored. The previous database was saved as {}.", before.display());
             Ok(())
         }
-        Command::Openapi => unreachable!("handled above"),
+        Command::Openapi | Command::Unpack { .. } => unreachable!("handled above"),
     }
 }
 
@@ -129,7 +144,7 @@ fn healthcheck(config: &Config) -> Result<()> {
             std::net::Ipv6Addr::LOCALHOST.into()
         });
     }
-    let timeout = std::time::Duration::from_secs(5);
+    let timeout = Duration::from_secs(5);
     let mut stream = std::net::TcpStream::connect_timeout(&address, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     write!(stream, "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
@@ -212,23 +227,28 @@ fn serve(config: Config) -> Result<()> {
             None
         };
         tracing::info!(version = env!("CARGO_PKG_VERSION"), "listening on http://{address}");
-        http::serve(app.clone(), listener, stop_signal()).await?;
+        let stopped = Arc::new(OnceLock::new());
+        let begin = stopped.clone();
+        let stop = async move {
+            stop_signal().await;
+            let _ = begin.set(Instant::now());
+        };
+        http::serve(app.clone(), listener, stop).await?;
         if let Some(mdns) = mdns {
             let _ = mdns.shutdown();
         }
-        wait_for_threads(&app).await;
+        wait_for_threads(&app, *stopped.get_or_init(Instant::now)).await;
         Ok(())
     });
-    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    runtime.shutdown_timeout(Duration::from_secs(2));
     result
 }
 
-/// Gives analysis and file operations a moment to finish.
-async fn wait_for_threads(app: &Arc<App>) {
-    for _ in 0..30 {
-        if Arc::strong_count(app) <= 1 {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+/// Gives analysis and file operations a moment to finish. Counted from the signal, because the
+/// server has already waited for its connections and for the download module: Docker ends everything
+/// after ten seconds.
+async fn wait_for_threads(app: &Arc<App>, stopped: Instant) {
+    while Arc::strong_count(app) > 1 && stopped.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

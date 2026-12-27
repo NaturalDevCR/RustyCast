@@ -16,6 +16,8 @@ StateDirectory=rustycast
 StateDirectoryMode=0750
 UMask=0027
 LimitNOFILE=65536
+# Without this, systemd stops the radio when the kernel ends a download that needs too much memory.
+OOMPolicy=continue
 
 # Music may be anywhere except in /home, /root and system folders. For music in /home, run
 # `systemctl edit rustycast` and add ProtectHome=false below a line [Service].

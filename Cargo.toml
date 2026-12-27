@@ -15,6 +15,7 @@ rustycast-media = { path = "crates/rustycast-media" }
 rustycast-engine = { path = "crates/rustycast-engine" }
 rustycast-store = { path = "crates/rustycast-store" }
 rustycast-scheduler = { path = "crates/rustycast-scheduler" }
+rustycast-downloads = { path = "crates/rustycast-downloads" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
