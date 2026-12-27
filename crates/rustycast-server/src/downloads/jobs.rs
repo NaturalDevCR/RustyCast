@@ -199,9 +199,13 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
     }
     for tool in Tool::ALL {
         let mut result = check::basic(tool, &toolbox(&versions)?, &cancelled);
-        if damaged(&result) && needed.contains(&tool) && !brought.contains(&tool) {
-            // If the repair fails, the damaged tool must not be handed out.
+        let found_damaged = damaged(&result) && !brought.contains(&tool);
+        if found_damaged {
+            // If the repair fails, the damaged tool must not be handed out. That goes for the
+            // FFmpeg of the system too, which cannot be replaced here.
             lock(&module.state).broken = true;
+        }
+        if found_damaged && needed.contains(&tool) {
             // Asked first: without an answer, nothing is deleted.
             let release = tools.latest(tool, channel, &cancelled)?;
             // Twice if this release is there already and is damaged too.

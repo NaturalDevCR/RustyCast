@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use rustycast_downloads::cookies::CookieError;
+use rustycast_downloads::cookies::{CookieError, MAX_SIZE};
 use rustycast_downloads::tools::{Channel, Tool};
 use rustycast_store::Role;
 use serde::Deserialize;
@@ -170,6 +170,10 @@ async fn set_cookies(
         status => ApiError::new(status, "invalid", e.body_text()),
     })?;
     app.blocking(move |a| {
+        // A file that is too large is that, whatever it holds.
+        if body.len() > MAX_SIZE {
+            return Err(unusable("cookies_too_large", CookieError::TooLarge));
+        }
         let text = std::str::from_utf8(&body)
             .map_err(|_| unusable("cookies_format", CookieError::Format))?;
         downloads::set_cookies(a, text)?;

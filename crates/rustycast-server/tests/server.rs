@@ -1278,8 +1278,11 @@ fn the_download_module_is_installed_updated_and_removed() {
     let answer = put(cookies);
     assert!(!String::from_utf8_lossy(&answer.body).contains("top-secret"));
     assert_eq!(answer.ok()["cookies"]["sites"][0]["logged_in"], true);
+    assert!(!get().to_string().contains("top-secret"));
     post("/cookies/test").ok();
-    assert_eq!(idle("the test of the cookies")["cookies"]["youtube"], "accepted");
+    let status = idle("the test of the cookies");
+    assert_eq!(status["cookies"]["youtube"], "accepted");
+    assert!(!status.to_string().contains("top-secret"));
     let log = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
     assert!(log.contains("cookies.set") && !log.contains("top-secret"));
 
@@ -1381,11 +1384,14 @@ fn the_download_module_refuses_what_it_cannot_do() {
         body.truncate(size);
         refused(&body, "cookies_too_large");
     }
+    // The size says more than that it is no text.
+    refused(&vec![0xff; (1 << 20) + 1], "cookies_too_large");
     assert!(!log().to_string().contains("cookies."));
 
     s.put_cookies(&admin, COOKIES).ok();
-    let status = call("DELETE", "/cookies", Value::Null).ok();
-    assert_eq!(status["cookies"]["sites"], json!([]));
+    let answer = call("DELETE", "/cookies", Value::Null);
+    assert!(!String::from_utf8_lossy(&answer.body).contains("top-secret"));
+    assert_eq!(answer.ok()["cookies"]["sites"], json!([]));
     assert_eq!(nightly().ok()["channel"], "nightly");
     call("PATCH", "", json!({ "channel": "stable" })).ok();
 

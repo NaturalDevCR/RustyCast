@@ -17,7 +17,7 @@ use utoipa::ToSchema;
 use crate::tools::{gone_already, is_folder};
 
 /// The largest file that is accepted.
-const MAX_SIZE: usize = 1 << 20;
+pub const MAX_SIZE: usize = 1 << 20;
 /// yt-dlp refuses a file that does not start like this.
 const HEADER: &str = "# Netscape HTTP Cookie File\n";
 /// Marks a cookie that scripts of the page cannot read. Such a line is not a comment.

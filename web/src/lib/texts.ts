@@ -973,15 +973,21 @@ export const texts = {
   'action.folder.stations': ['Stations of a folder changed', 'Estaciones de una carpeta cambiadas'],
   'action.geoip.install': ['Country database installed', 'Base de datos de países instalada'],
   'action.login': ['Logged in', 'Inicio de sesión'],
-  'action.module.install': ['Downloader installed', 'Descargador instalado'],
-  'action.module.uninstall': ['Downloader removed', 'Descargador desinstalado'],
+  'action.module.install': [
+    'Downloader installation started',
+    'Instalación del descargador iniciada',
+  ],
+  'action.module.uninstall': [
+    'Downloader removal started',
+    'Desinstalación del descargador iniciada',
+  ],
   'action.module.settings': ['Downloader settings changed', 'Ajustes del descargador cambiados'],
   'action.module.update': ['Tool update started', 'Actualización de herramienta iniciada'],
-  'action.module.activate': [
-    'New version of a tool put in use',
-    'Versión nueva de una herramienta puesta en uso',
+  'action.module.activate': ['New tool version activated', 'Versión nueva de herramienta activada'],
+  'action.module.rollback': [
+    'Previous tool version restored',
+    'Versión anterior de herramienta restaurada',
   ],
-  'action.module.rollback': ['Returned to the version before', 'Vuelta a la versión anterior'],
   'action.cookies.set': ['Cookies replaced', 'Cookies reemplazadas'],
   'action.cookies.delete': ['Cookies deleted', 'Cookies eliminadas'],
   'action.playlist.create': ['Playlist created', 'Lista creada'],

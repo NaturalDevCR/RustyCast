@@ -358,6 +358,23 @@ fn a_repair_replaces_only_what_is_broken() {
 }
 
 #[test]
+fn a_repair_finds_a_damaged_system_ffmpeg() {
+    let s = Server::installed();
+    // FFmpeg cannot write over a folder, so its test fails like that of a damaged program.
+    let blocked = s.home().join("tone.opus");
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(s.status().state, ModuleState::Ready);
+    let requests = s.fake.requests();
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Broken, Some("test")));
+    assert_eq!(code(s.app.downloads.ready()), (409, "module_not_installed"));
+    // It belongs to the system, so nothing is replaced.
+    assert_eq!((s.versions(), s.fake.requests()), (vec![OLD.to_owned()], requests));
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!((s.run(Job::Install).state, s.problem()), (ModuleState::Ready, None));
+}
+
+#[test]
 fn a_failed_repair_leaves_the_module_broken() {
     let s = Server::installed();
     // Damaged since the start of the server, so that only the repair can find it.
