@@ -318,19 +318,18 @@
             {#if m.checked_at}
               <span class="hint">{t('module.checked', { time: dateTime(m.checked_at) })}</span>
             {/if}
-          </div>
-          {#if youtube}
-            <div class="flex flex-wrap items-center gap-3">
-              <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
+            {#if m.state === 'ready'}
               <button
                 class="btn"
                 aria-disabled={busy}
-                aria-label="{t('module.test')}: YouTube"
                 onclick={() => job({ job: 'youtube' }, '/test')}
               >
                 {t('module.test')}
               </button>
-            </div>
+            {/if}
+          </div>
+          {#if youtube}
+            <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
             <details>
               <summary class="hint">{t('module.details')}</summary>
               <p class="hint break-words" lang="en">{m.untested ?? m.youtube}</p>

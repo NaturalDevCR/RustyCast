@@ -538,11 +538,11 @@ test('the module page answers where the administrator works', async ({ browser }
   await expect(view.getByRole('button', { name: /^Update: yt-dlp/ })).toBeEnabled()
   await expect(messages).toHaveCount(0)
 
-  // YouTube can be asked again, and the message says whether it was asked at all.
+  // YouTube can be asked at any time, and the message says whether it was asked at all.
   emit({ youtube: 'ERROR: page changed', tools: [kept] })
   await expect(view.getByText('YouTube did not answer at the last test')).toBeVisible()
   sent.length = 0
-  await click('Test again: YouTube')
+  await click('Test YouTube')
   const memory = 'there is not enough memory: 414 MB have to be free, and there are 300 MB'
   await job({ youtube: null, untested: memory })
   expect(sent).toEqual(['POST /test'])
@@ -552,10 +552,11 @@ test('the module page answers where the administrator works', async ({ browser }
   await expect(view.getByText('Cookies or another version')).toHaveCount(0)
   await view.getByText('Details').click()
   await expect(view.getByText(memory)).toBeVisible()
-  await click('Test again: YouTube')
+  await click('Test YouTube')
   await job({ untested: null })
   await expect(messages.getByText('YouTube works')).toBeVisible()
-  await expect(view.getByRole('button', { name: /^Test again/ })).toHaveCount(0)
+  // Nothing says whether it was tested, so this is always offered.
+  await expect(view.getByRole('button', { name: 'Test YouTube' })).toBeEnabled()
   await dismiss()
   // A version that waits because of this says so, and so does the problem of its update.
   await click('Update: yt-dlp')
