@@ -23,6 +23,9 @@ pub enum ToolError {
     Archive(String),
     #[error("the disk is full")]
     DiskFull,
+    /// Known before anything was written. In bytes.
+    #[error("there is too little disk space: {} MB have to be free, and there are {} MB", needed >> 20, free >> 20)]
+    NoRoom { needed: u64, free: u64 },
     #[error("the data folder does not allow programs to run")]
     NotExecutable,
     #[error("the test failed: {0}")]
@@ -49,6 +52,7 @@ impl ToolError {
             Self::Checksum => "checksum",
             Self::Archive(_) => "archive",
             Self::DiskFull => "disk_full",
+            Self::NoRoom { .. } => "disk_full",
             Self::NotExecutable => "not_executable",
             Self::Test(_) => "test",
             Self::TimedOut => "timeout",

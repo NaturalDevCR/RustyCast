@@ -14,8 +14,8 @@ use rustycast_downloads::{ToolError, check};
 use rustycast_store::{StoreError, now};
 
 use super::{
-    CookieState, DAY, Job, Kept, Problem, Stored, StoredTool, Version, Work, announce, busy,
-    not_installed, remember, why,
+    CookieState, DAY, Job, Kept, Problem, State, Stored, StoredTool, Version, Work, announce, busy,
+    not_installed, remember, tell, why,
 };
 use crate::app::{App, lock};
 use crate::error::{ApiError, ApiResult};
@@ -83,18 +83,33 @@ fn run(app: &App, job: Job, quiet: bool) {
             .unwrap_or_else(|_| Err(ToolError::Test("internal error, see the server log".into())))
     };
     // After giving up the turn: whoever sees that the job is over may go on at once.
-    {
-        let mut state = lock(&module.state);
-        state.job = None;
-        state.work = None;
-        if let Err(e) = result {
+    let mut state = lock(&module.state);
+    state.job = None;
+    state.work = None;
+    match result {
+        Ok(()) => tracing::info!(?job, versions = in_use(&state), "download module: done"),
+        Err(e) => {
             tracing::warn!(?job, "download module: {e}");
             if !quiet {
-                state.problem = Some(Problem { code: e.code(), message: e.to_string() });
+                state.problem = Some(e.into());
             }
         }
     }
-    announce(app);
+    // Before anybody else gets the state, or a job that starts at once would hide this end.
+    tell(app, &state);
+}
+
+/// The versions in use, for the log.
+fn in_use(state: &State) -> String {
+    let tools = state.stored.tools.iter();
+    let names: Vec<_> = tools.map(|(t, s)| format!("{} {}", t.name(), s.active.name)).collect();
+    names.join(", ")
+}
+
+impl From<ToolError> for Problem {
+    fn from(e: ToolError) -> Self {
+        Self { code: e.code(), message: e.to_string() }
+    }
 }
 
 fn perform(app: &App, job: Job) -> Result<(), ToolError> {
@@ -193,14 +208,16 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
     // Downloaded by this job, so nothing is lost if they are deleted.
     let mut brought = BTreeSet::new();
     // First all that is missing, because each check needs all tools.
-    for &tool in &needed {
-        if let Entry::Vacant(entry) = versions.entry(tool) {
-            let release = tools.latest(tool, channel, &cancelled)?;
-            if !tools.has(tool, &release.version) {
-                brought.insert(tool);
-            }
-            entry.insert(fetch(app, tool, &release)?);
+    let mut missing = Vec::new();
+    for &tool in needed.iter().filter(|tool| !versions.contains_key(tool)) {
+        missing.push((tool, tools.latest(tool, channel, &cancelled)?));
+    }
+    tools.prepare(&missing, &cancelled)?;
+    for (tool, release) in missing {
+        if !tools.has(tool, &release.version) {
+            brought.insert(tool);
         }
+        versions.insert(tool, fetch(app, tool, &release)?);
     }
     for tool in Tool::ALL {
         let mut result = check::basic(tool, &toolbox(&versions)?, &cancelled);
@@ -290,6 +307,7 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     if stored.tools.get(&tool).is_none_or(|t| t.active.name == new.name) {
         return Ok(());
     }
+    module.tools.prepare(&[(tool, release.clone())], &|| app.is_stopping())?;
     fetch(app, tool, &release)?;
     known(&mut stored, &|t| t.active = new.clone());
     let set = module.toolbox(&stored)?;
@@ -426,6 +444,12 @@ fn put_in_order(app: &App) {
                 tracing::warn!("{} has to be repaired: {e}", tool.name());
                 lock(&module.state).broken = true;
                 announce(app);
+            }
+            // The same for every tool. Nothing can be done with the module until it is solved.
+            Err(e @ ToolError::NotExecutable) => {
+                tracing::warn!("the tools could not be checked: {e}");
+                lock(&module.state).problem = Some(e.into());
+                return announce(app);
             }
             // The machine has a problem, which says nothing about the tool.
             Err(e) => tracing::warn!("{} could not be checked: {e}", tool.name()),

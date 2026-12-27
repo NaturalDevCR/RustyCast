@@ -15,7 +15,8 @@ use crate::tools::{Tool, Toolbox, is_program};
 
 /// The first video of YouTube, which has always been there.
 const VIDEO: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
-const QUICK: Limits = Limits { total: Duration::from_secs(60), silence: Duration::from_secs(60) };
+pub(crate) const QUICK: Limits =
+    Limits { total: Duration::from_secs(60), silence: Duration::from_secs(60) };
 const ONLINE: Limits =
     Limits { total: Duration::from_secs(180), silence: Duration::from_secs(120) };
 /// What yt-dlp writes, in lower case, when YouTube does not accept the cookies, and whether that

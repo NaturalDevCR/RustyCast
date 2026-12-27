@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
@@ -17,6 +17,7 @@ use rustycast_server::downloads::{
 };
 use rustycast_server::error::ApiResult;
 use rustycast_server::{backup, http};
+use tokio::sync::broadcast::error::TryRecvError;
 
 const COOKIES: &str = ".youtube.com\tTRUE\t/\tTRUE\t4000000000\tLOGIN_INFO\ttop-secret\n";
 const OLD: &str = "2026.12.12";
@@ -680,6 +681,36 @@ fn an_update_that_could_not_be_tested_waits() {
     assert_eq!((status.untested, s.fake.requests()), (None, requests + 1));
 }
 
+/// Docker has a folder where programs cannot run. Elsewhere there may be none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_allows_no_programs_is_a_problem_and_no_damage() {
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap();
+    let Some(dir) = ["/dev/shm", "/run/lock"].into_iter().find_map(|folder| {
+        let line = mounts.lines().find(|l| l.split(' ').nth(1) == Some(folder))?;
+        line.contains("noexec").then(|| tempfile::tempdir_in(folder).ok())?
+    }) else {
+        return eprintln!("not tested: every folder allows programs");
+    };
+    // It was installed before the folder was mounted like this.
+    let Server { app, fake, dir: before } = Server::installed();
+    drop(app);
+    let from = before.path().join(".");
+    assert!(Command::new("cp").arg("-a").args([&from, dir.path()]).status().unwrap().success());
+    let s = Server { app: open(dir.path(), &fake), fake, dir };
+    s.recover();
+    assert_eq!((s.status().state, s.problem()), (ModuleState::Ready, Some("not_executable")));
+    assert_eq!(s.versions(), [OLD]);
+
+    s.run(Job::Uninstall);
+    let requests = s.fake.requests();
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::NotInstalled, Some("not_executable")));
+    let needed = s.app.downloads.status().system_ffmpeg.then_some(2).unwrap_or(3);
+    assert_eq!(s.fake.requests(), requests + needed, "only releases were read, no files");
+    assert!(!s.folder().exists());
+}
+
 #[test]
 fn memory_that_runs_out_damages_nothing() {
     let s = Server::installed();
@@ -709,6 +740,46 @@ fn a_shutdown_is_no_answer() {
     s.replace(OLD, "kill -TERM $$");
     s.recover();
     assert_eq!((s.status().state, s.problem()), (ModuleState::Ready, Some("cancelled")));
+}
+
+/// A job that starts at once is busy again and forgets the problem of the one before.
+#[test]
+fn the_end_of_every_job_is_told() {
+    let s = Server::installed();
+    let mut events = s.app.events.subscribe();
+    let stop = AtomicBool::new(false);
+    let (mut begins, mut ends) = (0, 0);
+    std::thread::scope(|scope| {
+        // Many, because the moment between two jobs is short.
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    // Without cookies, it fails at once.
+                    let _ = start(&s.app, Job::TestCookies);
+                }
+            });
+        }
+        let begin = Instant::now();
+        while begin.elapsed() < Duration::from_secs(3) {
+            let module = match events.try_recv() {
+                Ok(Event::Module { module }) => module,
+                // This computer is too slow to count them all.
+                Err(TryRecvError::Lagged(_)) => {
+                    (begins, ends) = (0, 0);
+                    continue;
+                }
+                _ => continue,
+            };
+            if module.busy {
+                begins += 1;
+            } else {
+                ends += usize::from(module.problem.is_some_and(|p| p.code == "test"));
+            }
+        }
+        stop.store(true, Ordering::Release);
+    });
+    assert!(begins > 10, "{begins}");
+    assert!(ends + 1 >= begins, "{begins} jobs began, and {ends} ends were told");
 }
 
 #[test]

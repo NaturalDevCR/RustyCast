@@ -406,6 +406,18 @@ fn files_that_cannot_run_are_not_the_ffmpeg_of_the_system() {
 }
 
 #[test]
+fn the_ffmpeg_of_the_system_can_come_and_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = system_ffmpeg(dir.path(), 0o755);
+    let t = Tools::new(dir.path().join("tools"), String::new(), Some(system.clone().into()), None);
+    assert!(t.system_ffmpeg() && !t.needed().contains(&Tool::Ffmpeg));
+    std::fs::rename(&system, dir.path().join("elsewhere")).unwrap();
+    assert!(!t.system_ffmpeg() && t.needed().contains(&Tool::Ffmpeg));
+    std::fs::rename(dir.path().join("elsewhere"), &system).unwrap();
+    assert!(t.system_ffmpeg() && !t.needed().contains(&Tool::Ffmpeg));
+}
+
+#[test]
 fn a_failed_installation_leaves_nothing() {
     let fake = Fake::start("127.0.0.1:0");
     let dir = tempfile::tempdir().unwrap();
@@ -843,7 +855,9 @@ fn ffmpeg_is_not_even_downloaded_without_memory() {
     let t = tools(&fake, dir.path()).with_memory(set_memory(dir.path(), 320));
     let release = t.latest(Tool::Ffmpeg, Channel::Stable, &|| false).unwrap();
     let requests = fake.requests();
+    let wanted = [(Tool::Ffmpeg, release.clone())];
     for result in [
+        t.prepare(&wanted, &|| false),
         t.room_for(Tool::Ffmpeg, &release),
         t.install(Tool::Ffmpeg, &release, &|| false, &mut |_, _| {}),
     ] {
@@ -858,6 +872,52 @@ fn ffmpeg_is_not_even_downloaded_without_memory() {
     assert_eq!(inside(&dir.path().join("tools/ffmpeg")), [""; 0]);
     // The others are small.
     install(&t, Tool::YtDlp);
+}
+
+#[test]
+fn problems_are_found_before_downloading() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let latest = |tool| (tool, t.latest(tool, Channel::Stable, &|| false).unwrap());
+    let mut wanted = vec![latest(Tool::YtDlp), latest(Tool::Quickjs)];
+    let requests = fake.requests();
+    t.prepare(&wanted, &|| false).unwrap();
+    assert_eq!(inside(&t.home()), [""; 0]);
+    assert!(matches!(t.prepare(&wanted, &|| true), Err(ToolError::Cancelled)));
+    // Each one alone would fit.
+    let stat = rustix::fs::statvfs(dir.path()).unwrap();
+    let size = (stat.f_bavail * stat.f_frsize - (500 << 20)) / 6 * 3 / 4;
+    for asset in wanted.iter_mut().flat_map(|(_, release)| &mut release.assets) {
+        asset.size = size;
+    }
+    t.room_for(Tool::YtDlp, &wanted[0].1).unwrap();
+    let e = t.prepare(&wanted, &|| false).unwrap_err();
+    assert!(matches!(e, ToolError::NoRoom { needed, free } if needed > free), "{e:?}");
+    assert_eq!((e.code(), fake.requests()), ("disk_full", requests));
+    // What is there already needs no space.
+    install(&t, Tool::YtDlp);
+    t.prepare(&wanted[..1], &|| false).unwrap();
+}
+
+/// A folder where programs cannot run, if this computer has one that anybody can write to. Docker
+/// has one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_allows_no_programs_is_found_before_downloading() {
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap();
+    let Some(dir) = ["/dev/shm", "/run/lock"].into_iter().find_map(|folder| {
+        let line = mounts.lines().find(|l| l.split(' ').nth(1) == Some(folder))?;
+        line.contains("noexec").then(|| tempfile::tempdir_in(folder).ok())?
+    }) else {
+        return eprintln!("not tested: every folder allows programs");
+    };
+    let fake = Fake::start("127.0.0.1:0");
+    let t = tools(&fake, dir.path());
+    let wanted = [(Tool::YtDlp, t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap())];
+    let e = t.prepare(&wanted, &|| false).unwrap_err();
+    assert!(matches!(e, ToolError::NotExecutable), "{e:?}");
+    assert_eq!(fake.requests(), 1);
 }
 
 #[test]

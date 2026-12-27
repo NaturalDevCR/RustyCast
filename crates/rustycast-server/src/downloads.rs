@@ -447,11 +447,14 @@ fn busy() -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "module_busy", "the module is busy")
 }
 
+fn announce(app: &App) {
+    tell(app, &lock(&app.downloads.state));
+}
+
 /// Sends the status to the panel. It is sent with `state` held, so that the last one that arrives is
 /// also the newest.
-fn announce(app: &App) {
-    let state = lock(&app.downloads.state);
-    app.emit(Event::Module { module: Box::new(app.downloads.view(&state)) });
+fn tell(app: &App, state: &State) {
+    app.emit(Event::Module { module: Box::new(app.downloads.view(state)) });
 }
 
 fn remember(app: &App, edit: impl FnOnce(&mut Stored)) -> Result<(), StoreError> {

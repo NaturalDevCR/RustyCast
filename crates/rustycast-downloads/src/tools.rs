@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 
 use crate::ToolError;
 use crate::archive::unpack;
+use crate::check::QUICK;
 use crate::memory::{Memory, UNPACK_FFMPEG};
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
 use crate::release::{self, Asset, Release, fetch, is_version};
@@ -59,7 +60,8 @@ pub struct Toolbox {
 pub struct Tools {
     root: PathBuf,
     origin: String,
-    system: Option<PathBuf>,
+    /// The search path of the system.
+    path: OsString,
     unpacker: Option<PathBuf>,
     memory: Memory,
     /// Held while the folder is changed: installations share the one that they work in, and
@@ -228,6 +230,11 @@ fn unpacking_failed(e: ProcessError) -> ToolError {
     }
 }
 
+/// The free space that is needed to install files of this size together.
+fn space_for(size: u64) -> u64 {
+    size.saturating_mul(GROWTH).saturating_add(RESERVE)
+}
+
 /// The file of a release for this platform.
 fn find_asset(tool: Tool, release: &Release) -> Result<&Asset, ToolError> {
     let (name, _) = tool.asset().ok_or(ToolError::Unsupported)?;
@@ -259,14 +266,19 @@ impl Tools {
         unpacker: Option<PathBuf>,
     ) -> Self {
         let path = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
-        let (system, root) = (find_ffmpeg(&path), absolute(root));
-        let (unpacker, memory) = (unpacker.map(absolute), Memory::system());
-        Self { system, root, origin, unpacker, memory, busy: Mutex::new(()) }
+        let (root, unpacker) = (absolute(root), unpacker.map(absolute));
+        Self { root, origin, path, unpacker, memory: Memory::system(), busy: Mutex::new(()) }
     }
 
     /// Looks at the memory somewhere else than on this machine.
     pub fn with_memory(self, memory: Memory) -> Self {
         Self { memory, ..self }
+    }
+
+    /// The folder with the FFmpeg of the system. Looked for each time: it can be installed and
+    /// removed while the server runs.
+    fn system(&self) -> Option<PathBuf> {
+        find_ffmpeg(&self.path)
     }
 
     /// The folder of a version. A version is only ever one name, so this stays inside the folder of
@@ -321,6 +333,51 @@ impl Tools {
         result
     }
 
+    /// Looks for everything that would keep these releases from being installed, before anything is
+    /// downloaded for them.
+    pub fn prepare(
+        &self,
+        wanted: &[(Tool, Release)],
+        cancelled: Cancelled,
+    ) -> Result<(), ToolError> {
+        let missing = |(tool, release): &&(Tool, Release)| !self.has(*tool, &release.version);
+        let wanted: Vec<_> = wanted.iter().filter(missing).collect();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let mut size = 0u64;
+        for (tool, release) in wanted {
+            self.enough_memory(*tool)?;
+            size = size.saturating_add(find_asset(*tool, release)?.size);
+        }
+        self.allows_programs(cancelled)?;
+        let (needed, free) = (space_for(size), self.free()?);
+        if free < needed { Err(ToolError::NoRoom { needed, free }) } else { Ok(()) }
+    }
+
+    /// Runs a program that does nothing where the tools will be.
+    fn allows_programs(&self, cancelled: Cancelled) -> Result<(), ToolError> {
+        let home = self.home();
+        std::fs::create_dir_all(&home)?;
+        let program = home.join("nothing");
+        let made = std::fs::write(&program, "#!/bin/sh\n")
+            .and_then(|()| std::fs::set_permissions(&program, Permissions::from_mode(0o755)));
+        let ran = made.map_err(ToolError::from).and_then(|()| {
+            match run(command(&program, &home), QUICK, &self.memory, cancelled, &mut |_| {}) {
+                // Without a shell this says nothing about the folder.
+                Err(ProcessError::Start(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                ran => Ok(ran.map(drop)?),
+            }
+        });
+        let _ = std::fs::remove_file(&program);
+        ran
+    }
+
+    fn free(&self) -> Result<u64, ToolError> {
+        let stat = rustix::fs::statvfs(&self.root).map_err(std::io::Error::from)?;
+        Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+    }
+
     /// Whether there is enough space and memory to install a release. Space that could be made by
     /// deleting something does not count.
     pub fn room_for(&self, tool: Tool, release: &Release) -> Result<(), ToolError> {
@@ -329,12 +386,7 @@ impl Tools {
     }
 
     fn room(&self, asset: &Asset) -> Result<(), ToolError> {
-        let stat = rustix::fs::statvfs(&self.root).map_err(std::io::Error::from)?;
-        let needed = asset.size.saturating_mul(GROWTH).saturating_add(RESERVE);
-        if stat.f_bavail.saturating_mul(stat.f_frsize) < needed {
-            return Err(ToolError::DiskFull);
-        }
-        Ok(())
+        if self.free()? < space_for(asset.size) { Err(ToolError::DiskFull) } else { Ok(()) }
     }
 
     /// Whether there is enough to unpack a tool. The others need next to nothing.
@@ -393,7 +445,7 @@ impl Tools {
                 Some(_) => Err(missing()),
             }
         };
-        let (ffmpeg, ffprobe) = match &self.system {
+        let (ffmpeg, ffprobe) = match self.system() {
             Some(dir) => (dir.join("ffmpeg"), dir.join("ffprobe")),
             None => {
                 let (ffmpeg, folder) = find(Tool::Ffmpeg)?;
@@ -468,11 +520,12 @@ impl Tools {
 
 impl Tools {
     pub fn system_ffmpeg(&self) -> bool {
-        self.system.is_some()
+        self.system().is_some()
     }
 
     pub fn needed(&self) -> Vec<Tool> {
-        Tool::ALL.into_iter().filter(|t| *t != Tool::Ffmpeg || self.system.is_none()).collect()
+        let system = self.system_ffmpeg();
+        Tool::ALL.into_iter().filter(|t| *t != Tool::Ffmpeg || !system).collect()
     }
 
     pub fn latest(
