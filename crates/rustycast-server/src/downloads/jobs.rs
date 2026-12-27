@@ -87,9 +87,16 @@ fn run(app: &App, job: Job, quiet: bool) {
     state.job = None;
     state.work = None;
     match result {
-        Ok(()) => tracing::info!(?job, versions = in_use(&state), "download module: done"),
+        Ok(()) => {
+            tracing::info!(?job, versions = in_use(&state), "download module: done");
+            if !quiet {
+                state.no_new_problem();
+            }
+        }
         Err(e) => {
             tracing::warn!(?job, "download module: {e}");
+            // Also if it was found out before a tool was there.
+            state.not_executable |= matches!(e, ToolError::NotExecutable);
             if !quiet {
                 state.problem = Some(e.into());
             }
@@ -133,6 +140,22 @@ fn perform(app: &App, job: Job) -> Result<(), ToolError> {
     }
 }
 
+/// Remembers whether the folder allows programs, from how one ended.
+fn noticed<T>(app: &App, result: Result<T, ToolError>) -> Result<T, ToolError> {
+    match &result {
+        Ok(_) => lock(&app.downloads.state).not_executable = false,
+        Err(ToolError::NotExecutable) => lock(&app.downloads.state).not_executable = true,
+        Err(_) => {}
+    }
+    result
+}
+
+/// Whether a tool works at all. The FFmpeg of the system is somewhere else, but yt-dlp always comes
+/// first.
+fn check_tool(app: &App, tool: Tool, set: &Toolbox) -> Result<(), ToolError> {
+    noticed(app, check::basic(tool, set, &|| app.is_stopping()))
+}
+
 /// Whether a check has found a tool that does not work.
 fn damaged(result: &Result<(), ToolError>) -> bool {
     result.as_ref().is_err_and(ToolError::is_damage)
@@ -158,14 +181,17 @@ fn fetch(app: &App, tool: Tool, release: &Release) -> Result<Version, ToolError>
     result.map(|()| release.into())
 }
 
-/// Why YouTube does not answer, if so. Fails only if the server stops.
+/// Why YouTube does not answer, or was not asked for lack of memory, if so. Fails if the server
+/// stops, or if the machine has a problem that has nothing to do with YouTube.
 fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError> {
-    match check::youtube(set, &|| app.is_stopping()) {
+    match noticed(app, check::youtube(set, &|| app.is_stopping())) {
         Ok(()) => Ok(None),
-        Err(ToolError::Cancelled) => Err(ToolError::Cancelled),
+        Err(e @ (ToolError::Cancelled | ToolError::NotExecutable | ToolError::Io(_))) => Err(e),
         Err(e) => {
-            if let ToolError::Memory(_) = e {
-                tracing::warn!("YouTube could not be tested: {e}");
+            // No cookies are used for this, so none can be in the text.
+            match e {
+                ToolError::Memory(_) => tracing::warn!("YouTube could not be tested: {e}"),
+                _ => tracing::warn!("YouTube did not work: {e}"),
             }
             Ok(Some(e))
         }
@@ -175,8 +201,22 @@ fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError>
 /// The answer is no failure of the job, whatever it is.
 fn test_youtube(app: &App) -> Result<(), ToolError> {
     let module = &app.downloads;
-    let refused = try_youtube(app, &module.toolbox(&module.stored())?)?;
-    remember(app, |s| s.tested(refused.as_ref())).map_err(not_saved)
+    let set = module.toolbox(&module.stored())?;
+    // Or a tool that does not work would look like an answer.
+    for tool in [Tool::YtDlp, Tool::Quickjs] {
+        let result = check_tool(app, tool, &set);
+        if damaged(&result) {
+            lock(&module.state).broken = true;
+        }
+        result?;
+    }
+    let refused = try_youtube(app, &set)?;
+    remember(app, |s| s.tested(refused.as_ref())).map_err(not_saved)?;
+    match refused {
+        // What is remembered says nothing of it if YouTube refused before.
+        Some(e @ ToolError::Memory(_)) if module.stored().untested.is_none() => Err(e),
+        _ => Ok(()),
+    }
 }
 
 fn install(app: &App) -> Result<(), ToolError> {
@@ -228,7 +268,7 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
         versions.insert(tool, fetch(app, tool, &release)?);
     }
     for tool in Tool::ALL {
-        let mut result = check::basic(tool, &toolbox(&versions)?, &cancelled);
+        let mut result = check_tool(app, tool, &toolbox(&versions)?);
         let found_damaged = damaged(&result) && !brought.contains(&tool);
         if found_damaged {
             // If the repair fails, the damaged tool must not be handed out. That goes for the
@@ -249,7 +289,7 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
                     brought.insert(tool);
                 }
                 versions.insert(tool, fetch(app, tool, &release)?);
-                result = check::basic(tool, &toolbox(&versions)?, &cancelled);
+                result = check_tool(app, tool, &toolbox(&versions)?);
             }
         }
         if damaged(&result)
@@ -263,6 +303,9 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
     }
     // Not a reason to refuse. If the server stops, what works is kept all the same.
     let youtube = try_youtube(app, &toolbox(&versions)?);
+    if let Err(e) = &youtube {
+        tracing::warn!("YouTube was not tested: {e}");
+    }
     remember(app, |s| {
         if !s.installed || s.tools.is_empty() {
             (s.installed, s.checked_at) = (true, Some(now()));
@@ -319,7 +362,7 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     fetch(app, tool, &release)?;
     known(&mut stored, &|t| t.active = new.clone());
     let set = module.toolbox(&stored)?;
-    let result = check::basic(tool, &set, &|| app.is_stopping());
+    let result = check_tool(app, tool, &set);
     if damaged(&result) {
         // So that it is deleted, and the next attempt downloads it again.
         remember(app, |s| known(s, &|t| t.drop_kept(&new.name))).map_err(not_saved)?;
@@ -336,16 +379,8 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     // Without a test, the one in use stays too: that one is known to work. The new one waits, so
     // that another attempt needs no download, and an administrator can decide.
     let (youtube, untested) = why(Some(&e));
-    let youtube = youtube.filter(|_| tool == Tool::YtDlp);
-    let waiting = Kept { version: new.clone(), youtube, untested };
-    remember(app, |s| {
-        known(s, &|t| {
-            // It can be the one before, after returning to an older one.
-            t.previous.take_if(|k| k.version.name == new.name);
-            t.waiting = Some(waiting.clone());
-        });
-    })
-    .map_err(not_saved)?;
+    let waiting = Kept { version: new, youtube, untested };
+    remember(app, |s| known(s, &|t| t.wait(waiting.clone()))).map_err(not_saved)?;
     Err(e)
 }
 
@@ -381,7 +416,7 @@ fn test_cookies(app: &App) -> Result<(), ToolError> {
     let set = module.toolbox(&module.stored())?;
     let copy = module.cookies.copy_for(Site::Youtube, &set.home)?;
     let copy = copy.ok_or_else(|| ToolError::Test("there are no cookies of YouTube".into()))?;
-    let result = check::youtube_login(&set, &copy, &|| app.is_stopping());
+    let result = noticed(app, check::youtube_login(&set, &copy, &|| app.is_stopping()));
     // An error says nothing about the cookies.
     let accepted = result?;
     // Only after a run that ended well. The old ones may still work if this fails.
@@ -396,7 +431,8 @@ fn test_cookies(app: &App) -> Result<(), ToolError> {
 fn uninstall(app: &App) -> Result<(), ToolError> {
     app.downloads.clear()?;
     remember(app, |s| *s = Stored::default()).map_err(not_saved)?;
-    lock(&app.downloads.state).broken = false;
+    let mut state = lock(&app.downloads.state);
+    (state.broken, state.not_executable) = (false, false);
     Ok(())
 }
 
@@ -445,7 +481,7 @@ fn put_in_order(app: &App) {
         Err(e) => return tracing::warn!("the download module was not checked: {e}"),
     };
     for tool in Tool::ALL {
-        match check::basic(tool, &set, &|| app.is_stopping()) {
+        match check_tool(app, tool, &set) {
             Ok(()) => {}
             Err(ToolError::Cancelled) => return,
             Err(e) if e.is_damage() => {
@@ -456,7 +492,7 @@ fn put_in_order(app: &App) {
             // The same for every tool. Nothing can be done with the module until it is solved.
             Err(e @ ToolError::NotExecutable) => {
                 tracing::warn!("the tools could not be checked: {e}");
-                lock(&module.state).problem = Some(e.into());
+                lock(&module.state).no_new_problem();
                 return announce(app);
             }
             // The machine has a problem, which says nothing about the tool.

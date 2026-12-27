@@ -1,5 +1,6 @@
 //! The state of the download module and its jobs, with fake releases. FFmpeg comes from the system.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -143,6 +144,13 @@ impl Server {
     fn answer(&self, version: &str, script: &str) {
         let starts = format!("case \"$*\" in *--version*) echo {version}; exit 0 ;; esac");
         self.replace(version, &format!("{starts}\n{script}"));
+    }
+
+    /// The system refuses to run a version, as in a folder that allows no programs.
+    fn forbid(&self, version: &str) {
+        let shell = self.dir.path().join("shell");
+        std::fs::write(&shell, "").unwrap();
+        std::fs::write(self.program(version), format!("#!{}\n", shell.display())).unwrap();
     }
 
     /// From the next release on, the test of YouTube waits. See [`HOLD`].
@@ -821,6 +829,95 @@ fn a_program_that_somebody_ends_was_not_cancelled() {
     s.replace(OLD, "kill -TERM $$");
     s.recover();
     assert_eq!(s.status().state, ModuleState::Ready, "it says nothing about the tool");
+}
+
+/// What keeps the tools from running has nothing to do with YouTube.
+#[test]
+fn a_test_on_request_looks_at_the_tools_first() {
+    let s = Server::installed();
+    let test = || {
+        let status = s.run(Job::Test);
+        assert_eq!((status.youtube, status.untested), (None, None));
+        (status.state, status.problem.map(|p| p.code))
+    };
+    s.damage(OLD);
+    assert_eq!(test(), (ModuleState::Broken, Some("test")));
+    assert_eq!(s.run(Job::Install).state, ModuleState::Ready);
+
+    let folder = s.folder().join("tools/quickjs");
+    let folder = folder.join(&names(&folder)[0]);
+    let quickjs = folder.join(&names(&folder)[0]);
+    let whole = std::fs::read(&quickjs).unwrap();
+    std::fs::write(&quickjs, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(test(), (ModuleState::Broken, Some("test")));
+    assert_eq!(s.run(Job::Install).state, ModuleState::Ready);
+    assert_eq!(test(), (ModuleState::Ready, None));
+
+    s.forbid(OLD);
+    assert_eq!(test(), (ModuleState::Ready, Some("not_executable")));
+    assert_eq!(s.versions(), [OLD]);
+}
+
+/// The tools worked a moment before, so a repair succeeds.
+#[test]
+fn a_repair_keeps_problems_of_the_machine_away_from_youtube() {
+    let s = Server::installed();
+    s.forbid(OLD);
+    let program = s.program(OLD);
+    std::fs::rename(&program, s.home().join("later")).unwrap();
+    std::fs::write(&program, "").unwrap();
+    s.replace(OLD, "echo 1; mv later \"$0\"");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, status.youtube, status.untested), (ModuleState::Ready, None, None));
+    assert_eq!(s.problem(), Some("not_executable"));
+}
+
+#[test]
+fn a_folder_without_programs_stays_a_problem() {
+    let s = Server::installed();
+    s.forbid(OLD);
+    s.recover();
+    let still = |after: &str| assert_eq!(s.problem(), Some("not_executable"), "{after}");
+    still("the start");
+    s.run(Job::Check);
+    still("looking for versions");
+    set_channel(&s.app, Channel::Nightly).unwrap();
+    still("another channel");
+    // Something else can be wrong too.
+    s.run(Job::TestCookies);
+    assert_eq!(s.problem(), Some("test"));
+    s.run(Job::Check);
+    still("another problem");
+
+    s.answer(OLD, "echo opus");
+    s.run(Job::Test);
+    assert_eq!(s.problem(), None);
+    s.run(Job::Check);
+    assert_eq!(s.problem(), None);
+}
+
+#[test]
+fn a_refusal_stays_known_without_memory() {
+    let s = Server::installed();
+    s.answer(OLD, "echo 'ERROR: no video' >&2; exit 1");
+    s.run(Job::Test);
+    s.memory(300);
+    for (job, problem) in [(Job::Test, Some("memory")), (Job::Install, None)] {
+        let status = s.run(job);
+        assert_eq!((status.youtube.as_deref(), status.untested), (Some("ERROR: no video"), None));
+        assert_eq!((status.state, s.problem()), (ModuleState::Ready, problem), "{job:?}");
+    }
+
+    s.memory(1000);
+    s.fake.set(|b| (b.yt_dlp, b.youtube) = (NEW.into(), false));
+    s.run(Job::Update(Tool::YtDlp));
+    s.memory(300);
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status)[2], s.problem()), (Some(NEW), Some("memory")));
+    assert_eq!(yt_dlp(&status).untested, None);
+    accept(&s.app, Tool::YtDlp).unwrap();
+    assert!(s.status().youtube.unwrap().contains("page changed"));
 }
 
 /// A job that starts at once is busy again and forgets the problem of the one before.

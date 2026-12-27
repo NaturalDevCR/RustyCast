@@ -63,8 +63,7 @@ struct StoredTool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Kept {
     version: Version,
-    /// Why YouTube did not answer at its last test. Only known for yt-dlp and with the QuickJS in
-    /// use.
+    /// Why YouTube did not answer at its last test. Forgotten with another QuickJS.
     youtube: Option<String>,
     /// Why there was no such test. This stays with another QuickJS: there is still none.
     untested: Option<String>,
@@ -180,8 +179,18 @@ struct State {
     job: Option<Job>,
     work: Option<Work>,
     problem: Option<Problem>,
-    /// A tool is there but did not work when the server started.
+    /// A tool is there but did not work when it was last checked.
     broken: bool,
+    /// The folder allowed no programs when a tool was last run. Whatever else is done, this stays a
+    /// problem until one runs.
+    not_executable: bool,
+}
+
+impl State {
+    /// Forgets the last problem, and shows what is still wrong.
+    fn no_new_problem(&mut self) {
+        self.problem = self.not_executable.then(|| ToolError::NotExecutable.into());
+    }
 }
 
 /// See the top of this file for the order of the locks.
@@ -212,6 +221,21 @@ impl StoredTool {
         }
     }
 
+    /// Keeps a version for later that is not in use. A refusal by YouTube stays known if there was
+    /// too little memory to ask again.
+    fn wait(&mut self, mut new: Kept) {
+        // It can be the one before, after returning to an older one.
+        for kept in [&mut self.previous, &mut self.waiting] {
+            let same = kept.take_if(|k| k.version.name == new.version.name);
+            if let Some(why) = same.and_then(|k| k.youtube)
+                && new.untested.is_some()
+            {
+                (new.youtube, new.untested) = (Some(why), None);
+            }
+        }
+        self.waiting = Some(new);
+    }
+
     /// Everything that has to stay on the disk.
     fn versions(&self) -> impl Iterator<Item = &Version> {
         let kept = self.previous.iter().chain(&self.waiting).map(|k| &k.version);
@@ -239,9 +263,12 @@ impl Stored {
         }
     }
 
-    /// Remembers how the test of YouTube ended with the versions in use.
+    /// Remembers how the test of YouTube ended with the versions in use. A refusal stays known if
+    /// there was too little memory to ask again.
     fn tested(&mut self, refused: Option<&ToolError>) {
-        (self.youtube, self.untested) = why(refused);
+        if self.youtube.is_none() || !matches!(refused, Some(ToolError::Memory(_))) {
+            (self.youtube, self.untested) = why(refused);
+        }
     }
 
     /// With another QuickJS, the test of YouTube could end differently for every version of yt-dlp.
@@ -479,7 +506,7 @@ fn change_now(app: &App, work: impl FnOnce(&Module) -> ApiResult<()>) -> ApiResu
     };
     let result = work(module);
     if result.is_ok() {
-        lock(&module.state).problem = None;
+        lock(&module.state).no_new_problem();
     }
     drop(turn);
     announce(app);
@@ -623,6 +650,35 @@ mod tests {
         assert_eq!(s.youtube, None);
         assert_eq!(s.tools[&Tool::YtDlp].previous.as_ref().unwrap().youtube, None);
         assert_eq!(s.tools[&Tool::Quickjs].previous.as_ref().unwrap().youtube, None);
+    }
+
+    #[test]
+    fn a_refusal_of_a_waiting_version_stays_known() {
+        let kept = |youtube: Option<&str>, untested: Option<&str>| Kept {
+            version: version("2", 1),
+            youtube: youtube.map(Into::into),
+            untested: untested.map(Into::into),
+        };
+        let (refused, untested) = (kept(Some("old"), None), kept(None, Some("memory")));
+        let mut t = StoredTool::new(version("1", 0));
+        t.wait(untested.clone());
+        assert_eq!(t.waiting.as_ref(), Some(&untested));
+        for (new, then) in [
+            (&refused, &refused),
+            (&untested, &refused),
+            // A new answer counts more than an old one.
+            (&kept(Some("new"), None), &kept(Some("new"), None)),
+        ] {
+            t.wait(new.clone());
+            assert_eq!(t.waiting.as_ref(), Some(then));
+        }
+        // It was in use before.
+        (t.previous, t.waiting) = (Some(refused.clone()), None);
+        t.wait(untested.clone());
+        assert_eq!((t.previous.take(), t.waiting.as_ref()), (None, Some(&refused)));
+        // It says nothing about another version.
+        t.wait(Kept { version: version("3", 2), ..untested });
+        assert_eq!(t.waiting.unwrap().youtube, None);
     }
 
     #[test]
