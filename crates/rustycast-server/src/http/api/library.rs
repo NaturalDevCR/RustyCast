@@ -18,7 +18,7 @@ use super::TrackIds;
 use crate::app::App;
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
-use crate::library;
+use crate::library::{self, AnalysisProgress};
 
 pub fn routes() -> OpenApiRouter<Arc<App>> {
     OpenApiRouter::new()
@@ -51,6 +51,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(duplicates))
         .routes(routes!(dismiss))
         .routes(routes!(stats))
+        .routes(routes!(analysis))
         .routes(routes!(scan))
 }
 
@@ -613,6 +614,14 @@ async fn dismiss(
 #[utoipa::path(get, path = "/library", tag = "library", responses((status = OK, body = LibraryStats)))]
 async fn stats(State(app): State<Arc<App>>, _: Auth) -> ApiResult<Json<LibraryStats>> {
     Ok(Json(app.blocking(|a| a.store.library_stats()).await?))
+}
+
+/// How far the analysis of songs is. The WebSocket tells about changes.
+#[utoipa::path(get, path = "/library/analysis", tag = "library",
+    responses((status = OK, body = AnalysisProgress)))]
+async fn analysis(State(app): State<Arc<App>>, auth: Auth) -> ApiResult<Json<AnalysisProgress>> {
+    let progress = app.blocking(|a| a.analysis_progress()).await?;
+    Ok(Json(progress.visible_to(&auth)))
 }
 
 /// Look for changes on the disk now.

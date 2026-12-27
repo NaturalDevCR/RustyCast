@@ -303,6 +303,21 @@
     background: color-mix(in oklab, var(--raised) 60%, transparent);
   }
 
+  /* Browsers have colors of their own for it. */
+  progress {
+    appearance: none;
+    @apply block h-2 w-full overflow-hidden rounded-full border-0 bg-line;
+  }
+  progress::-webkit-progress-bar {
+    background: transparent;
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent);
+  }
+
   input[type='range'] {
     appearance: none;
     width: 100%;

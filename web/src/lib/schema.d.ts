@@ -488,6 +488,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/analysis": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How far the analysis of songs is. The WebSocket tells about changes. */
+        get: operations["library_analysis"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/scan": {
         parameters: {
             query?: never;
@@ -2041,6 +2058,33 @@ export interface components {
         };
         /** @enum {string} */
         AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "raw_audio_refused" | "disk_low" | "backup_failed" | "downloads_failing";
+        /** @description How far the analysis of songs is. */
+        AnalysisProgress: {
+            /** @description Files that are being read now. Empty for users who are limited to some stations. */
+            current: string[];
+            /**
+             * Format: int64
+             * @description Songs that are ready since the analysis last had nothing to do.
+             */
+            done: number;
+            /**
+             * Format: int64
+             * @description New or changed songs that still have to be analyzed.
+             */
+            pending: number;
+            /**
+             * Format: int64
+             * @description Songs of an older version that can be played, but have no tempo and key yet.
+             */
+            rhythm_pending: number;
+            /**
+             * Format: double
+             * @description Roughly how long the rest takes. `null` until a few songs are ready.
+             */
+            seconds_left?: number | null;
+            /** @description The music folder is not there, so the analysis waits for it. */
+            waiting: boolean;
+        };
         /** @enum {string} */
         AnalysisState: "pending" | "done" | "failed";
         /** @description Which song it is. */
@@ -2878,6 +2922,10 @@ export interface components {
             stats: components["schemas"]["LibraryStats"];
             /** @enum {string} */
             type: "library";
+        } | {
+            progress: components["schemas"]["AnalysisProgress"];
+            /** @enum {string} */
+            type: "analysis";
         } | {
             alerts: components["schemas"]["Alert"][];
             /** @enum {string} */
@@ -5251,6 +5299,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibraryStats"];
+                };
+            };
+        };
+    };
+    library_analysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalysisProgress"];
                 };
             };
         };

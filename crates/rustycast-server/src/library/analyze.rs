@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustycast_media::{
     Analysis, AnalysisError, FingerprintIndex, Rhythm, Tags, analyze, content_hash, detect_rhythm,
@@ -30,7 +30,7 @@ pub fn analyze_tracks(app: &Arc<App>) -> std::io::Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Job {
+pub(super) enum Job {
     /// Everything about a new or changed file.
     Analyze,
     /// Only what older versions did not look for.
@@ -70,12 +70,15 @@ fn work(app: &Weak<App>, shared: &Shared) {
             app.analyze.wait(&mut seen, Duration::from_secs(60));
             continue;
         };
+        app.analysis.begin(id, &path);
+        let started = Instant::now();
         let result = match job {
             Job::Analyze => analyze_one(&app, shared, id, &path),
             Job::Rhythm => find_rhythm(&app, id, &path),
         };
         lock(&shared.busy).retain(|b| *b != id);
         if let Ok(Outcome::MediaAway) = result {
+            app.analysis.wait(id);
             if finished > 0 {
                 finished = 0;
                 app.library_changed();
@@ -84,6 +87,7 @@ fn work(app: &Weak<App>, shared: &Shared) {
             app.analyze.wait(&mut seen, Duration::from_secs(60));
             continue;
         }
+        app.analysis.end(id, job, result.is_ok().then(|| started.elapsed()));
         if let Err(e) = result {
             tracing::error!(path, "analysis: {e}");
             match job {
@@ -94,6 +98,7 @@ fn work(app: &Weak<App>, shared: &Shared) {
                 // The song is fine, only the database is not. Try again later.
                 Job::Rhythm => app.analyze.wait(&mut seen, Duration::from_secs(60)),
             }
+            app.analysis.changed();
         }
         finished += 1;
         if finished >= 25 {
@@ -249,7 +254,6 @@ fn save_rhythm(app: &App, id: i64, path: &str, rhythm: &Rhythm) -> Result<Outcom
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::Ordering;
-    use std::time::Instant;
 
     use rustycast_store::{AnalysisState, FileInfo};
 

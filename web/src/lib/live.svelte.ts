@@ -13,6 +13,8 @@ class Live {
   #received = new Map<number, number>()
   alerts = $state.raw<S['Alert'][]>([])
   library = $state.raw<S['LibraryStats'] | null>(null)
+  /** How far the analysis of songs is. */
+  analysis = $state.raw<S['AnalysisProgress'] | null>(null)
   /**
    * The download module, for administrators. The administration asks for it, and the server sends
    * them every change, whether or not somebody has asked.
@@ -88,6 +90,7 @@ class Live {
     }
     if (this.account) {
       this.library = await ok(api.GET('/api/v1/library')).catch(() => null)
+      this.analysis = await ok(api.GET('/api/v1/library/analysis')).catch(() => null)
       this.connect()
     } else {
       this.#socket?.close()
@@ -183,6 +186,9 @@ class Live {
       case 'library':
         this.library = e.stats
         this.libraryVersion++
+        break
+      case 'analysis':
+        this.analysis = e.progress
         break
       case 'alerts':
         this.alerts = e.alerts
