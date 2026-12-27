@@ -22,11 +22,12 @@ pub struct Chapter {
 }
 
 /// How to find the parts of a recording.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schema(as = SplitMethod)]
 pub enum Method {
     /// The first that finds something: chapters, the times in the description, silence.
+    #[default]
     Auto,
     Chapters,
     /// Lines with a time and a name.
@@ -55,12 +56,6 @@ pub enum Method {
         #[schema(minimum = 0, maximum = 30)]
         around: f64,
     },
-}
-
-impl Default for Method {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 
 /// Usually right for albums.

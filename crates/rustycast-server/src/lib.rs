@@ -11,6 +11,7 @@ pub mod http;
 pub mod library;
 pub mod live;
 pub mod mdns;
+pub mod splits;
 pub mod system;
 pub mod webhooks;
 
@@ -55,6 +56,7 @@ pub async fn start(app: &Arc<App>) -> Result<(), Box<dyn std::error::Error + Sen
     library::analyze_tracks(app)?;
     tokio::spawn(library::report_analysis(Arc::downgrade(app)));
     downloads::recover(app);
+    splits::recover(app);
     tokio::spawn(webhooks::run(Arc::downgrade(app)));
     tokio::spawn(http::PcmServers::run(Arc::downgrade(app)));
     Ok(())

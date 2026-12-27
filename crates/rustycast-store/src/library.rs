@@ -492,6 +492,8 @@ impl Store {
                 ("folder_access", "folder"),
                 ("download_batch", "folder"),
                 ("watch", "folder"),
+                ("split", "folder"),
+                ("split", "target"),
             ] {
                 t.execute(
                     &format!(

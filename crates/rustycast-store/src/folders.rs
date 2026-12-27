@@ -134,7 +134,9 @@ impl Store {
                      AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})
                      -- Downloads make the folder again, also those that somebody tries again later.
                      AND NOT EXISTS (SELECT 1 FROM download_batch t WHERE {LIMITED})
-                     AND NOT EXISTS (SELECT 1 FROM watch t WHERE {LIMITED})"
+                     AND NOT EXISTS (SELECT 1 FROM watch t WHERE {LIMITED})
+                     AND NOT EXISTS (SELECT 1 FROM (SELECT folder FROM split
+                        UNION ALL SELECT target FROM split) t WHERE {LIMITED})"
                 ),
                 [folder],
             )?;

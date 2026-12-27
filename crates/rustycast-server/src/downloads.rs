@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use rustycast_downloads::ToolError;
+use rustycast_downloads::convert::Ffmpeg;
 use rustycast_downloads::cookies::{CookieError, CookieFailure, Cookies, SiteCookies};
 use rustycast_downloads::release::Release;
 use rustycast_downloads::tools::{Channel, Tool, Toolbox, Tools};
@@ -39,8 +40,10 @@ mod queue;
 mod song;
 pub mod watch;
 
+pub(crate) use import::add_to_playlist;
 pub use jobs::{daily, recover, start};
 pub use preview::{NewDownload, Preview, PreviewSong, create, preview};
+pub(crate) use preview::{check_playlist, check_quality};
 pub use queue::{
     Answer, Blocked, DownloadList, Pause, Progress, cancel, choose, list, pause, resume, retry,
     wake,
@@ -286,13 +289,20 @@ pub struct Module {
 
 /// The tools of the versions in use. They stay on the disk until this is dropped, even if others
 /// take their place.
-pub(crate) struct Reserved<'a> {
-    pub tools: Toolbox,
+pub(crate) struct Reserved<'a, T = Toolbox> {
+    pub tools: T,
     versions: Vec<(Tool, String)>,
     module: &'a Module,
 }
 
-impl Drop for Reserved<'_> {
+impl<T> Reserved<'_, T> {
+    /// Whether the module is being removed, and what is used here belongs to it.
+    pub fn is_leaving(&self) -> bool {
+        !self.versions.is_empty() && self.module.is_leaving()
+    }
+}
+
+impl<T> Drop for Reserved<'_, T> {
     fn drop(&mut self) {
         let mut state = lock(&self.module.state);
         for version in &self.versions {
@@ -433,6 +443,21 @@ impl Module {
         let versions: Vec<_> = used.map(|(tool, t)| (*tool, t.active.name.clone())).collect();
         state.reserved.extend(versions.iter().cloned());
         Ok(Reserved { tools, versions, module: self })
+    }
+
+    /// Only FFmpeg, which can also be there without the module. It runs in `home`.
+    pub(crate) fn sound(&self, home: PathBuf) -> Option<Reserved<'_, Ffmpeg>> {
+        let mut state = lock(&self.state);
+        let usable = state.stored.installed && !self.is_leaving();
+        let kept = state.stored.tools.get(&Tool::Ffmpeg).filter(|_| usable);
+        let version = kept.map(|t| t.active.name.clone());
+        let tools = self.tools.sound(version.as_deref(), home)?;
+        let mut versions = Vec::new();
+        if tools.ffmpeg.starts_with(&self.folder) {
+            versions.extend(version.map(|name| (Tool::Ffmpeg, name)));
+        }
+        state.reserved.extend(versions.iter().cloned());
+        Some(Reserved { tools, versions, module: self })
     }
 
     fn settings(&self) -> DownloadSettings {

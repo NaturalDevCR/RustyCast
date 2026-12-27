@@ -7,6 +7,7 @@ mod library;
 mod modules;
 mod page;
 mod program;
+mod splits;
 mod stations;
 
 use std::sync::Arc;
@@ -37,6 +38,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .merge(admin::routes())
         .merge(modules::routes())
         .merge(downloads::routes())
+        .merge(splits::routes())
 }
 
 fn live(app: &App, id: i64) -> ApiResult<Arc<Live>> {

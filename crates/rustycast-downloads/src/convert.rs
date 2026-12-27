@@ -208,9 +208,14 @@ pub fn part_rate(sound: &Sound, format: Format, quality: u32) -> f64 {
 }
 
 fn part_plan(sound: &Sound, format: Format, quality: u32) -> Plan {
+    let flac = Plan { encoder: Encoder::Flac, extension: "flac" };
+    let codec = sound.codec.as_str();
+    let exact = codec.starts_with("pcm_") || matches!(codec, "ape" | "wavpack" | "tta");
     match plan(sound, format, quality) {
         // Copied, its header would say that it lasts as long as the whole recording.
-        Plan { extension: "flac", .. } => Plan { encoder: Encoder::Flac, extension: "flac" },
+        Plan { extension: "flac", .. } => flac,
+        // The original can be in the trash afterwards, so nothing of it may be lost.
+        _ if format == Format::Original && exact => flac,
         plan => plan,
     }
 }
@@ -224,8 +229,7 @@ fn too_short(duration: f64, expected: f64) -> bool {
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
     pub start: f64,
-    /// `None`: until the end.
-    pub length: Option<f64>,
+    pub length: f64,
 }
 
 /// How far the length of a part may be off, in seconds. Copied sound can only be cut between two of
@@ -246,9 +250,8 @@ pub fn cut(
     let out = out.with_added_extension(plan.extension);
     write(tools, file, sound, &out, &plan, Some(piece), cancelled)?;
     let made = probe(tools, &out, cancelled)?.duration.unwrap_or(0.0);
-    let expected = piece.length.or(sound.duration.map(|d| d - piece.start));
-    if made <= 0.0 || expected.is_some_and(|expected| (made - expected).abs() > INEXACT) {
-        let expected = expected.unwrap_or(0.0);
+    let expected = piece.length;
+    if made <= 0.0 || (made - expected).abs() > INEXACT {
         return Err(Failure::new(
             FailureKind::Damaged,
             format!("a part has {made:.1} seconds instead of {expected:.1}"),
@@ -303,8 +306,8 @@ fn write(
     // In front, nothing before it is decoded. But then, copied sound would begin too early.
     let (before, after) = if encoder == Encoder::Copy { (None, start) } else { (start, None) };
     c.args(before.into_iter().flatten()).arg("-i").arg(file).args(after.into_iter().flatten());
-    if let Some(length) = piece.and_then(|p| p.length) {
-        c.args(["-t", &format!("{length:.3}")]);
+    if let Some(piece) = piece {
+        c.args(["-t", &format!("{:.3}", piece.length)]);
     }
     // A picture or a video in the file is no sound.
     c.args(["-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-threads", "1"]);

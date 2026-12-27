@@ -9,7 +9,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use crate::app::{AlertKind, App};
-use crate::{backup, downloads, geoip, library};
+use crate::{backup, downloads, geoip, library, splits};
 
 /// Below this, uploads are refused.
 const LOW_DISK: u64 = 1 << 30;
@@ -120,6 +120,7 @@ pub fn tidy_up(app: &Arc<App>) {
         }
     }
     app.check_geoip();
+    splits::daily(app);
     downloads::daily(app);
     downloads::watch::wake(app);
 

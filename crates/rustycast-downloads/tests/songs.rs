@@ -269,12 +269,14 @@ fn recordings_are_cut_in_every_format() {
             let what = format!("{name} as {format:?}");
             let (mut start, mut sum) = (0.0, 0.0);
             for (i, length) in lengths.into_iter().enumerate() {
-                let last = i + 1 == lengths.len();
-                let piece = Piece { start, length: (!last).then_some(length) };
+                let piece = Piece { start, length };
                 let out = dir.path().join(format!("1.5 part {i}"));
                 let extension =
                     cut(&ffmpeg, &file, &sound, &out, (format, 192), piece, &never).unwrap();
                 assert_eq!(extension, part_extension(&sound, format, 192));
+                if name == "a.wav" && format == Format::Original {
+                    assert_eq!(extension, "flac", "nothing is lost");
+                }
                 let part = dir.path().join(format!("1.5 part {i}.{extension}"));
                 let seconds = rustycast_media::Tags::read(&part).unwrap().duration_secs.unwrap();
                 assert!((seconds - length).abs() < 0.15, "{what}, part {i}: {seconds}");
@@ -291,7 +293,7 @@ fn recordings_are_cut_in_every_format() {
     }
     let file = dir.path().join("a.opus");
     let sound = probe(&ffmpeg, &file, &never).unwrap();
-    let late = Piece { start: 11.0, length: Some(3.0) };
+    let late = Piece { start: 11.0, length: 3.0 };
     let e = cut(&ffmpeg, &file, &sound, &dir.path().join("x"), (Format::Mp3, 192), late, &never);
     assert_eq!(e.unwrap_err().kind, FailureKind::Damaged);
 }

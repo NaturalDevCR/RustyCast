@@ -219,7 +219,7 @@ pub(super) fn download(
     if !download.again
         && let Some(track) = known(app, &download.song, &batch).map_err(not_stored)?
     {
-        add_to_playlist(app, options.playlist, track);
+        add_to_playlist(app, options.playlist, &[track]);
         return Ok(Outcome::Skipped { track, asked: false });
     }
     let mut target = download.choice.as_ref().unwrap_or(&download.song).clone();
@@ -262,7 +262,7 @@ pub(super) fn download(
             // Only its name there is a little different.
             let source = download.song.source;
             app.store.add_track_source(track, source, &download.song.id).map_err(not_stored)?;
-            add_to_playlist(app, options.playlist, track);
+            add_to_playlist(app, options.playlist, &[track]);
             return Ok(Outcome::Skipped { track, asked: true });
         }
         if searched {
@@ -321,7 +321,7 @@ pub(super) fn download(
     for song in [Some(&song), download.choice.as_ref()].into_iter().flatten() {
         app.store.add_track_source(track, song.source, &song.id).map_err(not_stored)?;
     }
-    add_to_playlist(app, options.playlist, track);
+    add_to_playlist(app, options.playlist, &[track]);
     Ok(Outcome::Done(track))
 }
 

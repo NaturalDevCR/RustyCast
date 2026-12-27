@@ -393,8 +393,10 @@ mod downloads {
         drop(s);
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
-        old.execute_batch("ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm;")
-            .unwrap();
+        old.execute_batch(
+            "ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;",
+        )
+        .unwrap();
         for column in [
             "bpm",
             "music_key",
@@ -894,4 +896,133 @@ fn songs_are_found_by_tempo_and_key() {
     assert_eq!(sorted(TrackSort::Tempo, false), "abdce", "without a value comes last");
     assert_eq!(sorted(TrackSort::Tempo, true), "cdbae");
     assert_eq!(sorted(TrackSort::Key, false), "dacbe");
+}
+
+mod splits {
+    use rustycast_downloads::split::Method;
+
+    use super::*;
+
+    fn new(s: &Store, track: Option<i64>, folder: &str, target: &str) -> Split {
+        let options = SplitOptions { folder: target.into(), ..Default::default() };
+        let recording = Recording { title: "Album".into(), ..Default::default() };
+        let id = s.create_split(&NewSplit {
+            track,
+            download: None,
+            recording: &recording,
+            method: &Method::Auto,
+            options: &options,
+            folder,
+            review: true,
+            created_by: "Boss",
+        });
+        s.split(id.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn nobody_overwrites_the_changes_of_somebody_else() {
+        let (_dir, s) = store();
+        let track = s.save_file(&file("Old/album.mp3", "Band", "Album")).unwrap();
+        let mut one = new(&s, Some(track), "Old", "Old/Parts");
+        assert_eq!((one.state, one.measured, one.version), (SplitState::Measuring, false, 1));
+        let mut other = one.clone();
+        one.state = SplitState::Review;
+        one.parts = vec![SplitPart {
+            start: 0.0,
+            end: 60.5,
+            title: "Song".into(),
+            artist: "Band".into(),
+            selected: true,
+            known: None,
+            track: None,
+        }];
+        assert!(s.save_split(&mut one, Some(&[1, 2, 3])).unwrap());
+        assert_eq!(s.split(one.id).unwrap(), one);
+        assert!(one.measured && one.expires_at.is_some_and(|at| at > now() + 29 * 86_400));
+        other.message = "lost".into();
+        assert!(!s.save_split(&mut other, None).unwrap());
+        assert_eq!(s.split(one.id).unwrap(), one);
+        // The curve stays until it is over.
+        one.message = "kept".into();
+        assert!(s.save_split(&mut one, None).unwrap());
+        assert_eq!(s.split_levels(one.id).unwrap(), [1, 2, 3]);
+        assert_eq!(s.split_of_track(track).unwrap().map(|x| x.id), Some(one.id));
+
+        // Folders move with everything in them.
+        s.move_folder("Old", "New").unwrap();
+        let moved = s.split(one.id).unwrap();
+        assert_eq!((&moved.folder[..], &moved.options.folder[..]), ("New", "New/Parts"));
+
+        one.state = SplitState::Done;
+        assert!(s.save_split(&mut one, None).unwrap());
+        assert_eq!(s.split(one.id).unwrap().finished_at, one.finished_at);
+        assert!(one.finished_at.is_some() && one.expires_at.is_none() && !one.measured);
+        assert!(s.split_levels(one.id).unwrap().is_empty());
+        assert_eq!(s.split_of_track(track).unwrap(), None);
+    }
+
+    #[test]
+    fn they_are_done_one_after_the_other() {
+        let (_dir, s) = store();
+        let (mut a, b) = (new(&s, None, "A", "A"), new(&s, None, "B", "B"));
+        assert_eq!(s.next_split().unwrap().unwrap().id, a.id);
+        a.state = SplitState::Queued;
+        assert!(s.save_split(&mut a, None).unwrap());
+        let next = s.next_split().unwrap().unwrap();
+        assert_eq!((next.id, next.state, next.version), (a.id, SplitState::Cutting, 3));
+        assert_eq!(s.next_split().unwrap().unwrap().id, b.id);
+        s.restart_splits().unwrap();
+        assert_eq!(s.split(a.id).unwrap().state, SplitState::Queued);
+        assert_eq!(s.open_splits().unwrap(), [a.id, b.id]);
+        assert!(s.expired_splits().unwrap().is_empty());
+
+        // Only those in folders that somebody may use.
+        let own = s.create_station("own", "Own").unwrap().id;
+        let other = s.create_station("other", "Other").unwrap().id;
+        s.set_folder_stations("A", Some(&[other])).unwrap();
+        assert_eq!(s.splits(None, 10).unwrap().len(), 2);
+        let seen: Vec<i64> = s.splits(Some(&[own]), 10).unwrap().iter().map(|x| x.id).collect();
+        assert_eq!(seen, [b.id]);
+        let mut b = b;
+        b.state = SplitState::Review;
+        assert!(s.save_split(&mut b, None).unwrap());
+        assert_eq!(s.waiting_splits(Some(&[own])).unwrap(), 1);
+        assert_eq!(s.waiting_splits(Some(&[])).unwrap(), 1);
+        // The limit of a folder stays for what will still arrive there.
+        s.forget_folder("A").unwrap();
+        assert!(!s.folder_rules().unwrap().0.is_empty());
+        b.state = SplitState::Discarded;
+        assert!(s.save_split(&mut b, None).unwrap());
+        assert_eq!(s.splits(None, 0).unwrap().len(), 1);
+        s.prune(-1).unwrap();
+        assert!(matches!(s.split(b.id), Err(StoreError::NotFound)));
+    }
+
+    #[test]
+    fn songs_take_the_place_of_their_recording() {
+        let (_dir, s) = store();
+        let station = s.create_station("own", "Own").unwrap().id;
+        let track = |name: &str| s.save_file(&file(&format!("{name}.mp3"), "Band", name)).unwrap();
+        let [a, album, b, one, two, three] = ["a", "album", "b", "one", "two", "three"].map(track);
+        let list = |name: &str, tracks: &[i64]| {
+            let id = s.create_playlist(station, name, &Default::default()).unwrap().id;
+            s.add_playlist_tracks(id, tracks).unwrap();
+            id
+        };
+        // One of the songs is somewhere else in the second list already.
+        let (first, second) = (list("First", &[a, album, b]), list("Second", &[two, album]));
+        let without = list("Third", &[b, a]);
+        s.set_playlist_track_weight(first, album, 9).unwrap();
+        s.replace_in_playlists(album, &[one, two, three]).unwrap();
+        let entries = |playlist| s.playlist_entries(playlist).unwrap();
+        let order = |playlist| entries(playlist).iter().map(|e| e.track).collect::<Vec<_>>();
+        assert_eq!(order(first), [a, one, two, three, b]);
+        assert_eq!(order(second), [one, two, three]);
+        assert_eq!(order(without), [b, a]);
+        let weights: Vec<_> = entries(first).iter().map(|e| e.weight).collect();
+        assert_eq!(weights, [5, 9, 9, 9, 5]);
+        // Again, it changes nothing.
+        s.replace_in_playlists(album, &[one, two, three]).unwrap();
+        assert_eq!(order(first), [a, one, two, three, b]);
+    }
 }
