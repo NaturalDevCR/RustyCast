@@ -420,6 +420,7 @@ test('the download module is installed, gets cookies and is removed', async () =
   await button('Save cookies').click()
   await expect(content).toHaveValue('')
   await expect(file).toHaveValue('')
+  await expect(page.getByText(/^Saved on .*\d/)).toBeVisible()
   await button('Test cookies').click()
   await expect(page.locator('[popover]').getByText('YouTube accepts them.')).toBeVisible()
 
@@ -569,6 +570,23 @@ test('the module page answers where the administrator works', async ({ browser }
   await expect(view.getByText('YouTube did not work with it')).toHaveCount(0)
   await dismiss()
   emit({ tools: [kept], problem: null })
+
+  // After restoring a backup, the database knows nothing of cookies that are still there. They can
+  // be deleted, also while the module does not work.
+  for (const state of ['ready', 'broken'] as const) {
+    emit({ state, cookies: { youtube: 'untested', sites: cookies.sites } })
+    await expect(view.getByText('YouTube: with a session')).toBeVisible()
+    await expect(view.getByText(/^Saved on/)).toHaveCount(0)
+    sent.length = 0
+    await click('Delete cookies')
+    await expect.poll(() => sent).toEqual(['DELETE /cookies'])
+  }
+  // The rest needs the tools.
+  await expect(view.getByRole('button', { name: 'Save cookies' })).toHaveCount(0)
+  await expect(view.getByRole('button', { name: 'Test cookies' })).toHaveCount(0)
+  emit({ cookies: { youtube: 'untested', sites: [] } })
+  await expect(view.getByRole('heading', { name: 'Cookies' })).toHaveCount(0)
+  emit({ state: 'ready', cookies })
 
   // Twice clicked is once done, whether or not the answer has arrived in between.
   for (delay of [0, 500]) {

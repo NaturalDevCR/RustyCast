@@ -318,15 +318,13 @@
             {#if m.checked_at}
               <span class="hint">{t('module.checked', { time: dateTime(m.checked_at) })}</span>
             {/if}
-            {#if m.state === 'ready'}
-              <button
-                class="btn"
-                aria-disabled={busy}
-                onclick={() => job({ job: 'youtube' }, '/test')}
-              >
-                {t('module.test')}
-              </button>
-            {/if}
+            <button
+              class="btn"
+              aria-disabled={busy}
+              onclick={() => job({ job: 'youtube' }, '/test')}
+            >
+              {t('module.test')}
+            </button>
           </div>
           {#if youtube}
             <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
@@ -337,13 +335,17 @@
           {/if}
         </div>
       </section>
-
+    {/if}
+    <!-- They can be deleted even if the tools do not work. -->
+    {#if m.state === 'ready' || (m.state === 'broken' && m.cookies.sites.length)}
       <section class="panel grid gap-3 p-4">
         <h2 tabindex="-1">Cookies</h2>
-        <p class="hint max-w-prose">{t('cookies.help')}</p>
-        <p class="max-w-prose rounded-lg bg-warn-soft px-3 py-2 text-sm" role="note">
-          {t('cookies.risk')}
-        </p>
+        {#if m.state === 'ready'}
+          <p class="hint max-w-prose">{t('cookies.help')}</p>
+          <p class="max-w-prose rounded-lg bg-warn-soft px-3 py-2 text-sm" role="note">
+            {t('cookies.risk')}
+          </p>
+        {/if}
         {#each m.cookies.sites as s (s.site)}
           <p>
             <span class="font-medium">{SITES[s.site]}:</span>
@@ -353,39 +355,46 @@
             {#if s.site === 'youtube'}{t(`cookies.${m.cookies.youtube}`)}{/if}
           </p>
         {/each}
-        <!-- Like the other uploads: the field of the browser speaks its own language. -->
-        <label class="btn justify-self-start focus-within:outline-2 focus-within:outline-accent">
-          <Upload size={18} aria-hidden="true" />{t('cookies.file')}
-          <input
-            type="file"
-            accept=".txt,text/plain"
-            class="sr-only"
-            onchange={(e) => pick(e.currentTarget)}
-          />
-        </label>
-        <Field label={t('cookies.content')}>
-          <textarea
-            class="input font-mono"
-            rows="4"
-            bind:value={text}
-            autocomplete="off"
-            spellcheck="false"></textarea>
-        </Field>
+        {#if m.cookies.uploaded_at}
+          <p class="hint">{t('cookies.saved', { time: dateTime(m.cookies.uploaded_at) })}</p>
+        {/if}
+        {#if m.state === 'ready'}
+          <!-- Like the other uploads: the field of the browser speaks its own language. -->
+          <label class="btn justify-self-start focus-within:outline-2 focus-within:outline-accent">
+            <Upload size={18} aria-hidden="true" />{t('cookies.file')}
+            <input
+              type="file"
+              accept=".txt,text/plain"
+              class="sr-only"
+              onchange={(e) => pick(e.currentTarget)}
+            />
+          </label>
+          <Field label={t('cookies.content')}>
+            <textarea
+              class="input font-mono"
+              rows="4"
+              bind:value={text}
+              autocomplete="off"
+              spellcheck="false"></textarea>
+          </Field>
+        {/if}
         <div class="flex flex-wrap gap-2">
-          <button class="btn btn-primary" aria-disabled={!text || busy} onclick={saveCookies}>
-            {t('cookies.save')}
-          </button>
-          <!-- The test asks YouTube, so it needs cookies of YouTube. -->
-          {#if m.cookies.sites.some((s) => s.site === 'youtube')}
-            <button
-              class="btn"
-              aria-disabled={busy}
-              onclick={() => job({ job: 'test' }, '/cookies/test')}
-            >
-              {t('cookies.test')}
+          {#if m.state === 'ready'}
+            <button class="btn btn-primary" aria-disabled={!text || busy} onclick={saveCookies}>
+              {t('cookies.save')}
             </button>
+            <!-- The test asks YouTube, so it needs cookies of YouTube. -->
+            {#if m.cookies.sites.some((s) => s.site === 'youtube')}
+              <button
+                class="btn"
+                aria-disabled={busy}
+                onclick={() => job({ job: 'test' }, '/cookies/test')}
+              >
+                {t('cookies.test')}
+              </button>
+            {/if}
           {/if}
-          {#if m.cookies.uploaded_at}
+          {#if m.cookies.sites.length}
             <button class="btn" aria-disabled={busy} onclick={() => act('DELETE', '/cookies')}>
               {t('cookies.delete')}
             </button>

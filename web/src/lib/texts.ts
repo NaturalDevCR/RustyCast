@@ -1066,6 +1066,7 @@ export const texts = {
   'cookies.session': ['with a session', 'con sesión'],
   'cookies.no_session': ['without a session', 'sin sesión'],
   'cookies.until': ['until {time}', 'hasta {time}'],
+  'cookies.saved': ['Saved on {time}', 'Guardadas: {time}'],
   'cookies.untested': ['Not tested yet.', 'Sin probar.'],
   'cookies.accepted': ['YouTube accepts them.', 'YouTube las acepta.'],
   'cookies.rejected': ['YouTube rejects them.', 'YouTube las rechaza.'],

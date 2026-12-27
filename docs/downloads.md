@@ -102,12 +102,12 @@ What happens to them:
 
 - Only cookies of `youtube.com` and `soundcloud.com` are kept. All others in the file are dropped. The file can have up to 1 MB.
 - They are in `modules/downloader/cookies.txt` in the data folder. They are not encrypted, but apart from root, only the user of the service can read the file (permissions `0600`).
-- The panel never shows them again, only the site, whether there is a session, and until when. They do not appear in the log either.
+- The panel never shows them again, only the site, whether there is a session, until when, and when you saved them. They do not appear in the log either.
 - Only administrators can save, test and delete them. An API key with the role `admin` can too.
 
 **Test cookies** asks YouTube for a list that only somebody who is signed in has, and says whether YouTube accepts them. There is no such test for SoundCloud. The test has not been tried with a real account yet.
 
-**Delete cookies** removes them from the server. The session itself goes on until you end it in the settings of the account.
+**Delete cookies** removes them from the server, also when the module needs a repair. The session itself goes on until you end it in the settings of the account.
 
 ## Backups
 
@@ -115,6 +115,7 @@ The [backups](installation.md#backups) of RustyCast contain only the database. T
 
 - After restoring a backup on another server, the module asks for **Repair**, and you have to save the cookies again.
 - **Restoring a backup from before the installation removes the module.** At the next start, the server deletes its folder with the cookies. Install it again afterwards.
+- Restoring an older backup on the same server can delete versions of the tools that this backup does not know. The module then asks for **Repair**, which downloads them again.
 
 ## Problems
 
