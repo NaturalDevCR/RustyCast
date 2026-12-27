@@ -301,6 +301,19 @@ fn a_download_ends_when_somebody_wants_it() {
     let slow = |s: &Server| s.get(&admin, &video("slow0000001"), &[0], options("")).ok();
     slow(&s);
     let id = running(&s, &admin);
+    // An update waits for nobody, and a download ends with the version that it began with.
+    let versions = || {
+        let folder = s.dir.path().join("modules/downloader/tools/yt_dlp");
+        std::fs::read_dir(folder).unwrap().count()
+    };
+    for version in ["2026.12.20", "2026.12.21"] {
+        fake.set(|b| b.yt_dlp = version.into());
+        s.api(&admin, "POST", &format!("{MODULE}/tools/yt_dlp/update"), Value::Null).ok();
+        let status = s.module_idle(&admin, "the update");
+        assert_eq!(yt_dlp(&status)["active"]["name"], version);
+    }
+    assert_eq!(versions(), 3, "in use, before, and the one that is still running");
+    assert_eq!(s.list(&admin, "queue")["downloads"][0]["state"], "downloading");
     s.api(&admin, "POST", &format!("{D}/{id}/cancel"), Value::Null).ok();
     assert_eq!(all(&s.downloaded(&admin), "state"), ["cancelled"]);
     s.api(&admin, "POST", &format!("{D}/{id}/retry"), Value::Null).ok();
