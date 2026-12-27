@@ -25,6 +25,12 @@ Select several tracks and choose **Rename**. The names are made from a format su
 - Only the names of the files change, not title or artist.
 - **Undo** brings the old names back. It leaves alone what has changed since then, or whose old name is taken, and says why.
 
+## Analysis
+
+Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo and key. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.6 that only need tempo and key can be played meanwhile. Closing the page does not stop the analysis, and it goes on after a restart.
+
+It uses a quarter of the processor cores, so that the stations are not disturbed. `RUSTYCAST_ANALYSIS_THREADS` sets another number, which helps with a large library.
+
 ## Tempo and key
 
 Songs from 30 seconds to 10 minutes get their tempo in beats per minute (BPM) and their musical key. Those without a clear beat or key may stay empty. Songs that were in the library before get them in the background, after new ones.

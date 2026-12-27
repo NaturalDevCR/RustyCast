@@ -19,7 +19,7 @@
         <button class="btn" onclick={() => uploads.clear()}>{t('close')}</button>
       {/if}
     </div>
-    <progress class="h-2 w-full accent-accent" max={total || 1} value={sent}>{sent}</progress>
+    <progress max={total || 1} value={sent}>{sent}</progress>
     {#if active.length}
       <ul class="hint">
         {#each active as i (i.id)}<li class="truncate">{i.file.name}</li>{/each}

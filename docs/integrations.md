@@ -24,6 +24,8 @@ The panel shows them under "Addresses", together with the QR code.
    source = tcp://192.168.1.20:4953?name=Main&mode=client&sampleformat=48000:16:2
    ```
 
+   If you use a program with a form instead, enter the address of RustyCast and the port as the host, such as `192.168.1.20:4953`, the mode `client` and the sample format `48000:16:2`.
+
 3. Restart the Snapcast server.
 4. Choose the new source for the group of every room, in the app or the web page of Snapcast. Rooms keep the source they had, and new ones start with the first one of `snapserver.conf`. In a fresh installation, that is an empty source called `default`.
 
@@ -33,7 +35,7 @@ If nothing is heard:
 
 - **The panel warns that Snapcast was refused.** Its address is not on the list. Add the one that the warning shows. If Snapcast runs on the same machine, that can be `127.0.0.1` or the address of the machine, depending on the line in `snapserver.conf`.
 - **The station shows a listener with the output `pcm`.** The audio arrives at Snapcast. Check the source of the group, the volume and whether the room is muted.
-- **Neither of them.** Snapcast does not reach the port. Check the address and the port in `snapserver.conf` and the firewall. In Docker without the network of the host, the port has to be published too, such as `4953:4953`.
+- **Neither of them.** The mode of the source is not `client`, or its host is `0.0.0.0`: then Snapcast waits for audio instead of fetching it. Otherwise, Snapcast does not reach the port. Check the address and the port in `snapserver.conf` and the firewall. In Docker without the network of the host, the port has to be published too, such as `4953:4953`.
 
 ## API
 

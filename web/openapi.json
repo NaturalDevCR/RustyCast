@@ -934,6 +934,26 @@
         }
       }
     },
+    "/api/v1/library/analysis": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "How far the analysis of songs is. The WebSocket tells about changes.",
+        "operationId": "library_analysis",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisProgress"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/library/scan": {
       "post": {
         "tags": [
@@ -5262,6 +5282,53 @@
           "downloads_failing"
         ]
       },
+      "AnalysisProgress": {
+        "type": "object",
+        "description": "How far the analysis of songs is.",
+        "required": [
+          "done",
+          "pending",
+          "rhythm_pending",
+          "current",
+          "waiting"
+        ],
+        "properties": {
+          "current": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files that are being read now. Empty for users who are limited to some stations."
+          },
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Songs that are ready since the analysis last had nothing to do."
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "New or changed songs that still have to be analyzed."
+          },
+          "rhythm_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Songs of an older version that can be played, but have no tempo and key yet."
+          },
+          "seconds_left": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Roughly how long the rest takes. `null` until a few songs are ready."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "The music folder is not there, so the analysis waits for it."
+          }
+        }
+      },
       "AnalysisState": {
         "type": "string",
         "enum": [
@@ -6964,6 +7031,25 @@
                 "type": "string",
                 "enum": [
                   "library"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "How far the analysis of songs is, at most once per second while there is one.",
+            "required": [
+              "progress",
+              "type"
+            ],
+            "properties": {
+              "progress": {
+                "$ref": "#/components/schemas/AnalysisProgress"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "analysis"
                 ]
               }
             }

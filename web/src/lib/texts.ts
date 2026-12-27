@@ -549,6 +549,10 @@ export const texts = {
     'Snapcast needs a numeric IP address of this server, not a name.',
     'Snapcast necesita la dirección IP numérica de este servidor, no un nombre.',
   ],
+  'pcm.form': [
+    'In a form for sources, instead of this line: the host is the IP address of this server with :{port}, not 0.0.0.0, and the mode is client. In server mode, both wait for each other and nothing is heard.',
+    'En un formulario de fuentes, en lugar de esta línea: el host es la dirección IP de este servidor con :{port}, no 0.0.0.0, y el modo es cliente. En modo servidor, los dos se esperan y no se oye nada.',
+  ],
   'pcm.group': [
     'Then restart Snapcast and choose this source for the group of every room. Until then, rooms stay with the source they had and can be silent.',
     'Después reinicia Snapcast y elige esta fuente en el grupo de cada sala. Mientras tanto, las salas siguen con la fuente que tenían y pueden quedar en silencio.',
@@ -611,7 +615,23 @@ export const texts = {
   'library.summary': ['{tracks} tracks, {hours} hours', '{tracks} canciones, {hours} horas'],
   'library.pending': ['{n} being analyzed', '{n} en análisis'],
   'library.missing': ['{n} missing', '{n} no encontradas'],
-  'library.rhythm_pending': ['{n} without tempo yet', '{n} sin tempo todavía'],
+  analysis: ['Analysis of songs', 'Análisis de canciones'],
+  'analysis.progress': [
+    'Analyzing songs: {done} of {total}',
+    'Analizando canciones: {done} de {total}',
+  ],
+  'analysis.left': ['about {time} left', 'quedan cerca de {time}'],
+  'analysis.soon': ['less than a minute left', 'queda menos de un minuto'],
+  'analysis.new': ['New or changed: {n}', 'Nuevas o cambiadas: {n}'],
+  'analysis.rhythm': [
+    'Only without tempo and key, and can be played already: {n}',
+    'Solo sin tempo y tonalidad, y ya pueden sonar: {n}',
+  ],
+  'analysis.now': ['Now: {files}', 'Ahora: {files}'],
+  'analysis.waiting': [
+    'Waiting for the music folder, which is not available.',
+    'En espera de la carpeta de música, que no está disponible.',
+  ],
   'library.filters': ['Tempo and key', 'Tempo y tonalidad'],
   'library.filters_on': ['Tempo and key (filtering)', 'Tempo y tonalidad (con filtro)'],
   'library.bpm_min': ['BPM from', 'BPM desde'],

@@ -67,6 +67,7 @@ fn visible(auth: &Auth, event: &Event) -> bool {
         Event::Downloads { .. } => auth.role >= Role::Manager,
         Event::Hello { .. }
         | Event::Library { .. }
+        | Event::Analysis { .. }
         | Event::Alerts { .. }
         | Event::Presets
         | Event::Server { .. } => true,
@@ -116,6 +117,9 @@ async fn run(
         let event = tokio::select! {
             event = events.recv() => match event {
                 Ok(Event::Alerts { alerts }) => Event::Alerts { alerts: visible_alerts(&auth, alerts) },
+                Ok(Event::Analysis { progress }) => {
+                    Event::Analysis { progress: progress.visible_to(&auth) }
+                }
                 Ok(event) if visible(&auth, &event) => event,
                 Ok(_) => continue,
                 // Missed something: start over with the complete state.

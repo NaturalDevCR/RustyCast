@@ -47,6 +47,7 @@
   import AddToPlaylist from './AddToPlaylist.svelte'
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
+  import AnalysisStatus from './AnalysisStatus.svelte'
   import FolderStations from './FolderStations.svelte'
   import RenameTracks from './RenameTracks.svelte'
   import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
@@ -684,10 +685,6 @@
       {#if live.library && (everywhere || live.can('admin'))}
         <p class="hint">
           {count(live.library.tracks)} · {span(live.library.seconds)} · {bytes(live.library.bytes)}
-          {#if live.library.pending}
-            · {t('library.pending', { n: live.library.pending })}{/if}
-          {#if live.library.rhythm_pending}
-            · {t('library.rhythm_pending', { n: live.library.rhythm_pending })}{/if}
           {#if live.library.missing}
             · {t('library.missing', { n: live.library.missing })}{/if}
         </p>
@@ -729,6 +726,7 @@
   </header>
 
   <UploadList />
+  {#if everywhere || live.can('admin')}<AnalysisStatus />{/if}
 
   <div class="panel grid items-start lg:grid-cols-[15rem_minmax(0,1fr)]">
     <aside

@@ -1650,6 +1650,59 @@ fn drum(path: PathBuf) {
 }
 
 #[test]
+fn the_panel_hears_how_far_the_analysis_is() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let progress = |c: &Client| s.api(c, "GET", "/library/analysis", Value::Null).ok();
+    s.wait("the end of the analysis", || progress(&admin)["done"] == 0);
+    let idle = progress(&admin);
+    assert_eq!((&idle["pending"], &idle["rhythm_pending"]), (&json!(0), &json!(0)), "{idle}");
+    assert_eq!(idle["current"], json!([]));
+
+    let events = |c: &Client| {
+        let mut request =
+            format!("ws://{}/api/v1/events", s.address).into_client_request().unwrap();
+        for (name, value) in &c.headers {
+            let name: tokio_tungstenite::tungstenite::http::HeaderName = name.parse().unwrap();
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        s.runtime.block_on(tokio_tungstenite::connect_async(request)).unwrap().0
+    };
+    let limited =
+        json!({ "name": "one", "password": PASSWORD, "role": "manager", "stations": [id] });
+    s.api(&admin, "POST", "/users", limited).ok();
+    let login = json!({ "name": "one", "password": PASSWORD });
+    let limited = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    let mut sockets = [events(&admin), events(&limited)];
+    let tracks = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"].clone();
+    let ids: Vec<&Value> = tracks.as_array().unwrap().iter().map(|t| &t["id"]).collect();
+    s.api(&admin, "POST", "/tracks/analyze", json!({ "tracks": ids })).ok();
+
+    for (i, socket) in sockets.iter_mut().enumerate() {
+        // The last one says that all songs are ready.
+        let done = s.runtime.block_on(async {
+            let wait = Duration::from_secs(30);
+            loop {
+                let message = tokio::time::timeout(wait, socket.next()).await.unwrap().unwrap();
+                let Ok(text) = message.unwrap().into_text() else { continue };
+                let Ok(event) = serde_json::from_str::<Value>(&text) else { continue };
+                if event["type"] != "analysis" {
+                    continue;
+                }
+                let p = &event["progress"];
+                assert!(i == 0 || p["current"] == json!([]), "names for a limited user: {p}");
+                if p["pending"] == 0 && p["rhythm_pending"] == 0 && p["current"] == json!([]) {
+                    return p["done"].as_i64().unwrap();
+                }
+            }
+        });
+        assert_eq!(done, 6);
+    }
+    s.wait("a new count", || progress(&admin)["done"] == 0);
+}
+
+#[test]
 fn an_existing_library_gets_tempo_and_key() {
     let dir = tempfile::tempdir().unwrap();
     drum(dir.path().join("media/Drum.wav"));

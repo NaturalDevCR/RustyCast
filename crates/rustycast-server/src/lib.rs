@@ -53,6 +53,7 @@ pub async fn start(app: &Arc<App>) -> Result<(), Box<dyn std::error::Error + Sen
     let weak = Arc::downgrade(app);
     thread("rc-chores").spawn(move || system::housekeeping(&weak))?;
     library::analyze_tracks(app)?;
+    tokio::spawn(library::report_analysis(Arc::downgrade(app)));
     downloads::recover(app);
     tokio::spawn(webhooks::run(Arc::downgrade(app)));
     tokio::spawn(http::PcmServers::run(Arc::downgrade(app)));

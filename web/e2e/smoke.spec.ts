@@ -221,6 +221,32 @@ test('a new folder is in sight although songs were filtered', async () => {
   await button('Tempo and key').click()
 })
 
+test('the library shows how far the analysis is', async () => {
+  const card = page.getByRole('region', { name: 'Analysis of songs' })
+  await expect(card).toHaveCount(0)
+  // The songs of this test are ready too soon to look at it.
+  const progress = {
+    done: 30,
+    pending: 10,
+    rhythm_pending: 60,
+    current: ['Songs/One.mp3'],
+    seconds_left: 1500,
+    waiting: false,
+  }
+  await page.route('**/api/v1/library/analysis', (route) => route.fulfill({ json: progress }))
+  await page.reload()
+  await expect(card).toContainText('Analyzing songs: 30 of 100')
+  await expect(card).toContainText('30 % · about 25 min left')
+  await expect(card).toContainText('New or changed: 10')
+  await expect(card).toContainText('can be played already: 60')
+  await expect(card).toContainText('Now: One.mp3')
+  await expect(card.getByRole('progressbar')).toHaveAttribute('value', '30')
+  await page.unroute('**/api/v1/library/analysis')
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Music library' })).toBeVisible()
+  await expect(card).toHaveCount(0)
+})
+
 test('a list that cannot be loaded says why', async () => {
   const rows = page.getByRole('row')
   const alert = page.getByRole('alert')

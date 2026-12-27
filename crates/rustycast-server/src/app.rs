@@ -17,6 +17,7 @@ use crate::access::{GeoIp, Rules, parse_networks};
 use crate::config::Config;
 use crate::downloads::{Module, ModuleStatus};
 use crate::error::{ApiError, ApiResult};
+use crate::library::{AnalysisProgress, AnalysisStatus};
 use crate::live::{Live, StationStatus};
 
 /// Settings of the whole server, edited in the panel by an administrator.
@@ -169,6 +170,10 @@ pub enum Event {
     Library {
         stats: LibraryStats,
     },
+    /// How far the analysis of songs is, at most once per second while there is one.
+    Analysis {
+        progress: AnalysisProgress,
+    },
     Alerts {
         alerts: Vec<Alert>,
     },
@@ -223,6 +228,7 @@ pub struct App {
     pub scan: Signal,
     /// Wakes the analysis threads.
     pub analyze: Signal,
+    pub analysis: AnalysisStatus,
     /// Held while a song request is checked and stored.
     pub requesting: Mutex<()>,
     /// Held while files and their database entries are changed together.
@@ -282,6 +288,7 @@ impl App {
             setup_code: Mutex::default(),
             scan: Signal::default(),
             analyze: Signal::default(),
+            analysis: AnalysisStatus::default(),
             requesting: Mutex::default(),
             files: Mutex::default(),
             downloads,
@@ -344,6 +351,7 @@ impl App {
         for live in self.lives() {
             live.invalidate();
         }
+        self.analysis.changed();
         if let Ok(stats) = self.store.library_stats() {
             self.emit(Event::Library { stats });
         }
