@@ -219,23 +219,19 @@ pub fn move_tracks(app: &App, ids: &[i64], folder: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// What a file is on the disk, whatever it is called.
-fn identity(path: &Path) -> Option<(u64, u64)> {
+/// What a file is on the disk, whatever it is called, and how many names it has.
+fn identity(path: &Path) -> Option<((u64, u64), u64)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
-/// Whether the folder has an entry written exactly like this. Yes if it cannot be read.
-fn listed(path: &Path) -> bool {
-    let Some(Ok(entries)) = path.parent().map(std::fs::read_dir) else { return true };
-    entries.flatten().any(|e| Some(e.file_name().as_os_str()) == path.file_name())
+    std::fs::symlink_metadata(path).ok().map(|m| ((m.dev(), m.ino()), m.nlink()))
 }
 
 /// Whether two paths are names of one file, as on a disk that ignores upper and lower case or how
-/// accents are written. Another link to a file is a name of its own.
+/// accents are written. A file with more links has names of their own, so only the same path counts.
 fn same_file(a: &Path, b: &Path) -> bool {
-    let file = identity(a);
-    file.is_some() && file == identity(b) && (a == b || !(listed(a) && listed(b)))
+    match (identity(a), identity(b)) {
+        (Some((x, links)), Some((y, _))) => x == y && (a == b || links == 1),
+        _ => false,
+    }
 }
 
 /// Gives a track another path. Never replaces another file. Call it with the files locked.
@@ -321,7 +317,7 @@ pub fn rename_tracks(
         let (id, from) = (track.id, track.path.clone());
         let old_file = media.join(&from);
         // It may have left the disk without this being known yet.
-        let there = identity(&old_file);
+        let there = identity(&old_file).map(|(file, _)| file);
         let available = writable(&track).and_then(|()| there.map(|_| ()).ok_or_else(unavailable));
         if let Err(e) = available {
             names.push(NewName { track: id, to: from.clone(), from, problem: Some(e.message) });
@@ -353,7 +349,7 @@ pub fn rename_tracks(
             }
             let file = media.join(p);
             // In a preview, the files that would have moved away are still there.
-            identity(&file).is_none_or(|found| {
+            identity(&file).is_none_or(|(found, _)| {
                 same_file(&old_file, &file)
                     || moved_away.get(&found).is_some_and(|gone| same_file(gone, &file))
             })
@@ -367,6 +363,7 @@ pub fn rename_tracks(
                 left.insert(from.clone());
             }
         }
+        let to = if problem.is_some() { from.clone() } else { to };
         names.push(NewName { track: id, from, to, problem });
     }
     Ok(names)
@@ -607,6 +604,9 @@ mod tests {
         assert!(same_file(&p("a.mp3"), &p("a.mp3")));
         assert!(!same_file(&p("a.mp3"), &p("b.mp3")));
         // Only where the disk makes no difference between these.
+        // With a second link the two cannot be told apart from another spelling, so it is refused.
+        assert!(!same_file(&p("a.mp3"), &p("B.mp3")));
+        std::fs::remove_file(p("b.mp3")).unwrap();
         assert_eq!(same_file(&p("a.mp3"), &p("A.mp3")), p("A.mp3").exists());
     }
 }

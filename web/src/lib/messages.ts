@@ -161,6 +161,8 @@ export const messages: Record<string, string> = {
   'this playlist is paused': 'Esta lista está en pausa',
   'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',
   'internal error, see the server log': 'Error interno, revisa el registro del servidor',
+  'not found': 'No se encontró',
+  'the disk is full': 'El disco está lleno',
 }
 
 const patterns = Object.entries(messages)

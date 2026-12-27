@@ -306,6 +306,18 @@ fn accounts_sessions_and_roles() {
             [false, false, true, false],
         ),
         ("POST", "/folders".into(), json!({ "path": "New" }), [false, false, true, false]),
+        (
+            "POST",
+            "/tracks/names".into(),
+            json!({ "tracks": [], "pattern": "{title}", "dry_run": true }),
+            [false, false, true, false],
+        ),
+        (
+            "POST",
+            "/tracks/names".into(),
+            json!({ "tracks": [], "pattern": "{title}", "dry_run": false }),
+            [false, false, true, false],
+        ),
         ("GET", format!("/stations/{id}/access"), Value::Null, [false; 4]),
         ("GET", "/users".into(), Value::Null, [false; 4]),
         ("GET", "/settings".into(), Value::Null, [false; 4]),
@@ -1069,6 +1081,25 @@ fn a_name_that_is_written_another_way_is_still_its_own() {
 }
 
 #[test]
+fn a_file_that_fails_to_be_renamed_keeps_its_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let songs = Songs::new();
+    let allow = |mode| {
+        std::fs::set_permissions(&songs.folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    // Whoever may write anyway, like root, cannot see this fail.
+    let protected = std::fs::File::create(songs.folder.join("probe")).is_err();
+    let done = protected.then(|| songs.rename(&songs.ids[..1], false).ok());
+    allow(0o755);
+    if let Some(done) = done {
+        assert_ne!(done[0]["problem"], Value::Null);
+        assert_eq!(done[0]["to"], done[0]["from"]);
+    }
+    songs.s.shut_down();
+}
+
+#[test]
 fn renaming_many_starts_only_if_all_are_known() {
     let songs = Songs::new();
     let ids = [songs.ids[0].clone(), json!(999_999)];
@@ -1111,6 +1142,8 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
     let ids = json!({ "tracks": [track] });
     let into = json!({ "tracks": [track], "folder": "" });
     let put = json!({ "folder": "Songs", "name": "x.wav", "size": 5 });
+    let names =
+        |dry_run: bool| json!({ "tracks": [track], "pattern": "{title}", "dry_run": dry_run });
     for (method, path, body) in [
         ("GET", format!("/tracks/{track}"), Value::Null),
         ("GET", format!("/tracks/{track}/audio"), Value::Null),
@@ -1119,6 +1152,8 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
         ("PUT", format!("/tracks/{track}/tags"), json!({ "title": "x" })),
         ("PUT", format!("/tracks/{track}/name"), json!({ "name": "x.wav" })),
         ("POST", "/tracks/trash".into(), ids.clone()),
+        ("POST", "/tracks/names".into(), names(true)),
+        ("POST", "/tracks/names".into(), names(false)),
         ("POST", "/tracks/move".into(), into),
         ("POST", "/folders/rename".into(), json!({ "from": "Songs", "to": "Mine" })),
         ("POST", "/folders/delete".into(), json!({ "path": "Songs", "tracks": true })),
