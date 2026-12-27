@@ -1936,4 +1936,12 @@ Motor copiado, el mismo día, en un Mac con Apple Silicon:
 - Decodificar y analizar una canción tarda unos 0,5 s.
 - Memoria máxima del proceso con seis canciones distintas, de hasta 8 minutos: 29 MB en Linux, estable al repetirlas. En macOS crecía unos 10 MB por canción, porque el sistema retiene los bloques liberados de tamaños distintos. Reservar siempre el mismo tamaño lo deja en 30 MB.
 
-La prueba real se anota en la tarea 9.
+Prueba real, el mismo día y en el mismo Mac: una biblioteca de la versión 0.5.0 con 52 archivos (13 canciones en cuatro carpetas), una estación, dos playlists y un cue corregido a mano, abierta con la versión nueva y un hilo de análisis.
+
+- La migración conserva canciones, cues, playlists y usuarios. En la estación solo cambia su registro de lo que va sonando.
+- Los 52 archivos obtienen BPM y tonalidad en 26 s mientras la estación emite. Las copias de una misma canción dan el mismo resultado.
+- La emisión MP3 no se corta en 60 s de escucha: espera máxima entre datos de 0,15 s y ningún silencio de más de 1,5 s.
+- Memoria máxima del servidor: 62 MB, con 50 MB en el primer análisis de la 0.5.0.
+- Buscar la siguiente canción pendiente en una biblioteca de 50 000 tarda 9 ms en el peor caso, así que no se añade un índice.
+
+No se probó en una Raspberry Pi 4. `cargo deny` se comprueba en la integración continua, porque no está instalado en ese Mac; la rama no añade paquetes nuevos a `Cargo.lock`.
