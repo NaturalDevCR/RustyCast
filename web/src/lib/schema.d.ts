@@ -1616,6 +1616,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/names/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give files back the names they had before renaming many. Those that have changed since then, or
+         *     whose old name is taken, say why and stop no others.
+         */
+        post: operations["library_undo_names"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/purge": {
         parameters: {
             query?: never;
@@ -3644,6 +3664,13 @@ export interface components {
             from: string;
             to: string;
         };
+        /** @description One that was renamed, as `rename_tracks` told it. */
+        Renamed: {
+            from: string;
+            to: string;
+            /** Format: int64 */
+            track: number;
+        };
         RequestSettings: {
             /** @default false */
             enabled: boolean;
@@ -4197,6 +4224,10 @@ export interface components {
         };
         /** @enum {string} */
         TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration";
+        UndoNames: {
+            /** @description As `/tracks/names` answered them. */
+            names: components["schemas"]["Renamed"][];
+        };
         /** @description An entry of the upcoming queue. */
         UpcomingTrack: {
             artist: string;
@@ -7143,6 +7174,29 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["NewNames"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewName"][];
+                };
+            };
+        };
+    };
+    library_undo_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoNames"];
             };
         };
         responses: {

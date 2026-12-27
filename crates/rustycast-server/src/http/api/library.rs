@@ -29,6 +29,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(set_cue))
         .routes(routes!(rename))
         .routes(routes!(rename_many))
+        .routes(routes!(undo_names))
         .routes(routes!(waveform))
         .routes(routes!(audio))
         .merge(
@@ -272,6 +273,29 @@ async fn rename_many(
     let detail = format!("{} tracks: {}", tracks.len(), body.pattern);
     change(app, auth, tracks.clone(), "track.rename", detail, move |a| {
         library::rename_tracks(a, &tracks, &pattern, first, false).map(Json)
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct UndoNames {
+    /// As `/tracks/names` answered them.
+    names: Vec<library::Renamed>,
+}
+
+/// Give files back the names they had before renaming many. Those that have changed since then, or
+/// whose old name is taken, say why and stop no others.
+#[utoipa::path(post, path = "/tracks/names/undo", tag = "library",
+    responses((status = OK, body = Vec<library::NewName>)))]
+async fn undo_names(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<UndoNames>,
+) -> ApiResult<Json<Vec<library::NewName>>> {
+    let tracks = TrackIds { tracks: body.names.iter().map(|n| n.track).collect() }.check()?;
+    let detail = format!("{} tracks: undo", tracks.len());
+    change(app, auth, tracks, "track.rename", detail, move |a| {
+        Ok(Json(library::undo_names(a, &body.names)))
     })
     .await
 }

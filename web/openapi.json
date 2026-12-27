@@ -4183,6 +4183,39 @@
         }
       }
     },
+    "/api/v1/tracks/names/undo": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Give files back the names they had before renaming many. Those that have changed since then, or\nwhose old name is taken, say why and stop no others.",
+        "operationId": "library_undo_names",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NewName"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/purge": {
       "post": {
         "tags": [
@@ -9070,6 +9103,27 @@
           }
         }
       },
+      "Renamed": {
+        "type": "object",
+        "description": "One that was renamed, as `rename_tracks` told it.",
+        "required": [
+          "track",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "RequestSettings": {
         "type": "object",
         "properties": {
@@ -10459,6 +10513,21 @@
           "added",
           "duration"
         ]
+      },
+      "UndoNames": {
+        "type": "object",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Renamed"
+            },
+            "description": "As `/tracks/names` answered them."
+          }
+        }
       },
       "UpcomingTrack": {
         "type": "object",

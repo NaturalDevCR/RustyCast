@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rustycast_downloads::naming::{Names, Pattern, PatternError};
 use rustycast_media::{Artwork, Support, TagEdit, Tags, support};
 use rustycast_store::{Track, now};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::scan::refresh_tags;
@@ -367,6 +367,59 @@ pub fn rename_tracks(
         names.push(NewName { track: id, from, to, problem });
     }
     Ok(names)
+}
+
+/// One that was renamed, as `rename_tracks` told it.
+#[derive(Clone, Debug, Deserialize, ToSchema)]
+pub struct Renamed {
+    pub track: i64,
+    pub from: String,
+    pub to: String,
+}
+
+/// Gives files back the names they had before. One that cannot have it stops no others.
+pub fn undo_names(app: &App, done: &[Renamed]) -> Vec<NewName> {
+    let _files = lock(&app.files);
+    // The last first: some names were only free thanks to the one before.
+    let mut names: Vec<NewName> = done
+        .iter()
+        .rev()
+        .map(|one| {
+            let undone = if one.from == one.to { Ok(()) } else { undo_name(app, one) };
+            let problem = undone.err().map(|e| e.message);
+            let to = if problem.is_some() { &one.to } else { &one.from };
+            NewName { track: one.track, from: one.to.clone(), to: to.clone(), problem }
+        })
+        .collect();
+    names.reverse();
+    names
+}
+
+fn undo_name(app: &App, one: &Renamed) -> ApiResult<()> {
+    let track = app.store.track(one.track)?;
+    if track.path != one.to {
+        return Err(ApiError::conflict("the file has changed since then"));
+    }
+    writable(&track)?;
+    identity(&app.config.media_dir.join(&track.path)).ok_or_else(unavailable)?;
+    // Not `clean_path`: a file that was copied here by hand may be called what nobody could type.
+    // The folder has to be written like the current one, so nothing leads out of it.
+    let (folder, old) = track.path.rsplit_once('/').map_or(("", &*track.path), |(f, n)| (f, n));
+    let name = one.from.rsplit('/').next().unwrap_or_default();
+    let beside = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+    let extension = |n: &str| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if one.from != beside
+        || name.starts_with('.')
+        || name.chars().any(char::is_control)
+        || extension(name) != extension(old)
+    {
+        return Err(ApiError::invalid(format!("`{}` cannot be used as a name", one.from)));
+    }
+    // A missing file keeps its name.
+    if app.store.track_by_path(&one.from)?.is_some() {
+        return Err(std::io::Error::from(io::ErrorKind::AlreadyExists).into());
+    }
+    put(app, &track, &one.from)
 }
 
 /// Where a deleted track waits. The database keeps the original place in front of it.

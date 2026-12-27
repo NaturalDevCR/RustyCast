@@ -36,6 +36,7 @@ export const messages: Record<string, string> = {
   'there is nothing to name the file after': 'No hay nada con qué nombrar el archivo',
   'the file of `{}` no longer exists': 'El archivo de «{}» ya no existe',
   'the file is not available': 'El archivo no está disponible',
+  'the file has changed since then': 'El archivo ha cambiado desde entonces',
   'files can have up to 4 GB': 'Los archivos pueden tener hasta 4 GB',
   'continue at {}': 'La subida debe continuar en el byte {}',
   'more data than announced': 'Llegaron más datos de los anunciados',

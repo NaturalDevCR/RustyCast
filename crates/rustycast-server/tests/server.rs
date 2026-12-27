@@ -318,6 +318,7 @@ fn accounts_sessions_and_roles() {
             json!({ "tracks": [], "pattern": "{title}", "dry_run": false }),
             [false, false, true, false],
         ),
+        ("POST", "/tracks/names/undo".into(), json!({ "names": [] }), [false, false, true, false]),
         ("GET", format!("/stations/{id}/access"), Value::Null, [false; 4]),
         ("GET", "/users".into(), Value::Null, [false; 4]),
         ("GET", "/settings".into(), Value::Null, [false; 4]),
@@ -1099,6 +1100,141 @@ fn a_file_that_fails_to_be_renamed_keeps_its_name() {
     songs.s.shut_down();
 }
 
+impl Songs {
+    fn undo(&self, names: &Value) -> Value {
+        let body = json!({ "names": names });
+        self.s.api(&self.admin, "POST", "/tracks/names/undo", body).ok()
+    }
+
+    fn path(&self, id: &Value) -> Value {
+        let path = format!("/tracks/{id}");
+        self.s.api(&self.admin, "GET", &path, Value::Null).ok()["path"].clone()
+    }
+
+    fn holds(&self, name: &str) -> bool {
+        std::fs::read_dir(&self.folder).unwrap().any(|e| e.unwrap().file_name() == name)
+    }
+}
+
+/// What an undo answers for one entry that stayed.
+fn stayed(entry: &Value, problem: &str) -> Value {
+    let (track, to) = (&entry["track"], &entry["to"]);
+    json!({ "track": track, "from": to, "to": to, "problem": problem })
+}
+
+#[test]
+fn renaming_many_can_be_undone() {
+    let songs = Songs::new();
+    // Copied by hand, with a name that nobody could type in the panel.
+    let odd = songs.folder.join("Who is it?.wav");
+    std::fs::rename(songs.folder.join("Artist 1 - Song 1.wav"), odd).unwrap();
+    songs.s.wait("the new name", || songs.path(&songs.ids[1]) == "Songs/Who is it?.wav");
+    songs.title(&songs.ids[0], "First");
+    songs.renamed(&songs.ids[..1]);
+    // The second gets the name that the first leaves.
+    songs.title(&songs.ids[0], "Second");
+    songs.title(&songs.ids[1], "First");
+    let done = songs.renamed(&songs.ids[..2]);
+    assert_eq!(done[1]["to"], "Songs/First.wav");
+
+    let back = songs.undo(&done);
+    for i in 0..2 {
+        let (before, after) = (&done[i], &back[i]);
+        assert_eq!(
+            after,
+            &json!({ "track": before["track"], "from": before["to"], "to": before["from"],
+                "problem": null })
+        );
+        assert_eq!(songs.path(&songs.ids[i]), before["from"]);
+    }
+    assert!(songs.holds("Who is it?.wav") && songs.holds("First.wav") && songs.files() == 6);
+    // Nothing to do for one that kept its name.
+    let same = json!([{ "track": songs.ids[2], "from": "Songs/x.wav", "to": "Songs/x.wav" }]);
+    assert_eq!(songs.undo(&same)[0]["problem"], Value::Null);
+    let log = songs.s.api(&songs.admin, "GET", "/audit", Value::Null).ok().to_string();
+    assert!(log.contains("2 tracks: undo"), "{log}");
+    songs.s.shut_down();
+}
+
+#[test]
+fn what_has_changed_since_is_not_undone() {
+    let songs = Songs::new();
+    for (i, id) in songs.ids.iter().enumerate() {
+        songs.title(id, &format!("New {i}"));
+    }
+    let mut done = songs.renamed(&songs.ids).as_array().unwrap().clone();
+    let api = |method: &str, path: &str, body: Value| {
+        songs.s.api(&songs.admin, method, path, body).ok();
+    };
+    let moved = json!({ "tracks": [songs.ids[1]], "folder": "Other" });
+    api("POST", "/tracks/move", moved);
+    api("POST", "/tracks/trash", json!({ "tracks": [songs.ids[2]] }));
+    std::fs::write(songs.folder.join("Artist 3 - Song 3.wav"), "somebody else").unwrap();
+    // Renamed again, to the old name of another one, and then lost.
+    let ghost = json!({ "name": "Artist 5 - Song 5.wav" });
+    api("PUT", &format!("/tracks/{}/name", songs.ids[0]), ghost);
+    std::fs::remove_file(songs.folder.join("Artist 5 - Song 5.wav")).unwrap();
+    songs.s.wait("the file to be missed", || {
+        let path = format!("/tracks/{}", songs.ids[0]);
+        songs.s.api(&songs.admin, "GET", &path, Value::Null).ok()["missing"] == true
+    });
+    done.push(json!({ "track": 999_999, "from": "Songs/a.wav", "to": "Songs/b.wav" }));
+
+    let back = songs.undo(&json!(done));
+    let changed = "the file has changed since then";
+    let taken = "a file with this name already exists";
+    for (i, problem) in [(0, changed), (1, changed), (2, changed), (3, taken), (5, taken)] {
+        assert_eq!(back[i], stayed(&done[i], problem), "{i}");
+    }
+    assert_eq!(back[6], stayed(&done[6], "not found"));
+    assert_eq!(back[4]["problem"], Value::Null);
+    assert_eq!(songs.path(&songs.ids[4]), "Songs/Artist 4 - Song 4.wav");
+    assert_eq!(songs.path(&songs.ids[3]), "Songs/New 3.wav");
+    let other = std::fs::read(songs.folder.join("Artist 3 - Song 3.wav")).unwrap();
+    assert_eq!(other, b"somebody else");
+    songs.s.shut_down();
+}
+
+#[test]
+fn an_undo_cannot_leave_the_folder() {
+    let songs = Songs::new();
+    let id = &songs.ids[0];
+    let outside = songs.s.dir.path().join("outside.wav").to_str().unwrap().to_owned();
+    let refused = |current: &str, names: &[&str]| {
+        for name in names {
+            let entry = json!({ "track": id, "from": name, "to": current });
+            let problem = format!("`{name}` cannot be used as a name");
+            assert_eq!(songs.undo(&json!([entry]))[0], stayed(&entry, &problem), "{name:?}");
+            assert_eq!(songs.path(id), current);
+        }
+    };
+    refused(
+        "Songs/Artist 0 - Song 0.wav",
+        &[
+            "../x.wav",
+            "Songs/../x.wav",
+            "Songs/../../x.wav",
+            "x.wav",
+            "/Songs/x.wav",
+            "Songs/a/x.wav",
+            "Songs/.x.wav",
+            "Songs/x.mp3",
+            "Songs/x",
+            "Songs/",
+            "Songs/a .wav",
+            "Songs/a
+.wav",
+            &outside,
+        ],
+    );
+    // In the main folder, where a name in front of a slash is not expected either.
+    let top = json!({ "tracks": [id], "folder": "" });
+    songs.s.api(&songs.admin, "POST", "/tracks/move", top).ok();
+    refused("Artist 0 - Song 0.wav", &["../x.wav", "/x.wav", "..", "Songs/x.wav", &outside]);
+    assert!(!songs.s.dir.path().join("outside.wav").exists());
+    songs.s.shut_down();
+}
+
 #[test]
 fn renaming_many_starts_only_if_all_are_known() {
     let songs = Songs::new();
@@ -1144,6 +1280,7 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
     let put = json!({ "folder": "Songs", "name": "x.wav", "size": 5 });
     let names =
         |dry_run: bool| json!({ "tracks": [track], "pattern": "{title}", "dry_run": dry_run });
+    let undo = json!({ "names": [{ "track": track, "from": "Songs/a.wav", "to": "Songs/b.wav" }] });
     for (method, path, body) in [
         ("GET", format!("/tracks/{track}"), Value::Null),
         ("GET", format!("/tracks/{track}/audio"), Value::Null),
@@ -1154,6 +1291,7 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
         ("POST", "/tracks/trash".into(), ids.clone()),
         ("POST", "/tracks/names".into(), names(true)),
         ("POST", "/tracks/names".into(), names(false)),
+        ("POST", "/tracks/names/undo".into(), undo),
         ("POST", "/tracks/move".into(), into),
         ("POST", "/folders/rename".into(), json!({ "from": "Songs", "to": "Mine" })),
         ("POST", "/folders/delete".into(), json!({ "path": "Songs", "tracks": true })),
