@@ -22,7 +22,7 @@ Las de la [fase 2](2026-12-27-downloader-phase-2-downloads.md).
 
 ## Tareas
 
-- [ ] **1. Datos**: tablas, carpeta que se mueve, reglas de carpeta que se conservan. Pruebas del almacén.
-- [ ] **2. Comprobación y API**: `GET`/`POST /downloads/watches`, `PATCH`/`DELETE /downloads/watches/{id}`, `POST …/check`. Pruebas: canción nueva que llega sola a la emisora, lista vacía, permisos perdidos, hacerse cargo, incompleta, módulo desinstalado.
-- [ ] **3. Panel**: pestaña **Vigiladas** y formulario. Prueba de extremo a extremo.
+- [x] **1. Datos**: tablas, carpeta que se mueve, reglas de carpeta que se conservan. Pruebas del almacén.
+- [x] **2. Comprobación y API**: `GET`/`POST /downloads/watches`, `PATCH`/`DELETE /downloads/watches/{id}`, `POST …/check`. Pruebas: canción nueva que llega sola a la emisora, lista vacía, permisos perdidos, hacerse cargo, incompleta, módulo desinstalado.
+- [x] **3. Panel**: pestaña **Vigiladas** y formulario. Prueba de extremo a extremo.
 - [ ] **4. Documentación y prueba real.**

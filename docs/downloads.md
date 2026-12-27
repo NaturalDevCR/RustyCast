@@ -77,6 +77,28 @@ If three downloads in a row fail because a site has changed or refuses, the pane
 
 The history is deleted after the **Days of history** in Administration > Server, like the other histories.
 
+### Watching playlists
+
+A watched playlist downloads the songs that are added to it by themselves. Paste its link, choose **Search** and then **Watch**.
+
+- Choose whether to download the songs that are in it now, or only those that are added later.
+- RustyCast looks for new ones every 6 or 12 hours, every day or every week. It can be up to an hour late. **Check now** does not wait.
+- Each watched playlist has its own format, quality, folder and playlist of a station. If its songs have a folder of their own, that keeps its name even if the playlist gets another one.
+- **With a playlist of a station, new songs can go on air without anybody having listened to them.** Only do this with playlists whose owner you trust.
+
+What it does with songs:
+
+- It only adds. A song that leaves the playlist stays in the library.
+- It remembers every song that it has seen. What you delete from the library, cancel, or what failed does not come back by itself. You can try it again from the history.
+- A song that is in the library already is only added to the playlist of the station.
+- Songs of Spotify and Deezer that are not certain wait under **To choose**.
+
+**Watched** shows them all, with the last and the next look. If a playlist is empty or cannot be read, that counts as a mistake, and nothing changes. The next look then is as usual, or in an hour if only the connection failed.
+
+**Incomplete** means that only the first 100 songs of a playlist of Spotify can be read. New ones are usually added at the end, so they can be missed. Watch a playlist of up to 100 songs, or one of Deezer or YouTube.
+
+A watched playlist acts with the permissions of the account that created it. If that account is deleted, is not a manager any more, or loses the folder or the station, the playlist is paused and says why. An administrator can **take over** any of them. Playlists of other sites can only be watched by administrators.
+
 ### Settings
 
 They are under Administration > Modules, and only for administrators.
@@ -95,7 +117,7 @@ yt-dlp knows many more sites. If you allow them, administrators can use their li
 
 - **Managers** download into the folders that their stations may use, and see the downloads there. A new folder at the top level belongs to their stations.
 - **Operators and viewers** do not see the page.
-- **API keys** with the role `manager` or `admin` can download too. They have no remembered options and send all of them.
+- **API keys** with the role `manager` or `admin` can download too. They have no remembered options and send all of them. They cannot create watched playlists, because those act for an account.
 
 ## What it installs
 
@@ -177,7 +199,7 @@ An FFmpeg of the system is updated with the system. If you install one later, th
 
 If a tool is missing or does not work, the page says so and offers **Repair**. It gets the newest version of what is missing or damaged, and leaves the rest as it is. Cookies stay.
 
-**Remove module** cancels the downloads and deletes the tools, the cookies and the settings of the module. Your music stays, and so does the history of downloads. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
+**Remove module** cancels the downloads and deletes the tools, the cookies and the settings of the module. Your music stays, and so does the history of downloads. Watched playlists rest until you install the module again. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
 
 ## Cookies
 

@@ -449,7 +449,7 @@ async function download() {
   await form.getByLabel('Add to playlist').selectOption('Day')
   await expect(form.getByText('New songs can go on air')).toBeVisible()
   await form.getByRole('button', { name: 'Watch playlist' }).click()
-  await expect(page.getByText('1 songs seen')).toBeVisible()
+  await expect(page.getByText('Songs seen: 1')).toBeVisible()
   await button('Check now: Catalogue of 1').click()
   await button('Pause: Catalogue of 1').click()
   await expect(page.getByText('Paused', { exact: true })).toBeVisible()

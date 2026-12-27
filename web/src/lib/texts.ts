@@ -1278,7 +1278,7 @@ export const texts = {
     'Only the first songs of this playlist can be read. New ones are usually added at the end, so they can be missed.',
     'Solo se pueden leer las primeras canciones de esta lista. Las nuevas suelen añadirse al final, así que podrían no verse.',
   ],
-  'watch.songs': ['{n} songs seen', '{n} canciones vistas'],
+  'watch.songs': ['Songs seen: {n}', 'Canciones vistas: {n}'],
   'watch.times': ['last {last}, next {next}', 'última {last}, próxima {next}'],
   'watch.checking': ['Looking for new songs…', 'Buscando canciones nuevas…'],
   'watch.check': ['Check now', 'Comprobar ahora'],
