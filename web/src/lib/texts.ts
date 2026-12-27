@@ -970,8 +970,8 @@ export const texts = {
 
   'module.downloader': ['Downloader', 'Descargador'],
   'module.help': [
-    'Downloads music into your library with yt-dlp. For now, this page installs its tools.',
-    'Descarga música a tu biblioteca con yt-dlp. Por ahora, esta página instala sus herramientas.',
+    'Downloads music into your library with yt-dlp.',
+    'Descarga música a tu biblioteca con yt-dlp.',
   ],
   'module.install': ['Install', 'Instalar'],
   'module.install_ask': [
@@ -1035,8 +1035,13 @@ export const texts = {
   ],
   'module.wait': ['Seconds between downloads', 'Segundos entre descargas'],
   'module.wait.help': [
-    'From 0 to 300. A break keeps sites from refusing this server.',
-    'De 0 a 300. Una pausa evita que los sitios bloqueen este servidor.',
+    'From 0 to 300. A break makes it less likely that sites refuse this server. 10 is a good value for YouTube.',
+    'De 0 a 300. Una pausa hace menos probable que los sitios bloqueen este servidor. 10 va bien para YouTube.',
+  ],
+  'module.hourly': ['Songs per hour from each site', 'Canciones por hora de cada sitio'],
+  'module.hourly.help': [
+    'From 0 to 2000. 0 is without a limit. Without an account, YouTube refuses after about 300.',
+    'De 0 a 2000. 0 es sin límite. Sin cuenta, YouTube bloquea a partir de unas 300.',
   ],
   'module.other_sites': ['Allow other sites', 'Permitir otros sitios'],
   'module.other_sites.help': [
@@ -1339,6 +1344,10 @@ export const texts = {
   'downloads.blocked': [
     '{site} wants no more requests from this server. Its downloads go on at {time}.',
     '{site}: no se aceptan más solicitudes de este servidor. Sus descargas siguen a las {time}.',
+  ],
+  'downloads.limited': [
+    '{site} has reached the limit of songs per hour. Its downloads go on at {time}.',
+    '{site}: se alcanzó el límite de canciones por hora. Sus descargas siguen a las {time}.',
   ],
   'downloads.site.youtube': ['YouTube', 'YouTube'],
   'downloads.site.soundcloud': ['SoundCloud', 'SoundCloud'],

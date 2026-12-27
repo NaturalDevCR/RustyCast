@@ -10,6 +10,7 @@ use rustycast_downloads::song::Song;
 use rustycast_downloads::tools::Toolbox;
 use rustycast_downloads::{deezer, spotify, ytdlp, ytmusic};
 
+use super::queue::breathe;
 use super::song::with_account;
 use crate::app::App;
 
@@ -75,6 +76,7 @@ pub(super) fn find(
             Some(Failure::new(kind, e.message))
         }
     };
+    breathe(app, cancelled)?;
     let videos = with_account(app, Source::Youtube, tools, cancelled, &mut |session| {
         ytdlp::search(session, words, VIDEOS)
     })?;

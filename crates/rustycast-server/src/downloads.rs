@@ -76,6 +76,9 @@ pub struct DownloadSettings {
     /// Seconds between two downloads.
     #[schema(maximum = 300)]
     pub wait: u32,
+    /// Downloads within an hour from the same site. 0: as many as possible.
+    #[schema(maximum = 2000)]
+    pub hourly: u32,
     /// Administrators may use all sites that yt-dlp knows.
     pub other_sites: bool,
 }
@@ -90,6 +93,9 @@ pub struct NewDownloadSettings {
     /// Seconds between two downloads.
     #[schema(maximum = 300)]
     pub wait: Option<u32>,
+    /// Downloads within an hour from the same site. 0: as many as possible.
+    #[schema(maximum = 2000)]
+    pub hourly: Option<u32>,
     /// Administrators may use all sites that yt-dlp knows.
     pub other_sites: Option<bool>,
 }
@@ -98,9 +104,10 @@ impl NewDownloadSettings {
     pub fn check(&self) -> ApiResult<()> {
         if self.parallel.is_some_and(|n| !(1..=4).contains(&n))
             || self.wait.is_some_and(|w| w > 300)
+            || self.hourly.is_some_and(|n| n > 2000)
         {
             return Err(ApiError::invalid(
-                "1 to 4 downloads at once, and up to 300 seconds between them",
+                "1 to 4 downloads at once, up to 300 seconds between them, and up to 2000 in an hour",
             ));
         }
         Ok(())
@@ -109,7 +116,9 @@ impl NewDownloadSettings {
 
 impl Default for DownloadSettings {
     fn default() -> Self {
-        Self { parallel: 1, wait: 3, other_sites: false }
+        // YouTube refuses after about 300 videos in an hour without an account, and yt-dlp advises
+        // 5 to 10 seconds between them.
+        Self { parallel: 1, wait: 10, hourly: 150, other_sites: false }
     }
 }
 
@@ -703,6 +712,7 @@ pub fn set_settings(app: &Arc<App>, new: NewDownloadSettings) -> ApiResult<Downl
         let settings = &mut s.settings;
         settings.parallel = new.parallel.unwrap_or(settings.parallel);
         settings.wait = new.wait.unwrap_or(settings.wait);
+        settings.hourly = new.hourly.unwrap_or(settings.hourly);
         settings.other_sites = new.other_sites.unwrap_or(settings.other_sites);
     })?;
     announce(app);

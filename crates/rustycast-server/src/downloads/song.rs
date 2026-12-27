@@ -17,7 +17,7 @@ use rustycast_store::{Batch, Download, DownloadState, StoreError};
 
 use super::find::{Found, complete, find};
 use super::import::{add_to_playlist, import, square};
-use super::queue::{ATTEMPTS, progress, tell};
+use super::queue::{ATTEMPTS, breathe, progress, tell};
 use crate::app::App;
 use crate::library::free_space;
 
@@ -245,7 +245,8 @@ pub(super) fn download(
 
     if download.song.source.is_catalogue() {
         download.song = complete(app, download.song, &cancelled)?;
-        if target.source.is_catalogue() {
+        let searched = target.source.is_catalogue();
+        if searched {
             let last = download.attempts >= ATTEMPTS;
             target = match find(app, tools, &download.song, last, &cancelled)? {
                 Found::Song(song) => *song,
@@ -262,6 +263,9 @@ pub(super) fn download(
             app.store.add_track_source(track, source, &download.song.id).map_err(not_stored)?;
             add_to_playlist(app, options.playlist, track);
             return Ok(Outcome::Skipped { track, asked: true });
+        }
+        if searched {
+            breathe(app, &cancelled)?;
         }
     }
 

@@ -140,8 +140,8 @@ export const messages: Record<string, string> = {
   'choose at least one event': 'Elige al menos un evento',
   'requests with a session need the header `{}`':
     'Las solicitudes con sesión necesitan el encabezado «{}»',
-  '1 to 4 downloads at once, and up to 300 seconds between them':
-    'De 1 a 4 descargas a la vez y hasta 300 segundos entre ellas',
+  '1 to 4 downloads at once, up to 300 seconds between them, and up to 2000 in an hour':
+    'De 1 a 4 descargas a la vez, hasta 300 segundos entre ellas y hasta 2000 por hora',
   'the quality must be 128, 192, 256 or 320': 'La calidad debe ser 128, 192, 256 o 320',
   'API keys have to send all options': 'Las claves de API deben enviar todas las opciones',
   'choose at least one song': 'Elige al menos una canción',

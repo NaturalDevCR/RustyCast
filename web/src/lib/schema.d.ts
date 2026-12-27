@@ -2064,7 +2064,7 @@ export interface components {
              */
             watch?: number | null;
         };
-        /** @description A site that is left alone because it wants no more requests. */
+        /** @description A site that is left alone for a while. */
         Blocked: {
             source: components["schemas"]["DownloadSource"];
             /** Format: int64 */
@@ -2229,7 +2229,10 @@ export interface components {
         /** @enum {string} */
         DownloadFormat: "original" | "mp3" | "m4a" | "opus" | "ogg" | "flac";
         DownloadList: components["schemas"]["DownloadPage"] & {
+            /** @description The sites that want no more requests. */
             blocked: components["schemas"]["Blocked"][];
+            /** @description The sites that have reached the limit for an hour. */
+            limited: components["schemas"]["Blocked"][];
             /** @description The last options of whoever asks. */
             options: components["schemas"]["DownloadOptions"];
             /** @description Whoever asks may use other sites than the known ones. */
@@ -2280,6 +2283,12 @@ export interface components {
         /** @description How the queue works. */
         DownloadSettings: {
             /**
+             * Format: int32
+             * @description Downloads within an hour from the same site. 0: as many as possible.
+             * @default 150
+             */
+            hourly: number;
+            /**
              * @description Administrators may use all sites that yt-dlp knows.
              * @default false
              */
@@ -2293,7 +2302,7 @@ export interface components {
             /**
              * Format: int32
              * @description Seconds between two downloads.
-             * @default 3
+             * @default 10
              */
             wait: number;
         };
@@ -3110,6 +3119,12 @@ export interface components {
         };
         /** @description Changes to [`DownloadSettings`]. What is left out stays as it is. */
         NewDownloadSettings: {
+            /**
+             * Format: int32
+             * @description Downloads within an hour from the same site. 0: as many as possible.
+             * @default null
+             */
+            hourly: number | null;
             /**
              * @description Administrators may use all sites that yt-dlp knows.
              * @default null

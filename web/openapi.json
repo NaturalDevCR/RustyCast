@@ -5351,7 +5351,7 @@
       },
       "Blocked": {
         "type": "object",
-        "description": "A site that is left alone because it wants no more requests.",
+        "description": "A site that is left alone for a while.",
         "required": [
           "source",
           "until"
@@ -5850,6 +5850,7 @@
             "required": [
               "progress",
               "blocked",
+              "limited",
               "options",
               "other_sites"
             ],
@@ -5858,7 +5859,15 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/Blocked"
-                }
+                },
+                "description": "The sites that want no more requests."
+              },
+              "limited": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Blocked"
+                },
+                "description": "The sites that have reached the limit for an hour."
               },
               "options": {
                 "$ref": "#/components/schemas/DownloadOptions",
@@ -5966,6 +5975,14 @@
         "type": "object",
         "description": "How the queue works.",
         "properties": {
+          "hourly": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Downloads within an hour from the same site. 0: as many as possible.",
+            "default": 150,
+            "maximum": 2000,
+            "minimum": 0
+          },
           "other_sites": {
             "type": "boolean",
             "description": "Administrators may use all sites that yt-dlp knows.",
@@ -5983,7 +6000,7 @@
             "type": "integer",
             "format": "int32",
             "description": "Seconds between two downloads.",
-            "default": 3,
+            "default": 10,
             "maximum": 300,
             "minimum": 0
           }
@@ -7687,6 +7704,17 @@
         "type": "object",
         "description": "Changes to [`DownloadSettings`]. What is left out stays as it is.",
         "properties": {
+          "hourly": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Downloads within an hour from the same site. 0: as many as possible.",
+            "default": null,
+            "maximum": 2000,
+            "minimum": 0
+          },
           "other_sites": {
             "type": [
               "boolean",

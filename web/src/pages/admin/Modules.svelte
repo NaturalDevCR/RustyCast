@@ -367,6 +367,16 @@
               oninput={(e) => edit({ wait: Math.round(e.currentTarget.valueAsNumber || 0) })}
             />
           </Field>
+          <Field label={t('module.hourly')} hint={t('module.hourly.help')}>
+            <input
+              class="input"
+              type="number"
+              min="0"
+              max="2000"
+              value={settings.hourly}
+              oninput={(e) => edit({ hourly: Math.round(e.currentTarget.valueAsNumber || 0) })}
+            />
+          </Field>
         </div>
         <label class="flex min-h-10 items-center gap-3">
           <input

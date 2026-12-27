@@ -519,6 +519,22 @@ test('the download module is installed, gets cookies and is removed', async () =
   await expect(button(/^Save$/)).toBeDisabled()
   await download()
 
+  // After the songs of before, there is no room for another one in this hour.
+  await go('Administration')
+  await go('Modules')
+  await expect(page.getByLabel('Songs per hour from each site')).toHaveValue('150')
+  await page.getByLabel('Songs per hour from each site').fill('1')
+  await button(/^Save$/).click()
+  await expect(button(/^Save$/)).toBeDisabled()
+  await go('Downloads')
+  const box = page.getByLabel('Link or name of a song')
+  await box.fill('https://www.youtube.com/watch?v=song0000008')
+  await box.press('Enter')
+  await button('Download (1)').click()
+  await expect(page.getByText('YouTube has reached the limit of songs per hour.')).toBeVisible()
+  await button(/^Cancel all/).click()
+  await expect(page.getByText('YouTube has reached the limit')).toHaveCount(0)
+
   await go('Administration')
   await go('Modules')
   await button('Remove module').click()
@@ -548,7 +564,7 @@ test('the module page answers where the administrator works', async ({ browser }
     busy: false,
     channel: 'stable',
     system_ffmpeg: true,
-    settings: { parallel: 1, wait: 3, other_sites: false },
+    settings: { parallel: 1, wait: 10, hourly: 150, other_sites: false },
     tools: [{ ...kept, waiting: newer, update: newer }],
     problem: { code: 'checksum', message: 'from before' },
     cookies: {
