@@ -1,0 +1,606 @@
+//! What is downloaded, what was, and where tracks come from.
+
+use std::collections::HashMap;
+
+use rusqlite::{OptionalExtension, Row, params};
+use rustycast_downloads::convert::Format;
+use rustycast_downloads::failure::{Failure, FailureKind};
+use rustycast_downloads::link::Source;
+use rustycast_downloads::song::Song;
+use rustycast_scheduler::{artist_key, title_key};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use utoipa::ToSchema;
+
+use crate::db::{Json, Result, found};
+use crate::folders::usable;
+use crate::{Store, now};
+
+/// How songs are downloaded, and where to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadOptions {
+    #[serde(default)]
+    pub format: Format,
+    /// In kbps: 128, 192, 256 or 320. Not used for the original format and for FLAC.
+    #[serde(default = "usual_quality")]
+    #[schema(default = 192)]
+    pub quality: u32,
+    /// Empty for the top level.
+    #[serde(default)]
+    pub folder: String,
+    /// Put an album or playlist into a folder of its own, with its name.
+    #[serde(default)]
+    pub subfolder: bool,
+    /// Also add the songs to this playlist.
+    #[serde(default)]
+    pub playlist: Option<i64>,
+}
+
+fn usual_quality() -> u32 {
+    192
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        let (format, quality) = (Format::default(), usual_quality());
+        Self { format, quality, folder: String::new(), subfolder: false, playlist: None }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadState {
+    Queued,
+    /// Looking for the song on YouTube.
+    Matching,
+    /// Somebody has to say which one it is.
+    NeedsChoice,
+    Downloading,
+    Converting,
+    Done,
+    /// The song was in the library already.
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadView {
+    /// What waits or is being done, in order.
+    #[default]
+    Queue,
+    /// What somebody has to choose.
+    Choice,
+    /// What is over, the latest first.
+    History,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Batch {
+    pub id: i64,
+    /// Of the album or playlist, or what somebody was looking for.
+    pub title: String,
+    pub link: String,
+    pub source: Source,
+    pub options: DownloadOptions,
+    /// Where the files go, with the folder of its own if there is one.
+    pub folder: String,
+    pub created_by: String,
+    pub created_at: i64,
+    /// How many downloads it has, how many of them are over, and how many failed.
+    pub total: i64,
+    pub finished: i64,
+    pub failed: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Download {
+    pub id: i64,
+    pub batch: i64,
+    pub state: DownloadState,
+    pub song: Song,
+    /// What is downloaded for the song, if that is something else.
+    pub choice: Option<Song>,
+    /// What the song could be.
+    pub candidates: Vec<Song>,
+    pub track: Option<i64>,
+    /// Why it failed, or why it waits for another attempt.
+    pub error: Option<FailureKind>,
+    /// The same in the words of the program that failed.
+    pub message: String,
+    pub attempts: i64,
+    /// Not before this moment.
+    pub retry_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    /// Wanted although it is in the library.
+    #[serde(skip)]
+    pub again: bool,
+}
+
+pub struct NewBatch<'a> {
+    pub title: &'a str,
+    pub link: &'a str,
+    pub source: Source,
+    pub options: &'a DownloadOptions,
+    pub folder: &'a str,
+    pub created_by: &'a str,
+}
+
+#[derive(Clone, Debug, Default, Serialize, ToSchema)]
+pub struct DownloadPage {
+    pub downloads: Vec<Download>,
+    /// How many there are without a limit.
+    pub total: i64,
+    /// Those of these downloads.
+    pub batches: Vec<Batch>,
+    /// How many wait or are being done.
+    pub queued: i64,
+    /// How many somebody has to choose.
+    pub choices: i64,
+}
+
+/// What to do next.
+#[derive(Clone, Debug)]
+pub enum Next {
+    Download(Box<Download>),
+    /// Everything waits until this moment. `None`: until something else happens.
+    Wait(Option<i64>),
+    Nothing,
+}
+
+pub(crate) fn name(value: &impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn named<T: DeserializeOwned>(r: &Row, column: &str) -> rusqlite::Result<T> {
+    let text: String = r.get(column)?;
+    serde_json::from_value(serde_json::Value::String(text)).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+const WAITING: &str = "('queued', 'matching', 'downloading', 'converting')";
+const OVER: &str = "('done', 'skipped', 'failed', 'cancelled')";
+
+impl DownloadView {
+    fn condition(self) -> String {
+        match self {
+            Self::Queue => format!("d.state IN {WAITING}"),
+            Self::Choice => "d.state = 'needs_choice'".into(),
+            Self::History => format!("d.state IN {OVER}"),
+        }
+    }
+}
+
+fn download(r: &Row) -> rusqlite::Result<Download> {
+    Ok(Download {
+        id: r.get("id")?,
+        batch: r.get("batch")?,
+        state: named(r, "state")?,
+        song: r.get::<_, Json<_>>("song")?.0,
+        choice: r.get::<_, Option<Json<_>>>("choice")?.map(|j| j.0),
+        candidates: r.get::<_, Json<_>>("candidates")?.0,
+        track: r.get("track")?,
+        error: match r.get::<_, Option<String>>("error")? {
+            Some(_) => Some(named(r, "error")?),
+            None => None,
+        },
+        message: r.get("message")?,
+        attempts: r.get("attempts")?,
+        retry_at: r.get("retry_at")?,
+        finished_at: r.get("finished_at")?,
+        again: r.get("again")?,
+    })
+}
+
+fn batch(r: &Row) -> rusqlite::Result<Batch> {
+    Ok(Batch {
+        id: r.get("id")?,
+        title: r.get("title")?,
+        link: r.get("link")?,
+        source: named(r, "source")?,
+        options: r.get::<_, Json<_>>("options")?.0,
+        folder: r.get("folder")?,
+        created_by: r.get("created_by")?,
+        created_at: r.get("created_at")?,
+        total: r.get("total")?,
+        finished: r.get("finished")?,
+        failed: r.get("failed")?,
+    })
+}
+
+fn batches() -> String {
+    format!(
+        "SELECT t.*, count(d.id) AS total,
+            coalesce(sum(d.state IN {OVER}), 0) AS finished,
+            coalesce(sum(d.state = 'failed'), 0) AS failed
+         FROM download_batch t LEFT JOIN download d ON d.batch = t.id"
+    )
+}
+
+/// SQL that is true if stations may see batch `t`. `?1` holds them in JSON, or nothing for all.
+fn visible() -> String {
+    format!("(?1 IS NULL OR {})", usable("IN (SELECT value FROM json_each(?1))"))
+}
+
+fn stations(limit: Option<&[i64]>) -> Result<Option<String>> {
+    Ok(limit.map(serde_json::to_string).transpose()?)
+}
+
+impl Store {
+    /// The second part of each song: whether it is wanted although it is in the library.
+    pub fn add_downloads(&self, new: &NewBatch, songs: &[(Song, bool)]) -> Result<i64> {
+        self.write(|t| {
+            t.execute(
+                "INSERT INTO download_batch
+                    (title, link, source, options, folder, created_by, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    new.title,
+                    new.link,
+                    name(&new.source),
+                    Json(new.options),
+                    new.folder,
+                    new.created_by,
+                    now()
+                ],
+            )?;
+            let id = t.last_insert_rowid();
+            let mut insert = t.prepare(
+                "INSERT INTO download (batch, position, source, source_id, song, again)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for (position, (song, again)) in songs.iter().enumerate() {
+                insert.execute(params![
+                    id,
+                    position as i64,
+                    name(&song.source),
+                    song.id,
+                    Json(song),
+                    again
+                ])?;
+            }
+            Ok(id)
+        })
+    }
+
+    /// Those that somebody limited to some stations may see.
+    pub fn downloads(
+        &self,
+        view: DownloadView,
+        limit: Option<&[i64]>,
+        count: u32,
+        offset: u32,
+    ) -> Result<DownloadPage> {
+        let (visible, limit) = (visible(), stations(limit)?);
+        self.read(|c| {
+            let number = |view: DownloadView| {
+                let mut s = c.prepare_cached(&format!(
+                    "SELECT count(*) FROM download d JOIN download_batch t ON t.id = d.batch
+                     WHERE {} AND {visible}",
+                    view.condition()
+                ))?;
+                Ok::<i64, rusqlite::Error>(s.query_row([&limit], |r| r.get(0))?)
+            };
+            let (queued, choices) = (number(DownloadView::Queue)?, number(DownloadView::Choice)?);
+            let total = match view {
+                DownloadView::Queue => queued,
+                DownloadView::Choice => choices,
+                DownloadView::History => number(view)?,
+            };
+            let order = match view {
+                DownloadView::History => "d.finished_at DESC, d.id DESC",
+                _ => "d.batch, d.position",
+            };
+            let mut s = c.prepare_cached(&format!(
+                "SELECT d.* FROM download d JOIN download_batch t ON t.id = d.batch
+                 WHERE {} AND {visible} ORDER BY {order} LIMIT ?2 OFFSET ?3",
+                view.condition()
+            ))?;
+            let downloads = s
+                .query_map(params![limit, count, offset], download)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut ids: Vec<i64> = downloads.iter().map(|d| d.batch).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let mut s = c.prepare_cached(&format!(
+                "{} WHERE t.id IN (SELECT value FROM json_each(?1)) GROUP BY t.id ORDER BY t.id",
+                batches()
+            ))?;
+            let batches = s
+                .query_map([serde_json::to_string(&ids)?], batch)?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(DownloadPage { downloads, total, batches, queued, choices })
+        })
+    }
+
+    pub fn download(&self, id: i64) -> Result<Download> {
+        self.read(|c| {
+            let mut s = c.prepare_cached("SELECT * FROM download WHERE id = ?1")?;
+            Ok(s.query_row([id], download).optional()?.ok_or(crate::StoreError::NotFound)?)
+        })
+    }
+
+    pub fn download_batch(&self, id: i64) -> Result<Batch> {
+        self.read(|c| {
+            let sql = format!("{} WHERE t.id = ?1 GROUP BY t.id", batches());
+            let mut s = c.prepare_cached(&sql)?;
+            Ok(s.query_row([id], batch).optional()?.ok_or(crate::StoreError::NotFound)?)
+        })
+    }
+
+    /// Takes the next download out of the queue, in the state `matching`. Those of some sources stay
+    /// where they are for now.
+    pub fn next_download(&self, held: &[Source]) -> Result<Next> {
+        let held = serde_json::to_string(held)?;
+        self.write(|t| {
+            let next = t
+                .query_row(
+                    "SELECT * FROM download WHERE state = 'queued'
+                     AND (retry_at IS NULL OR retry_at <= ?1)
+                     AND source NOT IN (SELECT value FROM json_each(?2))
+                     ORDER BY batch, position LIMIT 1",
+                    params![now(), held],
+                    download,
+                )
+                .optional()?;
+            if let Some(mut next) = next {
+                t.execute("UPDATE download SET state = 'matching' WHERE id = ?1", [next.id])?;
+                next.state = DownloadState::Matching;
+                return Ok(Next::Download(Box::new(next)));
+            }
+            let (waiting, retry_at) = t.query_row(
+                "SELECT count(*), min(retry_at) FILTER (
+                    WHERE source NOT IN (SELECT value FROM json_each(?1)))
+                 FROM download WHERE state = 'queued'",
+                [held],
+                |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
+            )?;
+            Ok(if waiting > 0 { Next::Wait(retry_at) } else { Next::Nothing })
+        })
+    }
+
+    /// What is done with a download now.
+    pub fn set_download_state(&self, id: i64, state: DownloadState) -> Result<()> {
+        self.write(|t| {
+            let sql = "UPDATE download SET state = ?2 WHERE id = ?1";
+            found(t.execute(sql, params![id, name(&state)])?)
+        })
+    }
+
+    /// What is known about the song now, and what is downloaded for it.
+    pub fn set_download_song(&self, id: i64, song: &Song, choice: Option<&Song>) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET song = ?2, choice = ?3 WHERE id = ?1",
+                params![id, Json(song), choice.map(Json)],
+            )?)
+        })
+    }
+
+    /// Ends a download well. `skipped`: the track was there before.
+    pub fn finish_download(&self, id: i64, track: i64, skipped: bool) -> Result<()> {
+        let state = if skipped { DownloadState::Skipped } else { DownloadState::Done };
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET state = ?2, track = ?3, error = NULL, message = '',
+                    retry_at = NULL, candidates = '[]', finished_at = ?4
+                 WHERE id = ?1",
+                params![id, name(&state), track, now()],
+            )?)
+        })
+    }
+
+    pub fn fail_download(&self, id: i64, failure: &Failure) -> Result<()> {
+        let cancelled = failure.kind == FailureKind::Cancelled;
+        let state = if cancelled { DownloadState::Cancelled } else { DownloadState::Failed };
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET state = ?2, error = ?3, message = ?4, retry_at = NULL,
+                    finished_at = ?5 WHERE id = ?1",
+                params![
+                    id,
+                    name(&state),
+                    (!cancelled).then(|| name(&failure.kind)),
+                    if cancelled { "" } else { &failure.message },
+                    now()
+                ],
+            )?)
+        })
+    }
+
+    /// Puts a download back into the queue, not before a moment. With a reason, that counts as an
+    /// attempt if `attempt` says so.
+    pub fn requeue_download(
+        &self,
+        id: i64,
+        why: Option<&Failure>,
+        attempt: bool,
+        retry_at: Option<i64>,
+    ) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET state = 'queued', error = ?2, message = ?3,
+                    attempts = attempts + ?4, retry_at = ?5 WHERE id = ?1",
+                params![
+                    id,
+                    why.map(|w| name(&w.kind)),
+                    why.map_or("", |w| w.message.as_str()),
+                    attempt,
+                    retry_at
+                ],
+            )?)
+        })
+    }
+
+    /// Lets people choose what a song is. `failure` says why nothing was certain.
+    pub fn ask_download(&self, id: i64, candidates: &[Song], failure: &Failure) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET state = 'needs_choice', candidates = ?2, error = ?3,
+                    message = ?4 WHERE id = ?1",
+                params![id, Json(candidates), name(&failure.kind), failure.message],
+            )?)
+        })
+    }
+
+    /// Downloads this for a song that needed a choice, or that had another one.
+    pub fn choose_download(&self, id: i64, choice: &Song) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE download SET state = 'queued', choice = ?2, error = NULL, message = '',
+                    attempts = 0, retry_at = NULL, finished_at = NULL
+                 WHERE id = ?1 AND state IN ('needs_choice', 'failed', 'cancelled')",
+                params![id, Json(choice)],
+            )?)
+        })
+    }
+
+    /// Cancels what waits. What is being done stays, and is returned.
+    pub fn cancel_downloads(&self, which: Which) -> Result<Vec<i64>> {
+        let (condition, id) = which.condition();
+        self.write(|t| {
+            t.execute(
+                &format!(
+                    "UPDATE download SET state = 'cancelled', error = NULL, message = '',
+                        retry_at = NULL, finished_at = ?2
+                     WHERE {condition} AND state IN ('queued', 'needs_choice')"
+                ),
+                params![id, now()],
+            )?;
+            let mut s = t.prepare(&format!(
+                "SELECT id FROM download WHERE {condition}
+                 AND state IN ('matching', 'downloading', 'converting')"
+            ))?;
+            Ok(s.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Puts what failed or was cancelled back into the queue. Tells how many.
+    pub fn retry_downloads(&self, which: Which) -> Result<usize> {
+        let (condition, id) = which.condition();
+        self.write(|t| {
+            Ok(t.execute(
+                &format!(
+                    "UPDATE download SET state = 'queued', error = NULL, message = '',
+                        attempts = 0, retry_at = NULL, finished_at = NULL
+                     WHERE {condition} AND state IN ('failed', 'cancelled')"
+                ),
+                [id],
+            )?)
+        })
+    }
+
+    /// Nothing is being done after a start of the server.
+    pub fn restart_downloads(&self) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE download SET state = 'queued'
+                 WHERE state IN ('matching', 'downloading', 'converting')",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Remembers where a track comes from.
+    pub fn add_track_source(&self, track: i64, source: Source, id: &str) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "INSERT OR IGNORE INTO track_source (source, source_id, track) VALUES (?1, ?2, ?3)",
+                params![name(&source), id, track],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// For each song, a track that is the same: from the same source, or with the same artist and
+    /// title and nearly the same duration. Only among those that some stations may use.
+    pub fn known_songs(&self, songs: &[Song], limit: Option<&[i64]>) -> Result<Vec<Option<i64>>> {
+        type Key = (String, String);
+        let key = |artist: &str, title: &str| (artist_key(artist), title_key(title));
+        let mut wanted: HashMap<Key, Vec<usize>> = HashMap::new();
+        for (i, song) in songs.iter().enumerate() {
+            if !song.artist.is_empty() && !song.title.is_empty() {
+                wanted.entry(key(&song.artist, &song.title)).or_default().push(i);
+            }
+        }
+        let (visible, limit) = (visible(), stations(limit)?);
+        self.read(|c| {
+            let mut known = vec![None; songs.len()];
+            let mut s = c.prepare_cached(&format!(
+                "SELECT t.id FROM track_source o JOIN track t ON t.id = o.track
+                 WHERE o.source = ?2 AND o.source_id = ?3
+                 AND t.missing_since IS NULL AND t.trashed_at IS NULL AND {visible} LIMIT 1"
+            ))?;
+            for (song, known) in songs.iter().zip(&mut known) {
+                *known = s
+                    .query_row(params![limit, name(&song.source), song.id], |r| r.get(0))
+                    .optional()?;
+            }
+            if wanted.is_empty() {
+                return Ok(known);
+            }
+            let mut s = c.prepare_cached(&format!(
+                "SELECT t.id, t.artist, t.title, t.duration FROM track t
+                 WHERE t.missing_since IS NULL AND t.trashed_at IS NULL AND t.artist != ''
+                 AND t.duration IS NOT NULL AND {visible}"
+            ))?;
+            let mut rows = s.query([limit])?;
+            while let Some(r) = rows.next()? {
+                let (artist, title): (String, String) = (r.get(1)?, r.get(2)?);
+                let key = key(&artist, &title);
+                let Some(songs_with_it) = wanted.get(&key) else { continue };
+                let duration: f64 = r.get(3)?;
+                for &i in songs_with_it {
+                    let close = songs[i].duration.is_some_and(|d| (d - duration).abs() <= 5.0);
+                    if close && known[i].is_none() {
+                        known[i] = Some(r.get(0)?);
+                    }
+                }
+            }
+            Ok(known)
+        })
+    }
+
+    /// The last options of an account.
+    pub fn download_preference(&self, user: i64) -> Result<Option<DownloadOptions>> {
+        self.read(|c| {
+            let mut s =
+                c.prepare_cached("SELECT options FROM download_preference WHERE user = ?1")?;
+            Ok(s.query_row([user], |r| r.get::<_, Json<_>>(0)).optional()?.map(|j| j.0))
+        })
+    }
+
+    pub fn set_download_preference(&self, user: i64, options: &DownloadOptions) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "INSERT OR REPLACE INTO download_preference VALUES (?1, ?2)",
+                params![user, Json(options)],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+/// One download or several.
+#[derive(Clone, Copy, Debug)]
+pub enum Which {
+    One(i64),
+    Batch(i64),
+    All,
+}
+
+impl Which {
+    fn condition(self) -> (&'static str, i64) {
+        match self {
+            Self::One(id) => ("id = ?1", id),
+            Self::Batch(id) => ("batch = ?1", id),
+            Self::All => ("?1 = 0", 0),
+        }
+    }
+}
