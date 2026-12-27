@@ -68,7 +68,9 @@ The WebSocket `/api/v1/events`, with the same key, first sends the complete stat
 
 ### Home Assistant
 
-An integration is planned as a project of its own. RustyCast is prepared for it: it announces itself on the network as `_rustycast._tcp.local.`, its identifiers never change, and events make polling unnecessary. Until then, a media player can play the address of a stream, and `rest_command` can use the requests above.
+The [integration for Home Assistant](https://github.com/NaturalDevCR/ha-rustycast) adds a media player for every station, with its moods, playlists and sound presets, sensors, and actions for automations. Any media player in Home Assistant can play the stations. It is installed with HACS and needs RustyCast 0.4.0 or later.
+
+Home Assistant finds the server by itself, because RustyCast announces itself on the network as `_rustycast._tcp.local.`. Create an API key with the role `operator` for it.
 
 ## Webhooks
 

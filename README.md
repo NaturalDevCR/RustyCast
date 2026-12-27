@@ -14,6 +14,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 - **Public page.** A player for every station, with your own background, colors, logo, texts and order, or [your own CSS and JavaScript](docs/public-page.md).
 - **Access.** Block or allow addresses and whole countries, limit listeners, or accept only your own network. Works behind a [reverse proxy](docs/online.md).
 - **Control.** Web panel for computers and phones in English and Spanish, with a language selector, four roles, history as CSV, webhooks, and a documented [REST API](docs/integrations.md#api) with live events.
+- **Home Assistant.** An [integration](https://github.com/NaturalDevCR/ha-rustycast) with a media player for every station, moods, playlists, sensors and actions for automations.
 
 | | |
 | --- | --- |
@@ -58,7 +59,7 @@ Measured on an Apple M4 Pro with 4 stations, all effects on and 60 listeners: 15
 
 This is the first version. Each part has automatic tests, and the installers were tried on Debian 12 and 13 and Ubuntu 24.04. On a real Proxmox server the container was installed successfully. The virtual machine was only tried with simulated Proxmox commands and a real Debian image. A test of 24 hours without a break is still missing. Please [report](https://github.com/NaturalDevCR/RustyCast/issues) what does not work.
 
-Planned: AAC streams and an integration for Home Assistant.
+Planned: AAC streams.
 
 ## More
 
