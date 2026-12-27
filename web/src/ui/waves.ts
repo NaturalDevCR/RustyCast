@@ -19,11 +19,13 @@ export function wave(id: number, fresh = false): Promise<Wave | null> {
 async function load(id: number): Promise<Wave | null> {
   try {
     const params = { path: { track: id } }
-    const [track, answer] = await Promise.all([
-      ok(api.GET('/api/v1/tracks/{track}', { params })),
-      fetch(`/api/v1/tracks/${id}/waveform`),
-    ])
-    const points = answer.ok ? new Uint8Array(await answer.arrayBuffer()) : new Uint8Array()
+    const track = await ok(api.GET('/api/v1/tracks/{track}', { params }))
+    let points = new Uint8Array()
+    // Before its analysis there is none.
+    if (track.duration != null) {
+      const answer = await fetch(`/api/v1/tracks/${id}/waveform`)
+      if (answer.ok) points = new Uint8Array(await answer.arrayBuffer())
+    }
     if (!points.length) cache.delete(id)
     return { points, track }
   } catch {

@@ -19,7 +19,10 @@ const problems: string[] = []
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage()
   page.on('pageerror', (e) => problems.push(e.message))
-  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()))
+  page.on(
+    'console',
+    (m) => m.type() === 'error' && problems.push(`${m.text()} ${m.location().url}`),
+  )
 })
 test.afterEach(() => {
   expect(problems.splice(0)).toEqual([])
