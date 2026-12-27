@@ -2281,6 +2281,12 @@ export interface components {
             folder?: string;
             format?: components["schemas"]["DownloadFormat"];
             /**
+             * @description How the files are named, without the extension: `{n}`, `{artist}`, `{title}`, `{album}`,
+             *     `{year}` and other text. The number is the place among the songs chosen together.
+             * @default {artist} - {title}
+             */
+            name: string;
+            /**
              * Format: int64
              * @description Also add the songs to this playlist.
              */

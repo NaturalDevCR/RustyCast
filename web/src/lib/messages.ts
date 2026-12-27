@@ -158,6 +158,8 @@ export const messages: Record<string, string> = {
   'only an account can watch playlists, not an API key':
     'Solo una cuenta puede vigilar listas, no una clave de API',
   'only playlists can be watched': 'Solo se pueden vigilar listas',
+  'songs of a watched playlist have no number':
+    'Las canciones de una lista vigilada no tienen número',
   'the interval must be 6, 12, 24 or 168 hours': 'El intervalo debe ser de 6, 12, 24 o 168 horas',
   'this playlist is paused': 'Esta lista está en pausa',
   'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',

@@ -127,7 +127,7 @@ fn a_playlist_arrives_in_the_library() {
     // The options are remembered, but not the playlist.
     let options = s.list(&admin, "queue")["options"].clone();
     let expected = json!({ "format": "mp3", "quality": 128, "folder": "Fresh", "subfolder": true,
-        "playlist": null });
+        "playlist": null, "name": "{artist} - {title}" });
     assert_eq!(options, expected);
     // Whoever chooses a known song wants it again.
     let body = json!({ "preview": again["id"], "songs": [0] });
@@ -900,5 +900,33 @@ fn a_watched_playlist_gives_nobody_more_rights() {
     assert_eq!(edit(&mia, &mine["id"], json!({ "every": 6 })).ok()["every"], 6);
     assert_eq!(edit(&mia, &mine["id"], json!({ "options": options("Fresh") })).status, 200);
     assert_eq!(rules().len(), 2, "a new folder belongs to whoever makes it");
+    s.shut_down();
+}
+
+#[test]
+fn files_are_named_as_somebody_wants() {
+    let (s, _fake, admin) = installed();
+    let named =
+        |name: &str| json!({ "format": "mp3", "quality": 128, "folder": "Numbered", "name": name });
+    let list = "https://www.youtube.com/playlist?list=PLmixed";
+    for wrong in ["{artist}", "{title}/x", "{title} {bpm}"] {
+        assert_eq!(s.get(&admin, list, &[0], named(wrong)).status, 422, "{wrong}");
+    }
+    // The number is the place among the chosen ones. What is not known leaves no trace.
+    s.get(&admin, list, &[0, 2], named("{n} {title} [{album}]")).ok();
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["done", "done"], "{history}");
+    let folder = s.dir.path().join("media/Numbered");
+    for name in ["01 Song 1 [Album 1].mp3", "02 Song 4.mp3"] {
+        assert!(folder.join(name).exists(), "{name}");
+    }
+
+    // Songs that are added later have no place.
+    let list = "https://www.deezer.com/playlist/1";
+    assert_eq!(s.watch(&admin, list, false, named("{n} {title}")).status, 422);
+    let w = s.watch(&admin, list, false, named("{title}")).ok();
+    assert_eq!(w["options"]["name"], "{title}");
+    let change = json!({ "options": named("{title} ({n})") });
+    assert_eq!(s.api(&admin, "PATCH", &format!("{W}/{}", w["id"]), change).status, 422);
     s.shut_down();
 }

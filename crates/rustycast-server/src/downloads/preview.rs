@@ -326,6 +326,8 @@ pub(super) fn check_options(
     if !QUALITIES.contains(&options.quality) {
         return Err(ApiError::invalid("the quality must be 128, 192, 256 or 320"));
     }
+    options.name = options.name.trim().to_owned();
+    crate::library::pattern(&options.name)?;
     options.folder = clean_path(&options.folder)?;
     let folder = match title {
         Some(title) if options.subfolder => own_folder(&options.folder, title),

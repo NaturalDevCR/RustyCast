@@ -7,6 +7,7 @@ use rustycast_downloads::convert::Format;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
 use rustycast_downloads::matching::{Name, artists};
+use rustycast_downloads::naming::USUAL;
 use rustycast_downloads::song::Song;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
@@ -34,6 +35,15 @@ pub struct DownloadOptions {
     /// Also add the songs to this playlist.
     #[serde(default)]
     pub playlist: Option<i64>,
+    /// How the files are named, without the extension: `{n}`, `{artist}`, `{title}`, `{album}`,
+    /// `{year}` and other text. The number is the place among the songs chosen together.
+    #[serde(default = "usual_name")]
+    #[schema(default = "{artist} - {title}")]
+    pub name: String,
+}
+
+fn usual_name() -> String {
+    USUAL.to_owned()
 }
 
 fn usual_quality() -> u32 {
@@ -42,8 +52,14 @@ fn usual_quality() -> u32 {
 
 impl Default for DownloadOptions {
     fn default() -> Self {
-        let (format, quality) = (Format::default(), usual_quality());
-        Self { format, quality, folder: String::new(), subfolder: false, playlist: None }
+        Self {
+            format: Format::default(),
+            quality: usual_quality(),
+            folder: String::new(),
+            subfolder: false,
+            playlist: None,
+            name: usual_name(),
+        }
     }
 }
 
@@ -100,6 +116,9 @@ pub struct Batch {
 pub struct Download {
     pub id: i64,
     pub batch: i64,
+    /// Its place in the batch, from 0.
+    #[serde(skip)]
+    pub position: i64,
     pub state: DownloadState,
     pub song: Song,
     /// What is downloaded for the song, if that is something else.
@@ -190,6 +209,7 @@ fn download(r: &Row) -> rusqlite::Result<Download> {
     Ok(Download {
         id: r.get("id")?,
         batch: r.get("batch")?,
+        position: r.get("position")?,
         state: named(r, "state")?,
         song: r.get::<_, Json<_>>("song")?.0,
         choice: r.get::<_, Option<Json<_>>>("choice")?.map(|j| j.0),

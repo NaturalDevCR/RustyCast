@@ -370,6 +370,14 @@ mod downloads {
     }
 
     #[test]
+    fn options_from_before_have_the_usual_names() {
+        let old = r#"{"format":"mp3","quality":128,"folder":"","subfolder":false,"playlist":null}"#;
+        let options: DownloadOptions = serde_json::from_str(old).unwrap();
+        assert_eq!(options.name, "{artist} - {title}");
+        assert_eq!(DownloadOptions::default().name, options.name);
+    }
+
+    #[test]
     fn the_queue_goes_in_order_and_survives_a_restart() {
         use link::Source::*;
         let (_dir, s) = store();

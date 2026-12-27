@@ -21,7 +21,13 @@ pub(super) fn square(data: &[u8]) -> ApiResult<Vec<u8>> {
     library::prepare_cover(data, true)
 }
 
+/// A download arrives also when there is nothing to name it after.
+fn song_file(name: &str, extension: &str) -> String {
+    library::made_name(name, extension).unwrap_or_else(|| format!("audio.{extension}"))
+}
+
 /// Writes the names into `song.<extension>` and moves it to its folder. Gives the new track.
+/// `name`: of the file, without its extension.
 pub(super) fn import(
     app: &App,
     batch: i64,
@@ -29,6 +35,7 @@ pub(super) fn import(
     folder: &Path,
     extension: &str,
     cover: Option<Vec<u8>>,
+    name: &str,
 ) -> Result<i64, Failure> {
     let file = folder.join(format!("song.{extension}"));
     let some = |text: &str| Some(text.to_owned());
@@ -45,11 +52,7 @@ pub(super) fn import(
     {
         tracing::warn!("a song without its cover: {e}");
     }
-    let name = match song.artist.as_str() {
-        "" => song.title.clone(),
-        artist => format!("{artist} - {}", song.title),
-    };
-    let name = library::clean_name(&format!("{name}.{extension}"));
+    let name = song_file(name, extension);
     let track = {
         let _files = lock(&app.files);
         // Somebody can have given the folder another name since the download began.
@@ -79,5 +82,20 @@ pub(super) fn add_to_playlist(app: &App, playlist: Option<i64>, track: i64) {
     };
     if let Err(e) = add() {
         tracing::warn!(playlist = id, "a song was not added to its playlist: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_arrives_whatever_it_is_called() {
+        assert_eq!(song_file("Band - Song", "mp3"), "Band - Song.mp3");
+        assert_eq!(song_file(".38 Special", "mp3"), "38 Special.mp3");
+        // Nothing to name it after.
+        for name in ["", "...", " . "] {
+            assert_eq!(song_file(name, "mp3"), "audio.mp3", "{name:?}");
+        }
     }
 }

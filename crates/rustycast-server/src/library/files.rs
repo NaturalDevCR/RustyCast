@@ -62,6 +62,13 @@ pub fn clean_name(name: &str) -> String {
     if extension.is_empty() { stem.to_owned() } else { format!("{stem}.{extension}") }
 }
 
+/// The name of a file made of what is known about a song. Dots in front would hide the file, and
+/// nothing but them would cost the extension: `None` if there is nothing else.
+pub fn made_name(stem: &str, extension: &str) -> Option<String> {
+    let stem = stem.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    (!stem.is_empty()).then(|| clean_name(&format!("{stem}.{extension}")))
+}
+
 /// Adds a number to a name until it is free.
 fn numbered_name(folder: &str, name: &str, free: impl Fn(&str) -> bool) -> String {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -332,14 +339,11 @@ pub fn rename_tracks(
             year: track.year,
         };
         let named = pattern.name(&known_names, first + i, last);
-        // Dots in front would hide the file, and nothing but them would cost the extension.
-        let stem = named.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
-        if stem.is_empty() {
+        let Some(name) = made_name(&named, extension) else {
             let problem = Some("there is nothing to name the file after".to_owned());
             names.push(NewName { track: id, to: from.clone(), from, problem });
             continue;
-        }
-        let name = clean_name(&format!("{stem}.{extension}"));
+        };
         let to = numbered_name(folder, &name, |p| {
             if p == from {
                 return true;
