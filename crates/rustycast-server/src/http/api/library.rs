@@ -28,12 +28,19 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(bulk_tags))
         .routes(routes!(set_cue))
         .routes(routes!(rename))
+        .routes(routes!(rename_many))
         .routes(routes!(waveform))
         .routes(routes!(audio))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(artwork, set_artwork, delete_artwork))
                 .layer(DefaultBodyLimit::max(20 << 20)),
+        )
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(undo_names))
+                // Two paths for each of up to 10000 files.
+                .layer(DefaultBodyLimit::max(16 << 20)),
         )
         .routes(routes!(trash))
         .routes(routes!(restore))
@@ -221,6 +228,85 @@ async fn rename(
     change(app, auth, vec![id], "track.rename", body.name.clone(), move |a| {
         library::rename_track(a, id, &body.name)?;
         Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewNames {
+    /// In the order of their numbers.
+    tracks: Vec<i64>,
+    /// Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the
+    /// number or the title. Without the extension, which stays.
+    pattern: String,
+    /// The number of the first one.
+    #[serde(default = "one")]
+    #[schema(default = 1, maximum = 99999)]
+    first: u32,
+    /// Only tell what would happen.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Rename many files after their tags. Those that cannot be renamed say why and stop no others.
+#[utoipa::path(post, path = "/tracks/names", tag = "library",
+    responses((status = OK, body = Vec<library::NewName>)))]
+async fn rename_many(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<NewNames>,
+) -> ApiResult<Json<Vec<library::NewName>>> {
+    let tracks = TrackIds { tracks: body.tracks }.check()?;
+    let pattern = library::pattern(&body.pattern)?;
+    if body.first > 99_999 {
+        return Err(ApiError::invalid("the first number can be up to 99999"));
+    }
+    let first = body.first as usize;
+    if body.dry_run {
+        auth.need(Role::Manager)?;
+        return app
+            .blocking(move |a| {
+                auth.owns(a, &tracks)?;
+                library::rename_tracks(a, &tracks, &pattern, first, true).map(Json)
+            })
+            .await;
+    }
+    let detail = format!("{} tracks: {}", tracks.len(), body.pattern.trim());
+    change(app, auth, tracks.clone(), "track.rename", detail, move |a| {
+        library::rename_tracks(a, &tracks, &pattern, first, false).map(Json)
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct UndoNames {
+    /// As `/tracks/names` answered them.
+    names: Vec<library::Renamed>,
+}
+
+/// Give files back the names they had before renaming many. Those that have changed since then, or
+/// whose old name is taken, say why and stop no others.
+#[utoipa::path(post, path = "/tracks/names/undo", tag = "library",
+    responses((status = OK, body = Vec<library::NewName>)))]
+async fn undo_names(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<UndoNames>,
+) -> ApiResult<Json<Vec<library::NewName>>> {
+    let tracks = TrackIds { tracks: body.names.iter().map(|n| n.track).collect() }.check()?;
+    let detail = format!("{} tracks: undo", tracks.len());
+    let limit = auth.limit().map(<[i64]>::to_vec);
+    // Those that were moved out of the folders of somebody do not stop the others.
+    change(app, auth, Vec::new(), "track.rename", detail, move |a| {
+        let hidden = match limit {
+            Some(stations) => a.store.unusable_tracks(&tracks, &stations, false)?,
+            None => Vec::new(),
+        };
+        Ok(Json(library::undo_names(a, &body.names, &hidden.into_iter().collect())))
     })
     .await
 }

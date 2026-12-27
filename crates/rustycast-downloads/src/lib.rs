@@ -13,6 +13,7 @@ pub mod fake;
 pub mod link;
 pub mod matching;
 pub mod memory;
+pub mod naming;
 pub mod process;
 pub mod release;
 pub mod song;

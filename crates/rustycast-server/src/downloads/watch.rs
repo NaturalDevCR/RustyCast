@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{self, Kind, Source, Target};
+use rustycast_downloads::naming::Pattern;
 use rustycast_store::{DownloadOptions, NewWatch, Role, StoreError, Watch, WatchPause, now};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -275,6 +276,14 @@ fn account(auth: &Auth) -> ApiResult<i64> {
         .ok_or_else(|| ApiError::conflict("only an account can watch playlists, not an API key"))
 }
 
+/// What is added later has no place among the others. Takes checked options, as they are saved.
+fn unnumbered(options: DownloadOptions) -> ApiResult<DownloadOptions> {
+    if Pattern::or_usual(&options.name).is_numbered() {
+        return Err(ApiError::invalid("songs of a watched playlist have no number"));
+    }
+    Ok(options)
+}
+
 fn interval(every: u32) -> ApiResult<u32> {
     if INTERVALS.contains(&every) {
         Ok(every)
@@ -313,8 +322,15 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewWatchedPlaylist) -> ApiResult
     }
     let title = if preview.title.is_empty() { &link } else { &preview.title };
     let (options, folder) = check_options(app, auth, new.options, Some(title))?;
-    app.store
-        .set_download_preference(owner, &DownloadOptions { playlist: None, ..options.clone() })?;
+    let options = unnumbered(options)?;
+    let mut last = DownloadOptions { playlist: None, ..options.clone() };
+    // A list cannot have numbers, so this says nothing about wanting them for downloads.
+    if let Some(before) = app.store.download_preference(owner)?
+        && Pattern::or_usual(&before.name).is_numbered()
+    {
+        last.name = before.name;
+    }
+    app.store.set_download_preference(owner, &last)?;
     auth.target(app, &folder)?;
     let watch = NewWatch {
         title,
@@ -357,6 +373,7 @@ pub fn change(app: &Arc<App>, auth: &Auth, id: i64, new: WatchChange) -> ApiResu
     };
     if let Some(options) = new.options {
         let (options, folder) = check_options(app, auth, options, Some(&watch.title))?;
+        let options = unnumbered(options)?;
         if folder != watch.options.folder {
             auth.target(app, &folder)?;
         }

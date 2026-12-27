@@ -70,8 +70,12 @@ fn folders_feed_playlists() {
     assert_eq!(ids(&s), [d, a, b], "listed first, then from folders, without repeating");
     s.order_playlist_tracks(p.id, &[a, d]).unwrap();
     assert_eq!(ids(&s), [a, d, b]);
-    s.mark_failed(d, "broken").unwrap();
-    s.mark_missing(&[a]).unwrap();
+    // Looked at under a name that they no longer have.
+    s.mark_failed(d, "old.mp3", "broken").unwrap();
+    s.mark_missing(&[(a, "jazz/old.mp3")]).unwrap();
+    assert_eq!(ids(&s), [a, d, b]);
+    s.mark_failed(d, "d.mp3", "broken").unwrap();
+    s.mark_missing(&[(a, "jazz/a.mp3")]).unwrap();
     assert_eq!(ids(&s), [b]);
     assert_eq!(s.playlist(p.id).unwrap().tracks, 1);
     let q = |filter| s.tracks(&TrackQuery { filter, ..Default::default() }).unwrap();
@@ -89,7 +93,7 @@ fn folders_feed_playlists() {
 
     let (tracks, total) = s.requestable(st.id, "", 50, 0).unwrap();
     assert_eq!((tracks.len(), total), (0, 0), "not analyzed yet");
-    s.save_analysis(b, &analysis(1)).unwrap();
+    s.save_analysis(b, "Jazz & Blues/cool/b.mp3", &analysis(1)).unwrap();
     assert_eq!(s.requestable(st.id, "b", 50, 0).unwrap().1, 1);
     assert!(s.is_requestable(st.id, b).unwrap() && !s.is_requestable(st.id, c).unwrap());
 }
@@ -100,10 +104,10 @@ fn manual_cues_survive_a_new_analysis() {
     let id = s.save_file(&file("a.mp3", "A", "a")).unwrap();
     assert_eq!(s.next_unanalyzed(&[]).unwrap().unwrap().0, id);
     assert!(s.next_unanalyzed(&[id]).unwrap().is_none());
-    s.save_analysis(id, &analysis(1)).unwrap();
+    s.save_analysis(id, "a.mp3", &analysis(1)).unwrap();
     let manual = CuePoints { cue_in: Some(3.0), ..Default::default() };
     s.set_cue(id, &manual, -2.0).unwrap();
-    s.save_analysis(id, &analysis(1)).unwrap();
+    s.save_analysis(id, "a.mp3", &analysis(1)).unwrap();
     let t = s.track(id).unwrap();
     assert_eq!(t.cue(), CuePoints { cue_in: Some(3.0), cue_out: Some(198.0), mix_at: Some(190.0) });
     assert_eq!((t.gain_db, s.waveform(id).unwrap()), (-2.0, vec![1, 2, 3]));
@@ -114,12 +118,10 @@ fn manual_cues_survive_a_new_analysis() {
 #[test]
 fn duplicates_are_grouped_and_can_be_dismissed() {
     let (_dir, s) = store();
-    let ids: Vec<i64> = ["a.mp3", "b.flac", "c.mp3", "d.mp3"]
-        .iter()
-        .map(|p| s.save_file(&file(p, "A", p)).unwrap())
-        .collect();
+    let paths = ["a.mp3", "b.flac", "c.mp3", "d.mp3"];
+    let ids: Vec<i64> = paths.iter().map(|p| s.save_file(&file(p, "A", p)).unwrap()).collect();
     for (i, id) in ids.iter().enumerate() {
-        s.save_analysis(*id, &analysis(if i == 2 { 0 } else { i as u8 })).unwrap();
+        s.save_analysis(*id, paths[i], &analysis(if i == 2 { 0 } else { i as u8 })).unwrap();
     }
     assert!(s.save_duplicates(ids[1], &[(ids[0], 0.9), (ids[1], 1.0)]).unwrap());
     assert!(s.save_duplicates(ids[2], &[]).unwrap(), "identical content");
@@ -253,7 +255,8 @@ fn folders_and_playlists_of_stations() {
     let deep = s.save_file(&file("Own/Deep/y.mp3", "Y", "y")).unwrap();
     let common = s.save_file(&file("Owner/z.mp3", "Z", "z")).unwrap();
     for (i, id) in [own, deep, common].into_iter().enumerate() {
-        s.save_analysis(id, &analysis(i as u8)).unwrap();
+        let path = s.track(id).unwrap().path;
+        s.save_analysis(id, &path, &analysis(i as u8)).unwrap();
     }
     s.set_folder_stations("Own", Some(&[a])).unwrap();
     let make = |station: i64| {
@@ -354,7 +357,8 @@ mod downloads {
             created_by: "Ana",
             watch: None,
         };
-        let songs: Vec<_> = songs.iter().map(|s| (s.clone(), false)).collect();
+        let new_song = |s: &Song| NewSong { song: s.clone(), again: false, names: None };
+        let songs: Vec<_> = songs.iter().map(new_song).collect();
         s.add_downloads(&new, &songs).unwrap()
     }
 
@@ -367,6 +371,55 @@ mod downloads {
 
     fn ids(s: &Store, view: DownloadView, limit: Option<&[i64]>) -> Vec<i64> {
         s.downloads(view, limit, 100, 0).unwrap().downloads.iter().map(|d| d.id).collect()
+    }
+
+    #[test]
+    fn downloads_of_version_5_survive() {
+        let (dir, s) = store();
+        add(&s, "", &[song(link::Source::Youtube, "a", "Band", "Song")]);
+        drop(s);
+        let path = dir.path().join("test.db");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("ALTER TABLE download DROP COLUMN names; PRAGMA user_version = 5")
+            .unwrap();
+        drop(old);
+        let s = Store::open(path).unwrap();
+        let d = next(&s, &[]).unwrap();
+        assert_eq!((&d.song.title[..], d.position, d.names), ("Song", 0, None));
+    }
+
+    #[test]
+    fn names_written_by_hand_survive_a_restart() {
+        let (dir, s) = store();
+        let names = GivenNames { title: "Mine".into(), artist: String::new() };
+        let new = NewSong {
+            song: song(link::Source::Youtube, "a", "Band", "Song"),
+            again: false,
+            names: Some(names.clone()),
+        };
+        let options = DownloadOptions::default();
+        let batch = NewBatch {
+            title: "List",
+            link: "https://example.com",
+            source: link::Source::Youtube,
+            options: &options,
+            folder: "",
+            created_by: "Ana",
+            watch: None,
+        };
+        s.add_downloads(&batch, &[new]).unwrap();
+        drop(s);
+        let s = Store::open(dir.path().join("test.db")).unwrap();
+        let d = next(&s, &[]).unwrap();
+        assert_eq!((&d.song.title[..], d.names), ("Song", Some(names)));
+    }
+
+    #[test]
+    fn options_from_before_have_the_usual_names() {
+        let old = r#"{"format":"mp3","quality":128,"folder":"","subfolder":false,"playlist":null}"#;
+        let options: DownloadOptions = serde_json::from_str(old).unwrap();
+        assert_eq!(options.name, "{artist} - {title}");
+        assert_eq!(DownloadOptions::default().name, options.name);
     }
 
     #[test]
@@ -468,7 +521,7 @@ mod downloads {
         let (_dir, s) = store();
         let station = s.create_station("one", "One").unwrap().id;
         let id = s.save_file(&file("Secret/x.mp3", "Daft Punk", "Get Lucky")).unwrap();
-        s.save_analysis(id, &analysis(1)).unwrap();
+        s.save_analysis(id, "Secret/x.mp3", &analysis(1)).unwrap();
         let duration = s.track(id).unwrap().duration.unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();

@@ -8,6 +8,7 @@ use rustycast_downloads::convert::{Format, convert};
 use rustycast_downloads::cookies::{CookieCopy, Site};
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{Source, check_site};
+use rustycast_downloads::naming::{Names, Pattern};
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::Song;
 use rustycast_downloads::tools::Toolbox;
@@ -300,7 +301,19 @@ pub(super) fn download(
         return Err(Failure::new(FailureKind::Cancelled, "cancelled"));
     }
     app.store.set_download_song(id, &song, download.choice.as_ref()).map_err(not_stored)?;
-    let track = import(app, batch.id, &song, &folder.0, extension, cover)?;
+    let song = match download.names {
+        Some(names) => Song { title: names.title, artist: names.artist, ..song },
+        None => song,
+    };
+    let known =
+        Names { artist: &song.artist, title: &song.title, album: &song.album, year: song.year };
+    let count = |n: i64| usize::try_from(n).unwrap_or(0);
+    let name = Pattern::or_usual(&options.name).name(
+        &known,
+        count(download.position) + 1,
+        count(batch.total),
+    );
+    let track = import(app, batch.id, &song, &folder.0, extension, cover, &name)?;
     for song in [Some(&song), download.choice.as_ref()].into_iter().flatten() {
         app.store.add_track_source(track, song.source, &song.id).map_err(not_stored)?;
     }

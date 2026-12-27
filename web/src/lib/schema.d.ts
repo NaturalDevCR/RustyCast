@@ -1599,6 +1599,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rename many files after their tags. Those that cannot be renamed say why and stop no others. */
+        post: operations["library_rename_many"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tracks/names/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give files back the names they had before renaming many. Those that have changed since then, or
+         *     whose old name is taken, say why and stop no others.
+         */
+        post: operations["library_undo_names"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/purge": {
         parameters: {
             query?: never;
@@ -2138,6 +2175,13 @@ export interface components {
             /** @description Whether YouTube accepted them at the last test. */
             youtube: components["schemas"]["CookieState"];
         };
+        Correction: {
+            /** @description Without it, that of the preview stays. An empty one means none. */
+            artist?: string | null;
+            /** @description Which song of the preview, counted from 0. */
+            song: number;
+            title: string;
+        };
         /** @enum {string} */
         CountryMode: "off" | "allow" | "block";
         /** @enum {string} */
@@ -2216,6 +2260,7 @@ export interface components {
             id: number;
             /** @description The same in the words of the program that failed. */
             message: string;
+            names?: components["schemas"]["GivenNames"] | null;
             /**
              * Format: int64
              * @description Not before this moment.
@@ -2243,6 +2288,12 @@ export interface components {
             /** @description Empty for the top level. */
             folder?: string;
             format?: components["schemas"]["DownloadFormat"];
+            /**
+             * @description How the files are named, without the extension: `{n}`, `{artist}`, `{title}`, `{album}`,
+             *     `{year}` and other text. The number is the place among the songs chosen together.
+             * @default {artist} - {title}
+             */
+            name: string;
             /**
              * Format: int64
              * @description Also add the songs to this playlist.
@@ -2885,6 +2936,11 @@ export interface components {
         GeoIpStatus: {
             database?: components["schemas"]["GeoIpInfo"] | null;
         };
+        /** @description Names that somebody wrote by hand. They count more than those of the site. */
+        GivenNames: {
+            artist: string;
+            title: string;
+        };
         HighPassSettings: {
             /** @default true */
             enabled: boolean;
@@ -3102,6 +3158,8 @@ export interface components {
             stations?: number[] | null;
         };
         NewDownload: {
+            /** @description Better names than those of the preview. The files and their tags get them. */
+            names?: components["schemas"]["Correction"][];
             options?: components["schemas"]["DownloadOptions"] | null;
             /** @description Of a preview. */
             preview: string;
@@ -3127,6 +3185,33 @@ export interface components {
              * @default null
              */
             wait: number | null;
+        };
+        /** @description What a file is called afterwards. */
+        NewName: {
+            /** @description Both relative to the media folder. */
+            from: string;
+            /** @description Why it keeps its name. */
+            problem?: string | null;
+            to: string;
+            /** Format: int64 */
+            track: number;
+        };
+        NewNames: {
+            /** @description Only tell what would happen. */
+            dry_run?: boolean;
+            /**
+             * Format: int32
+             * @description The number of the first one.
+             * @default 1
+             */
+            first: number;
+            /**
+             * @description Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the
+             *     number or the title. Without the extension, which stays.
+             */
+            pattern: string;
+            /** @description In the order of their numbers. */
+            tracks: number[];
         };
         NewPlaylist: {
             enabled?: boolean;
@@ -3599,6 +3684,13 @@ export interface components {
         RenameFolder: {
             from: string;
             to: string;
+        };
+        /** @description One that was renamed, as `rename_tracks` told it. */
+        Renamed: {
+            from: string;
+            to: string;
+            /** Format: int64 */
+            track: number;
         };
         RequestSettings: {
             /** @default false */
@@ -4153,6 +4245,10 @@ export interface components {
         };
         /** @enum {string} */
         TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration";
+        UndoNames: {
+            /** @description As `/tracks/names` answered them. */
+            names: components["schemas"]["Renamed"][];
+        };
         /** @description An entry of the upcoming queue. */
         UpcomingTrack: {
             artist: string;
@@ -7086,6 +7182,52 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    library_rename_many: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewNames"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewName"][];
+                };
+            };
+        };
+    };
+    library_undo_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UndoNames"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewName"][];
+                };
             };
         };
     };

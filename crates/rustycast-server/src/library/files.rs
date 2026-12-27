@@ -1,8 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rustycast_downloads::naming::{Names, Pattern, PatternError};
 use rustycast_media::{Artwork, Support, TagEdit, Tags, support};
 use rustycast_store::{Track, now};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use super::scan::refresh_tags;
 use crate::app::{App, lock};
@@ -58,8 +62,15 @@ pub fn clean_name(name: &str) -> String {
     if extension.is_empty() { stem.to_owned() } else { format!("{stem}.{extension}") }
 }
 
-/// Finds a name that is still free by adding a number.
-pub fn free_name(media: &Path, folder: &str, name: &str) -> String {
+/// The name of a file made of what is known about a song. Dots in front would hide the file, and
+/// nothing but them would cost the extension: `None` if there is nothing else.
+pub fn made_name(stem: &str, extension: &str) -> Option<String> {
+    let stem = stem.trim_start_matches(|c: char| c == '.' || c.is_whitespace());
+    (!stem.is_empty()).then(|| clean_name(&format!("{stem}.{extension}")))
+}
+
+/// Adds a number to a name until it is free.
+fn numbered_name(folder: &str, name: &str, free: impl Fn(&str) -> bool) -> String {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     let join = |name: String| if folder.is_empty() { name } else { format!("{folder}/{name}") };
     (1u32..)
@@ -67,8 +78,13 @@ pub fn free_name(media: &Path, folder: &str, name: &str) -> String {
             1 => join(name.to_owned()),
             n => join(format!("{stem} ({n}).{extension}")),
         })
-        .find(|p| std::fs::symlink_metadata(media.join(p)).is_err())
+        .find(|p| free(p))
         .expect("there is always another number")
+}
+
+/// Finds a name that is still free by adding a number.
+pub fn free_name(media: &Path, folder: &str, name: &str) -> String {
+    numbered_name(folder, name, |p| std::fs::symlink_metadata(media.join(p)).is_err())
 }
 
 /// How the names of unfinished copies begin. A scan deletes those that a sudden end left.
@@ -204,8 +220,42 @@ pub fn move_tracks(app: &App, ids: &[i64], folder: &str) -> ApiResult<()> {
         if track.path.rsplit_once('/').map_or("", |p| p.0) == folder {
             continue;
         }
-        move_file(&media.join(&track.path), &media.join(&target))?;
-        app.store.move_track(*id, &target)?;
+        put(app, &track, &target)?;
+    }
+    Ok(())
+}
+
+/// What a file is on the disk, whatever it is called, and how many names it has.
+fn identity(path: &Path) -> Option<((u64, u64), u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).ok().map(|m| ((m.dev(), m.ino()), m.nlink()))
+}
+
+/// Whether two paths are names of one file, as on a disk that ignores upper and lower case or how
+/// accents are written. A file with more links has names of their own, so only the same path counts.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (identity(a), identity(b)) {
+        (Some(x), Some(y)) => a == b || one_file(x, y),
+        _ => false,
+    }
+}
+
+/// Whether what two different paths lead to is one file with a single name.
+fn one_file((a, links): ((u64, u64), u64), (b, _): ((u64, u64), u64)) -> bool {
+    // Some file systems number no files, and say 0 for each.
+    a == b && a.1 != 0 && links == 1
+}
+
+/// Gives a track another path. Never replaces another file. Call it with the files locked.
+fn put(app: &App, track: &Track, to: &str) -> ApiResult<()> {
+    let media = &app.config.media_dir;
+    let (old, new) = (media.join(&track.path), media.join(to));
+    // Back in the same way: another folder may be on another disk.
+    let step = if same_file(&old, &new) { |a, b| std::fs::rename(a, b) } else { move_file };
+    step(&old, &new)?;
+    if let Err(e) = app.store.move_track(track.id, to) {
+        step(&new, &old)?;
+        return Err(e.into());
     }
     Ok(())
 }
@@ -220,13 +270,170 @@ pub fn rename_track(app: &App, id: i64, name: &str) -> ApiResult<()> {
         return Err(ApiError::invalid("the file name must keep its extension"));
     }
     let target = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+    put(app, &track, &target)
+}
+
+/// Checks a format of names that somebody wrote.
+pub fn pattern(text: &str) -> ApiResult<Pattern> {
+    Pattern::new(text.trim()).map_err(|e| match e {
+        PatternError::TooLong => {
+            ApiError::invalid("the format of names can have up to 200 characters")
+        }
+        PatternError::Slash => ApiError::invalid("the format of names cannot contain a slash"),
+        PatternError::Unknown(piece) => {
+            ApiError::invalid(format!("`{piece}` cannot be a part of names"))
+        }
+        PatternError::Same => {
+            ApiError::invalid("the format of names needs the number or the title")
+        }
+    })
+}
+
+/// What a file is called afterwards.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct NewName {
+    pub track: i64,
+    /// Both relative to the media folder.
+    pub from: String,
+    pub to: String,
+    /// Why it keeps its name.
+    pub problem: Option<String>,
+}
+
+/// Names files after what is known about them, numbered from `first` in this order. With `dry_run`,
+/// only tells what would happen.
+pub fn rename_tracks(
+    app: &App,
+    ids: &[i64],
+    pattern: &Pattern,
+    first: usize,
+    dry_run: bool,
+) -> ApiResult<Vec<NewName>> {
     let media = &app.config.media_dir;
-    if target.to_lowercase() == track.path.to_lowercase() {
-        std::fs::rename(media.join(&track.path), media.join(&target))?;
-    } else {
-        move_file(&media.join(&track.path), &media.join(&target))?;
+    let mut seen = HashSet::new();
+    let ids: Vec<i64> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    let last = first + ids.len().saturating_sub(1);
+    let _files = lock(&app.files);
+    // All are read before the first one is renamed, so that an unknown one stops nothing halfway.
+    let tracks = ids.into_iter().map(|id| app.store.track(id)).collect::<Result<Vec<_>, _>>()?;
+    // Also those of missing files, which no other track can get.
+    let known = app.store.known_files()?;
+    // Paths that are free by now, the files that had them, and the paths that are not free any more.
+    // The latter in lower case, because some disks make no difference.
+    let (mut left, mut taken) = (HashSet::new(), HashSet::new());
+    let mut moved_away: HashMap<_, PathBuf> = HashMap::new();
+    let mut names = Vec::with_capacity(tracks.len());
+    for (i, track) in tracks.into_iter().enumerate() {
+        let (id, from) = (track.id, track.path.clone());
+        let old_file = media.join(&from);
+        // It may have left the disk without this being known yet.
+        let there = identity(&old_file).map(|(file, _)| file);
+        let available = writable(&track).and_then(|()| there.map(|_| ()).ok_or_else(unavailable));
+        if let Err(e) = available {
+            names.push(NewName { track: id, to: from.clone(), from, problem: Some(e.message) });
+            continue;
+        }
+        let (folder, old) = from.rsplit_once('/').unwrap_or(("", &from));
+        let extension = old.rsplit_once('.').map_or("", |p| p.1);
+        let known_names = Names {
+            artist: &track.artist,
+            title: &track.title,
+            album: &track.album,
+            year: track.year,
+        };
+        let named = pattern.name(&known_names, first + i, last);
+        let Some(name) = made_name(&named, extension) else {
+            let problem = Some("there is nothing to name the file after".to_owned());
+            names.push(NewName { track: id, to: from.clone(), from, problem });
+            continue;
+        };
+        let to = numbered_name(folder, &name, |p| {
+            if p == from {
+                return true;
+            }
+            if taken.contains(&p.to_lowercase()) || known.contains_key(p) && !left.contains(p) {
+                return false;
+            }
+            let file = media.join(p);
+            // In a preview, the files that would have moved away are still there.
+            identity(&file).is_none_or(|(found, _)| {
+                same_file(&old_file, &file)
+                    || moved_away.get(&found).is_some_and(|gone| same_file(gone, &file))
+            })
+        });
+        let moved = if dry_run || to == from { Ok(()) } else { put(app, &track, &to) };
+        let problem = moved.err().map(|e| e.message);
+        if problem.is_none() {
+            taken.insert(to.to_lowercase());
+            if let Some(file) = there.filter(|_| to != from) {
+                moved_away.insert(file, old_file);
+                left.insert(from.clone());
+            }
+        }
+        let to = if problem.is_some() { from.clone() } else { to };
+        names.push(NewName { track: id, from, to, problem });
     }
-    Ok(app.store.move_track(id, &target)?)
+    Ok(names)
+}
+
+/// One that was renamed, as `rename_tracks` told it.
+#[derive(Clone, Debug, Deserialize, ToSchema)]
+pub struct Renamed {
+    pub track: i64,
+    pub from: String,
+    pub to: String,
+}
+
+/// Gives files back the names they had before. One that cannot have it stops no others. Those in
+/// `hidden` belong to somebody else and look as if they did not exist.
+pub fn undo_names(app: &App, done: &[Renamed], hidden: &HashSet<i64>) -> Vec<NewName> {
+    let _files = lock(&app.files);
+    // The last first: some names were only free thanks to the one before.
+    let mut names: Vec<NewName> = done
+        .iter()
+        .rev()
+        .map(|one| {
+            let undone = if one.from == one.to {
+                Ok(())
+            } else if hidden.contains(&one.track) {
+                Err(ApiError::not_found())
+            } else {
+                undo_name(app, one)
+            };
+            let problem = undone.err().map(|e| e.message);
+            let to = if problem.is_some() { &one.to } else { &one.from };
+            NewName { track: one.track, from: one.to.clone(), to: to.clone(), problem }
+        })
+        .collect();
+    names.reverse();
+    names
+}
+
+fn undo_name(app: &App, one: &Renamed) -> ApiResult<()> {
+    let track = app.store.track(one.track)?;
+    if track.path != one.to {
+        return Err(ApiError::conflict("the file has changed since then"));
+    }
+    writable(&track)?;
+    identity(&app.config.media_dir.join(&track.path)).ok_or_else(unavailable)?;
+    // Not `clean_path`: a file that was copied here by hand may be called what nobody could type.
+    // The folder has to be written like the current one, so nothing leads out of it.
+    let (folder, old) = track.path.rsplit_once('/').map_or(("", &*track.path), |(f, n)| (f, n));
+    let name = one.from.rsplit('/').next().unwrap_or_default();
+    let beside = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+    let extension = |n: &str| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if one.from != beside
+        || name.starts_with('.')
+        || name.chars().any(char::is_control)
+        || extension(name) != extension(old)
+    {
+        return Err(ApiError::invalid(format!("`{}` cannot be used as a name", one.from)));
+    }
+    // A missing file keeps its name.
+    if app.store.track_by_path(&one.from)?.is_some() {
+        return Err(std::io::Error::from(io::ErrorKind::AlreadyExists).into());
+    }
+    put(app, &track, &one.from)
 }
 
 /// Where a deleted track waits. The database keeps the original place in front of it.
@@ -277,8 +484,13 @@ pub fn restore_tracks(app: &App, ids: &[i64]) -> ApiResult<()> {
         }
         let folder = path.rsplit_once('/').map_or("", |p| p.0);
         let target = free_name(media, folder, file_name(path));
-        move_file(&file, &media.join(&target))?;
-        app.store.restore_track(*id, &target)?;
+        let restored = media.join(&target);
+        move_file(&file, &restored)?;
+        if let Err(e) = app.store.restore_track(*id, &target) {
+            // A missing track may have this path. It would get the file with the next scan.
+            move_file(&restored, &file)?;
+            return Err(e.into());
+        }
     }
     Ok(())
 }
@@ -300,18 +512,33 @@ pub fn empty_old_trash(app: &App) -> ApiResult<()> {
 
 fn writable(track: &Track) -> ApiResult<()> {
     if track.missing || track.trashed_at.is_some() {
-        return Err(ApiError::conflict("the file is not available"));
+        return Err(unavailable());
     }
     Ok(())
+}
+
+fn unavailable() -> ApiError {
+    ApiError::conflict("the file is not available")
 }
 
 pub fn edit_tags(app: &App, id: i64, edit: &TagEdit) -> ApiResult<()> {
     let _files = lock(&app.files);
     let track = app.store.track(id)?;
     writable(&track)?;
-    Tags::write(&app.config.media_dir.join(&track.path), edit)
+    let file = app.config.media_dir.join(&track.path);
+    let mut edit = edit.clone();
+    // With a title in the file, the artist is no longer guessed. One that only the library knows
+    // has to go into the file too.
+    if edit.artist.is_none()
+        && edit.title.as_ref().is_some_and(|t| !t.trim().is_empty())
+        && !track.artist.is_empty()
+        && Tags::read(&file).is_ok_and(|tags| tags.artist.is_none())
+    {
+        edit.artist = Some(track.artist.clone());
+    }
+    Tags::write(&file, &edit)
         .map_err(|e| ApiError::invalid(format!("the tags could not be written: {e}")))?;
-    Ok(refresh_tags(app, id, &track.path)?)
+    Ok(refresh_tags(app, track, &edit)?)
 }
 
 pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> {
@@ -322,7 +549,7 @@ pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> 
     Tags::write_artwork(&app.config.media_dir.join(&track.path), image)
         .map_err(|e| ApiError::invalid(format!("the cover could not be written: {e}")))?;
     let _ = std::fs::remove_file(thumbnail_file(app, id));
-    Ok(refresh_tags(app, id, &track.path)?)
+    Ok(refresh_tags(app, track, &TagEdit::default())?)
 }
 
 fn decode_image(data: &[u8]) -> ApiResult<image::DynamicImage> {
@@ -449,5 +676,27 @@ mod tests {
         move_file(&p("a.mp3"), &p("new/a.mp3")).unwrap();
         assert_eq!(std::fs::read(p("new/a.mp3")).unwrap(), b"a");
         assert_eq!(free_name(dir.path(), "new", "a.mp3"), "new/a (2).mp3");
+    }
+
+    #[test]
+    fn another_link_to_a_file_is_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        std::fs::write(p("a.mp3"), "a").unwrap();
+        std::fs::hard_link(p("a.mp3"), p("b.mp3")).unwrap();
+        assert!(same_file(&p("a.mp3"), &p("a.mp3")));
+        assert!(!same_file(&p("a.mp3"), &p("b.mp3")));
+        // Only where the disk makes no difference between these.
+        // With a second link the two cannot be told apart from another spelling, so it is refused.
+        assert!(!same_file(&p("a.mp3"), &p("B.mp3")));
+        std::fs::remove_file(p("b.mp3")).unwrap();
+        assert_eq!(same_file(&p("a.mp3"), &p("A.mp3")), p("A.mp3").exists());
+    }
+
+    #[test]
+    fn files_without_a_number_are_not_the_same() {
+        assert!(one_file(((1, 7), 1), ((1, 7), 1)));
+        assert!(!one_file(((1, 7), 1), ((2, 7), 1)));
+        assert!(!one_file(((1, 0), 1), ((1, 0), 1)));
     }
 }

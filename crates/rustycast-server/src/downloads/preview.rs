@@ -3,7 +3,7 @@
 //! What was found stays here for a while, so that whoever wants songs only has to say which of them.
 //! No address comes from outside twice.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use rustycast_downloads::link::{self, Kind, LinkError, Source, Target, check_sit
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::{Listing, Song};
 use rustycast_downloads::{deezer, spotify, web, ytdlp, ytmusic};
-use rustycast_store::{Batch, DownloadOptions, NewBatch, Role};
+use rustycast_store::{Batch, DownloadOptions, GivenNames, NewBatch, NewSong, Role};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -310,8 +310,39 @@ pub struct NewDownload {
     pub preview: String,
     /// Which of its songs, counted from 0.
     pub songs: Vec<usize>,
+    /// Better names than those of the preview. The files and their tags get them.
+    #[serde(default)]
+    pub names: Vec<Correction>,
     /// Without them, the last ones of the account are used. API keys always have to send them.
     pub options: Option<DownloadOptions>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct Correction {
+    /// Which song of the preview, counted from 0.
+    pub song: usize,
+    pub title: String,
+    /// Without it, that of the preview stays. An empty one means none.
+    pub artist: Option<String>,
+}
+
+/// `songs`: of the preview, for what a correction leaves as it is.
+fn given(names: Vec<Correction>, songs: &[PreviewSong]) -> ApiResult<HashMap<usize, GivenNames>> {
+    let clean = |text: &str| {
+        let text: String =
+            text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(500).collect();
+        text.trim().to_owned()
+    };
+    let checked = names.into_iter().map(|c| {
+        let known = songs.get(c.song).map_or("", |s| &s.song.artist);
+        let artist = clean(c.artist.as_deref().unwrap_or(known));
+        let names = GivenNames { title: clean(&c.title), artist };
+        if names.title.is_empty() {
+            return Err(ApiError::invalid("a song needs a title"));
+        }
+        Ok((c.song, names))
+    });
+    checked.collect()
 }
 
 /// The options as they are used and the folder for the files, if whoever wants them may. Changes
@@ -326,6 +357,8 @@ pub(super) fn check_options(
     if !QUALITIES.contains(&options.quality) {
         return Err(ApiError::invalid("the quality must be 128, 192, 256 or 320"));
     }
+    options.name = options.name.trim().to_owned();
+    crate::library::pattern(&options.name)?;
     options.folder = clean_path(&options.folder)?;
     let folder = match title {
         Some(title) if options.subfolder => own_folder(&options.folder, title),
@@ -379,18 +412,28 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
         (None, None) => return Err(ApiError::invalid("API keys have to send all options")),
     };
     let (preview, link) = take(app, auth, &new.preview)?;
+    let mut names = given(new.names, &preview.songs)?;
     let mut seen = HashSet::new();
-    let songs: Option<Vec<(Song, bool)>> = new
+    let songs: Option<Vec<NewSong>> = new
         .songs
         .iter()
         .filter(|i| seen.insert(**i))
-        // Whoever chooses one that is there wants it again.
-        .map(|i| preview.songs.get(*i).map(|s| (s.song.clone(), s.track.is_some())))
+        .map(|i| {
+            let s = preview.songs.get(*i)?;
+            // Whoever chooses one that is there wants it again.
+            let again = s.track.is_some();
+            Some(NewSong { song: s.song.clone(), again, names: names.remove(i) })
+        })
         .collect();
     let songs = songs.filter(|songs| !songs.is_empty());
     let songs = songs.ok_or_else(|| ApiError::invalid("choose at least one song"))?;
     let Preview { source, kind, title, .. } = preview;
-    let title = if title.is_empty() { songs[0].0.title.clone() } else { title };
+    let title = if title.is_empty() {
+        let first = &songs[0];
+        first.names.as_ref().map_or(&first.song.title, |n| &n.title).clone()
+    } else {
+        title
+    };
     let list = matches!(kind, Some(Kind::Album | Kind::Playlist));
     let (options, folder) = check_options(app, auth, options, list.then_some(title.as_str()))?;
     auth.target(app, &folder)?;
@@ -415,7 +458,17 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch>
 
 #[cfg(test)]
 mod tests {
-    use super::own_folder;
+    use super::{Correction, given, own_folder};
+
+    #[test]
+    fn names_written_by_hand_are_tidied() {
+        let title = |title: &str| {
+            let correction = Correction { song: 0, title: title.into(), artist: None };
+            given(vec![correction], &[]).unwrap().remove(&0).unwrap().title
+        };
+        assert_eq!(title("One\tTwo\u{0}Three"), "One Two Three");
+        assert_eq!(title(&"é".repeat(501)), "é".repeat(500));
+    }
 
     #[test]
     fn lists_get_a_folder_with_a_possible_name() {

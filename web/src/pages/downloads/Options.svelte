@@ -5,14 +5,18 @@
   import { attempt } from '../../lib/toast.svelte'
   import Check from '../../ui/Check.svelte'
   import Field from '../../ui/Field.svelte'
+  import NamePattern from '../../ui/NamePattern.svelte'
 
   let {
     options = $bindable(),
     list,
+    numbered = true,
   }: {
     options: Required<S['DownloadOptions']>
     /** These songs are an album or a playlist. */
     list: boolean
+    /** The songs have an order that can be part of their names. */
+    numbered?: boolean
   } = $props()
 
   const FORMATS: S['DownloadFormat'][] = ['original', 'mp3', 'm4a', 'opus', 'ogg', 'flac']
@@ -86,6 +90,7 @@
     </Field>
   {/if}
 </div>
+<NamePattern bind:value={options.name} {numbered} />
 {#if list}
   <Check label={t('downloads.subfolder')} bind:checked={options.subfolder} />
 {/if}

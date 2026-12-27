@@ -7,6 +7,7 @@ use rustycast_downloads::convert::Format;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
 use rustycast_downloads::matching::{Name, artists};
+use rustycast_downloads::naming::USUAL;
 use rustycast_downloads::song::Song;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
@@ -34,6 +35,15 @@ pub struct DownloadOptions {
     /// Also add the songs to this playlist.
     #[serde(default)]
     pub playlist: Option<i64>,
+    /// How the files are named, without the extension: `{n}`, `{artist}`, `{title}`, `{album}`,
+    /// `{year}` and other text. The number is the place among the songs chosen together.
+    #[serde(default = "usual_name")]
+    #[schema(default = "{artist} - {title}")]
+    pub name: String,
+}
+
+fn usual_name() -> String {
+    USUAL.to_owned()
 }
 
 fn usual_quality() -> u32 {
@@ -42,9 +52,31 @@ fn usual_quality() -> u32 {
 
 impl Default for DownloadOptions {
     fn default() -> Self {
-        let (format, quality) = (Format::default(), usual_quality());
-        Self { format, quality, folder: String::new(), subfolder: false, playlist: None }
+        Self {
+            format: Format::default(),
+            quality: usual_quality(),
+            folder: String::new(),
+            subfolder: false,
+            playlist: None,
+            name: usual_name(),
+        }
     }
+}
+
+/// Names that somebody wrote by hand. They count more than those of the site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GivenNames {
+    pub title: String,
+    pub artist: String,
+}
+
+/// A song for the queue.
+#[derive(Clone, Debug)]
+pub struct NewSong {
+    pub song: Song,
+    /// Wanted although it is in the library.
+    pub again: bool,
+    pub names: Option<GivenNames>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -100,8 +132,13 @@ pub struct Batch {
 pub struct Download {
     pub id: i64,
     pub batch: i64,
+    /// Its place in the batch, from 0.
+    #[serde(skip)]
+    pub position: i64,
     pub state: DownloadState,
     pub song: Song,
+    /// What it is called in the library, if somebody knows better than the site.
+    pub names: Option<GivenNames>,
     /// What is downloaded for the song, if that is something else.
     pub choice: Option<Song>,
     /// What the song could be.
@@ -190,8 +227,10 @@ fn download(r: &Row) -> rusqlite::Result<Download> {
     Ok(Download {
         id: r.get("id")?,
         batch: r.get("batch")?,
+        position: r.get("position")?,
         state: named(r, "state")?,
         song: r.get::<_, Json<_>>("song")?.0,
+        names: r.get::<_, Option<Json<_>>>("names")?.map(|j| j.0),
         choice: r.get::<_, Option<Json<_>>>("choice")?.map(|j| j.0),
         candidates: r.get::<_, Json<_>>("candidates")?.0,
         track: r.get("track")?,
@@ -246,7 +285,7 @@ pub(crate) fn stations(limit: Option<&[i64]>) -> Result<Option<String>> {
 pub(crate) fn insert_batch<'a>(
     t: &Transaction,
     new: &NewBatch,
-    songs: impl Iterator<Item = (&'a Song, bool)>,
+    songs: impl Iterator<Item = (&'a Song, bool, Option<&'a GivenNames>)>,
 ) -> Result<i64> {
     t.execute(
         "INSERT INTO download_batch
@@ -265,26 +304,28 @@ pub(crate) fn insert_batch<'a>(
     )?;
     let id = t.last_insert_rowid();
     let mut insert = t.prepare(
-        "INSERT INTO download (batch, position, source, source_id, song, again)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO download (batch, position, source, source_id, song, again, names)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
-    for (position, (song, again)) in songs.enumerate() {
+    for (position, (song, again, names)) in songs.enumerate() {
         insert.execute(params![
             id,
             position as i64,
             name(&song.source),
             song.id,
             Json(song),
-            again
+            again,
+            names.map(Json)
         ])?;
     }
     Ok(id)
 }
 
 impl Store {
-    /// The second part of each song: whether it is wanted although it is in the library.
-    pub fn add_downloads(&self, new: &NewBatch, songs: &[(Song, bool)]) -> Result<i64> {
-        self.write(|t| insert_batch(t, new, songs.iter().map(|(song, again)| (song, *again))))
+    pub fn add_downloads(&self, new: &NewBatch, songs: &[NewSong]) -> Result<i64> {
+        self.write(|t| {
+            insert_batch(t, new, songs.iter().map(|s| (&s.song, s.again, s.names.as_ref())))
+        })
     }
 
     /// Those that somebody limited to some stations may see.
