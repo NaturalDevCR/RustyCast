@@ -28,10 +28,10 @@
   } from '@lucide/svelte'
   import { tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { api, ok, type S } from '../lib/api'
+  import { api, ApiError, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
-  import { lang, t } from '../lib/i18n.svelte'
+  import { errorText, lang, t } from '../lib/i18n.svelte'
   import { keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
@@ -80,6 +80,10 @@
   let descending = $state(false)
   let tracks = $state.raw<S['Track'][] | null>(null)
   let total = $state(0)
+  /** Why the songs cannot be shown. */
+  let failure = $state.raw<unknown>(null)
+  /** What was asked for to get the rows that are shown. */
+  let answered = ''
   let list = $state.raw<S['Folder'][]>([])
   const found = $derived(tree(list))
   let filters = $state.raw<Filters>({})
@@ -124,20 +128,43 @@
       sort,
       descending,
     }
+    const asked = JSON.stringify(query)
     let all: S['Track'][] = []
     let count = 0
     do {
       const part = { ...query, offset: all.length, limit: Math.min(500, wanted - all.length) }
-      const page = await ok(api.GET('/api/v1/tracks', { params: { query: part } })).catch(
-        () => null,
-      )
-      if (mine !== run || !page) return
+      let page
+      try {
+        page = await ok(api.GET('/api/v1/tracks', { params: { query: part } }))
+      } catch (e) {
+        if (mine !== run) return
+        // Without an answer, the rows of the same question are still the best there is.
+        const offline = e instanceof ApiError && e.code === 'offline'
+        if (!offline || !tracks || asked !== answered) fail(e)
+        return
+      }
+      if (mine !== run) return
       all = all.concat(page.tracks)
       count = page.total
       if (!page.tracks.length) break
     } while (all.length < Math.min(wanted, count))
     tracks = all
     total = count
+    answered = asked
+    failure = null
+  }
+  /** Takes the songs off the page, and with them whatever would act on them. */
+  function fail(why: unknown) {
+    // Before the field for a new name goes away, which would save it.
+    if (naming.startsWith('t:')) naming = ''
+    if (ids.length) {
+      dialog = null
+      menu = null
+    }
+    tracks = []
+    total = 0
+    answered = ''
+    failure = why
   }
   const loadFolders = async () => {
     list = await ok(api.GET('/api/v1/folders'))
@@ -150,6 +177,7 @@
     // Another place: nothing of the old one remains.
     void [folder, view]
     tracks = null
+    failure = null
     chosen.clear()
     naming = ''
   })
@@ -739,8 +767,8 @@
         <button
           class="icon-btn {filtered ? 'text-accent' : ''}"
           aria-expanded={filtering}
-          aria-label={t('library.filters')}
-          title={t('library.filters')}
+          aria-label={t(filtered ? 'library.filters_on' : 'library.filters')}
+          title={t(filtered ? 'library.filters_on' : 'library.filters')}
           onclick={() => (filtering = !filtering)}
         >
           <SlidersHorizontal size={18} />
@@ -916,7 +944,11 @@
             {/each}
           </tbody>
         </table>
-        {#if tracks && !keys.length}
+        {#if failure}
+          <div role="alert">
+            <Empty text={failure instanceof ApiError ? errorText(failure) : t('error.unknown')} />
+          </div>
+        {:else if tracks && !keys.length}
           <Empty
             text={t(
               search || view || filtered

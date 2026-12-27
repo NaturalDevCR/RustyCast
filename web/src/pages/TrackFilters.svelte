@@ -46,7 +46,11 @@
     <select
       class="input"
       value={filters.key ?? ''}
-      onchange={(e) => (filters = { ...filters, key: e.currentTarget.value || undefined })}
+      onchange={(e) => {
+        const key = e.currentTarget.value || undefined
+        // Without a key there is nothing to be compatible with.
+        filters = { ...filters, key, compatible: key ? filters.compatible : undefined }
+      }}
     >
       <option value="">{t('library.key_any')}</option>
       {#each KEYS as code (code)}<option value={code}>

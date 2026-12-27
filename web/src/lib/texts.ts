@@ -609,6 +609,7 @@ export const texts = {
   'library.missing': ['{n} missing', '{n} no encontradas'],
   'library.rhythm_pending': ['{n} without tempo yet', '{n} sin tempo todavía'],
   'library.filters': ['Tempo and key', 'Tempo y tonalidad'],
+  'library.filters_on': ['Tempo and key (filtering)', 'Tempo y tonalidad (con filtro)'],
   'library.bpm_min': ['BPM from', 'BPM desde'],
   'library.bpm_max': ['BPM to', 'BPM hasta'],
   'library.key_any': ['Any', 'Cualquiera'],

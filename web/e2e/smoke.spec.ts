@@ -75,13 +75,24 @@ test('songs are found by tempo and key', async () => {
   await page.getByLabel('BPM to').fill('126')
   await page.getByLabel('BPM to').press('Tab')
   await expect(page.getByRole('row')).toHaveCount(2)
+  // An active filter is not signalled by colour only.
+  const toggle = button('Tempo and key')
+  await expect(toggle).toHaveAccessibleName('Tempo and key (filtering)')
+  await expect(toggle).toHaveAttribute('title', 'Tempo and key (filtering)')
   await expect(page.getByRole('row', { name: /Tone 262/ })).toContainText('124')
   await page.getByRole('combobox', { name: 'Key' }).selectOption('9A')
   await expect(page.getByRole('row', { name: /Tone 262/ })).toHaveCount(0)
   await page.getByLabel('Include compatible keys').check()
   await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  await page.getByRole('combobox', { name: 'Key' }).selectOption('')
+  await expect(page.getByLabel('Include compatible keys')).not.toBeChecked()
+  const asked = page.waitForRequest((r) => r.url().includes('/api/v1/tracks?'))
+  await page.getByLabel('BPM to').fill('127')
+  await page.getByLabel('BPM to').press('Tab')
+  expect((await asked).url()).not.toContain('compatible')
   await button(/^Clear$/).click()
   await expect(page.getByRole('row')).toHaveCount(7)
+  await expect(button('Tempo and key')).toHaveAccessibleName('Tempo and key')
   await button('Tempo and key').click()
 
   await button(/^Tone 262/).dblclick()
@@ -138,6 +149,78 @@ test('a new folder is in sight although songs were filtered', async () => {
   await page.keyboard.press('Delete')
   await expect(page.getByRole('row')).toHaveCount(7)
   await button('Tempo and key').click()
+})
+
+test('a list that cannot be loaded says why', async () => {
+  const rows = page.getByRole('row')
+  const alert = page.getByRole('alert')
+  const range = async (from: string, to: string) => {
+    await page.getByLabel('BPM from').fill(from)
+    await page.getByLabel('BPM to').fill(to)
+    await page.getByLabel('BPM to').press('Tab')
+  }
+  await page.getByLabel('Search by title').fill('')
+  await rows.filter({ hasText: 'Tone 220' }).click()
+  await expect(page.getByText('1 selected')).toBeVisible()
+  await button('Tempo and key').click()
+  await range('200', '100')
+  await expect(alert).toHaveText('The lowest tempo must not be above the highest')
+  await expect(rows).toHaveCount(1)
+  await expect(page.getByText('1 selected')).toHaveCount(0)
+  // Another place starts without rows.
+  await button('All music').first().click()
+  await expect(alert).toHaveText('The lowest tempo must not be above the highest')
+  await range('', '')
+  await expect(rows).toHaveCount(7)
+  await expect(alert).toHaveCount(0)
+  await button('Tempo and key').click()
+  await go('Music library')
+  await expect(rows).toHaveCount(7)
+
+  // Without an answer, a refresh keeps the rows. Another order cannot show them.
+  await page.route('**/api/v1/tracks?*', (route) => route.abort())
+  const lost = page.waitForEvent('requestfailed')
+  const found = await page.request.get('/api/v1/tracks?search=Tone%20330')
+  const [{ id }] = (await found.json()).tracks
+  await page.request.put(`/api/v1/tracks/${id}/rhythm`, {
+    headers: { 'X-RustyCast': '1' },
+    data: { bpm: null, key: null },
+  })
+  await lost
+  await expect(rows).toHaveCount(7)
+  await expect(alert).toHaveCount(0)
+  await button('Length').click()
+  await expect(alert).toHaveText('The server does not answer')
+  await expect(rows).toHaveCount(1)
+  await page.unroute('**/api/v1/tracks?*')
+  await button(/^Name/).click()
+  await expect(rows).toHaveCount(7)
+  await expect(alert).toHaveCount(0)
+
+  // The browser reports the requests that were meant to fail.
+  for (const problem of problems.splice(0)) expect(problem).toMatch(/422|ERR_FAILED/)
+})
+
+test('an uncertain tempo or key is marked', async () => {
+  await page.route('**/api/v1/tracks?*', async (route) => {
+    const response = await route.fetch()
+    const body: { tracks: components['schemas']['Track'][] } = await response.json()
+    for (const track of body.tracks) {
+      track.tempo = { ...track.tempo, value: 128, doubtful: true }
+      track.key = { ...track.key, value: '5A', doubtful: true }
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await button('Length').click()
+  const row = page.getByRole('row', { name: /Tone 262/ })
+  for (const value of ['128', '5A']) {
+    const cell = row.getByRole('cell', { name: new RegExp(`^${value}`) })
+    await expect(cell.getByText('?', { exact: true })).toBeVisible()
+    await expect(cell).toContainText('(uncertain)')
+  }
+  await page.unroute('**/api/v1/tracks?*')
+  await button(/^Name/).click()
+  await expect(row).not.toContainText('(uncertain)')
 })
 
 test('a station plays the folder of a playlist', async () => {
