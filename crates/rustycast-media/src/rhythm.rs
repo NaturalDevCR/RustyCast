@@ -58,7 +58,8 @@ impl RhythmBuilder {
             resampler: Resampler::new(SAMPLE_RATE_HZ, RATE as u32)
                 .expect("both rates are supported"),
             stereo: Vec::new(),
-            mono: Vec::new(),
+            // Always the same size. macOS keeps freed blocks of every other size.
+            mono: Vec::with_capacity(MAX_SAMPLES),
             given_up: false,
         }
     }
@@ -74,10 +75,12 @@ impl RhythmBuilder {
             tracing::warn!("tempo and key: {e}");
             self.given_up = true;
         }
-        self.mono.extend(self.stereo.chunks_exact(2).map(|f| (f[0] + f[1]) / 2.0));
-        self.given_up |= self.mono.len() > MAX_SAMPLES;
+        // Checked before extending, so that the buffer never grows.
+        self.given_up |= self.mono.len() + self.stereo.len() / 2 > MAX_SAMPLES;
         if self.given_up {
             self.mono = Vec::new();
+        } else {
+            self.mono.extend(self.stereo.chunks_exact(2).map(|f| (f[0] + f[1]) / 2.0));
         }
     }
 

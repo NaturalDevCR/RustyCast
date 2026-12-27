@@ -872,6 +872,7 @@ mod tests {
                     (30.0..=300.0).contains(&a.bpm) && (0.0..duration).contains(&a.time)
                 })
             );
+            assert!(p.grid.anchors().windows(2).all(|w| w[1].time - w[0].time > 0.1));
             assert!((30.0..=300.0).contains(&p.bpm));
         }
     }
