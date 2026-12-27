@@ -105,7 +105,7 @@ What happens to them:
 - The panel never shows them again, only the site, whether there is a session, until when, and when you saved them. They do not appear in the log either.
 - Only administrators can save, test and delete them. An API key with the role `admin` can too.
 
-**Test cookies** asks YouTube for a list that only somebody who is signed in has, and says whether YouTube accepts them. There is no such test for SoundCloud. The test has not been tried with a real account yet.
+**Test cookies** asks YouTube for a list that only somebody who is signed in has, and says whether YouTube accepts them. There is no such test for SoundCloud.
 
 **Delete cookies** removes them from the server, also when the module needs a repair. The session itself goes on until you end it in the settings of the account.
 
