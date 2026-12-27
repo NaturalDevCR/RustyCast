@@ -183,26 +183,69 @@ fn find_rhythm(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
         return file_gone(app, id);
     }
     let run = std::panic::AssertUnwindSafe(|| detect_rhythm(&file, || app.is_stopping()));
-    let failure = match std::panic::catch_unwind(run) {
-        Ok(Ok(rhythm)) => return save_rhythm(app, id, &file, &rhythm),
+    let rhythm = match std::panic::catch_unwind(run) {
+        Ok(Ok(rhythm)) => rhythm,
         Ok(Err(AnalysisError::Cancelled)) => return Ok(Outcome::Done),
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => "the decoder crashed on this file".to_owned(),
+        // It could be played before, so this does not take it off the air.
+        Ok(Err(e)) => {
+            tracing::warn!(path, "tempo and key: {e}");
+            Rhythm::default()
+        }
+        Err(_) => {
+            tracing::warn!(path, "tempo and key: the decoder crashed on this file");
+            Rhythm::default()
+        }
     };
-    // The disk may have gone away in the middle of the song.
-    if !file.exists() {
-        return file_gone(app, id);
-    }
-    // It could be played before, so this does not take it off the air.
-    tracing::warn!(path, "tempo and key: {failure}");
-    save_rhythm(app, id, &file, &Rhythm::default())
+    save_rhythm(app, id, &file, &rhythm)
 }
 
 fn save_rhythm(app: &App, id: i64, file: &Path, rhythm: &Rhythm) -> Result<Outcome, StoreError> {
     let tags = Tags::read(file).unwrap_or_default();
+    // A disk that goes away in the middle of a song can look like a shorter song without tags.
+    if !file.exists() {
+        return file_gone(app, id);
+    }
     match app.store.save_rhythm(id, tags.bpm, tags.key, rhythm) {
         // Deleted in the meantime.
         Err(StoreError::NotFound) => Ok(Outcome::Done),
         other => other.map(|()| Outcome::Done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustycast_store::FileInfo;
+
+    use super::*;
+    use crate::config::Config;
+
+    /// A song with a tempo in its tags, whose file is gone by the time the result is saved.
+    fn save_without_the_file(others_are_there: bool) -> (Option<f64>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::load(dir.path(), |_| None).unwrap();
+        config.mdns = false;
+        let app = App::new(config).unwrap();
+        let media = &app.config.media_dir;
+        std::fs::create_dir_all(media).unwrap();
+        if others_are_there {
+            std::fs::write(media.join("other.wav"), b"x").unwrap();
+        }
+        let song = FileInfo { path: "a.wav".into(), bpm: Some(128.0), ..Default::default() };
+        let id = app.store.save_file(&song).unwrap();
+        // What a read that stopped halfway would have found
+        let partial = Rhythm { bpm: Some(90.0), ..Default::default() };
+        save_rhythm(&app, id, &media.join("a.wav"), &partial).unwrap();
+        let track = app.store.track(id).unwrap();
+        (track.tempo.value, track.missing)
+    }
+
+    #[test]
+    fn a_disk_that_went_away_changes_nothing() {
+        assert_eq!(save_without_the_file(false), (Some(128.0), false));
+    }
+
+    #[test]
+    fn a_file_that_went_away_is_missing_and_keeps_its_tempo() {
+        assert_eq!(save_without_the_file(true), (Some(128.0), true));
     }
 }
