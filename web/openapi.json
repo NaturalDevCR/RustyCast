@@ -4963,6 +4963,37 @@
         }
       }
     },
+    "/api/v1/tracks/{track}/sound": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Format and quality, as the file itself tells them.",
+        "operationId": "library_sound",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoundInfo"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/{track}/split": {
       "post": {
         "tags": [
@@ -6652,9 +6683,11 @@
             "$ref": "#/components/schemas/SplitMethod"
           },
           "name": {
-            "type": "string",
-            "description": "How the files of the songs are named. The number is their place in the recording.",
-            "default": "{n} - {artist} - {title}"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How the files of the songs are named, if not like other downloads. The number is their\nplace in the recording."
           },
           "review": {
             "type": "boolean",
@@ -10310,6 +10343,61 @@
           "saved": {
             "$ref": "#/components/schemas/DspSettings",
             "description": "The permanent setting."
+          }
+        }
+      },
+      "SoundInfo": {
+        "type": "object",
+        "description": "What a file says about its sound. Nothing is decoded.",
+        "required": [
+          "format"
+        ],
+        "properties": {
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Bits per sample. Formats that leave something out have none.",
+            "minimum": 0
+          },
+          "bitrate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "In kbps, on average.",
+            "minimum": 0
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string",
+            "description": "For example `MP3`, `AAC` or `FLAC`. The extension if nothing else is known."
+          },
+          "lossless": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the format keeps everything. The sound can have lost something before."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "In Hz.",
+            "minimum": 0
           }
         }
       },

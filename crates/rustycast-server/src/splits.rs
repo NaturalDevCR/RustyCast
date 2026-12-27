@@ -712,7 +712,7 @@ pub(crate) fn begin(app: &App, arrived: Arrived) -> ApiResult<()> {
             quality: batch.options.quality,
             folder: batch.folder.clone(),
             playlist: batch.options.playlist,
-            name: split.name.clone(),
+            name: split.name.as_ref().unwrap_or(&batch.options.name).clone(),
             album: if song.album.is_empty() { &song.title } else { &song.album }.clone(),
             genre: song.genre.clone(),
             year: song.year,

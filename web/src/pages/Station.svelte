@@ -20,6 +20,7 @@
   import { presetName, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
+  import { ask } from '../ui/ask.svelte'
   import Ambient from '../ui/Ambient.svelte'
   import Copy from '../ui/Copy.svelte'
   import Cover from '../ui/Cover.svelte'
@@ -69,14 +70,13 @@
 
   const absolute = (url: string) => (url.startsWith('/') ? location.origin + url : url)
   const skip = () => attempt(() => ok(api.POST('/api/v1/stations/{station}/skip', { params })))
-  const pause = () =>
-    attempt(() =>
-      ok(
-        s.paused
-          ? api.POST('/api/v1/stations/{station}/resume', { params })
-          : api.POST('/api/v1/stations/{station}/pause', { params }),
-      ),
-    )
+  async function pause() {
+    if (s.paused) {
+      return attempt(() => ok(api.POST('/api/v1/stations/{station}/resume', { params })))
+    }
+    if (!(await ask(t('station.pause_ask', { name: s.name }), t('pause')))) return
+    await attempt(() => ok(api.POST('/api/v1/stations/{station}/pause', { params })))
+  }
   const setVolume = (volume: number) =>
     attempt(() => ok(api.PUT('/api/v1/stations/{station}/volume', { params, body: { volume } })))
   const setPreset = (preset: string) =>

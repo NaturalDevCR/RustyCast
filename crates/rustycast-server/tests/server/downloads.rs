@@ -108,6 +108,10 @@ fn a_playlist_arrives_in_the_library() {
     let tags = Tags::read(&file).unwrap();
     assert_eq!((tags.title.as_deref(), tags.album.as_deref()), (Some("Song 1"), Some("Album 1")));
     let track = &all(&history, "track")[1];
+    let sound = s.api(&admin, "GET", &format!("/tracks/{track}/sound"), Value::Null).ok();
+    assert_eq!((&sound["format"], &sound["lossless"]), (&json!("MP3"), &json!(false)));
+    let gone = s.api(&admin, "GET", "/tracks/999/sound", Value::Null);
+    assert_eq!(gone.status, 404);
     let cover = s.api(&admin, "GET", &format!("/tracks/{track}/artwork"), Value::Null);
     let cover = image::load_from_memory(&cover.body).unwrap();
     assert_eq!((cover.width(), cover.height()), (180, 180), "without what is beside the cover");
@@ -1139,9 +1143,9 @@ fn a_long_recording_arrives_as_songs() {
     assert_eq!(all(&history, "state"), ["done", "done"], "{history}");
     let folder = s.dir.path().join("media/Albums");
     assert!(folder.join("Band 1 - Song 1.mp3").exists());
-    let tags = Tags::read(&folder.join("02 - Guest - Second.mp3")).unwrap();
+    let tags = Tags::read(&folder.join("Guest - Second.mp3")).unwrap();
     assert_eq!((tags.artist.as_deref(), tags.album.as_deref()), (Some("Guest"), Some("Song 1")));
-    assert!(folder.join("01 - Band 1 - First.mp3").exists());
+    assert!(folder.join("Band 1 - First.mp3").exists());
     let track = &history["downloads"][0]["track"];
     let cover = s.api(&admin, "GET", &format!("/tracks/{track}/artwork"), Value::Null);
     let cover = image::load_from_memory(&cover.body).unwrap();
@@ -1186,7 +1190,13 @@ fn a_long_recording_arrives_as_songs() {
 #[test]
 fn a_recording_waits_for_somebody() {
     let (s, _fake, admin) = installed();
-    s.get(&admin, &video("times000002"), &[0], splitting("New", json!({}))).ok();
+    s.get(
+        &admin,
+        &video("times000002"),
+        &[0],
+        splitting("New", json!({ "name": " {n}. {title}" })),
+    )
+    .ok();
     let split = s.split_of(&admin, "review");
     assert_eq!((&split["method"]["kind"], &split["songs"]), (&json!("tracklist"), &json!(3)));
     assert_eq!((&split["options"]["folder"], &split["track"]), (&json!("New"), &Value::Null));
@@ -1206,7 +1216,7 @@ fn a_recording_waits_for_somebody() {
     let path = format!("/splits/{}/apply", split["id"]);
     s.api(&admin, "POST", &path, json!({ "version": split["version"] })).ok();
     s.split_of(&admin, "done");
-    assert!(s.dir.path().join("media/New/03 - Band 2 - Third.opus").exists());
+    assert!(s.dir.path().join("media/New/03. Third.opus").exists());
     let download = s.app.store.download(waiting["id"].as_i64().unwrap()).unwrap();
     assert_eq!(download.state, rustycast_store::DownloadState::Done);
     assert_eq!(s.recordings(), 0);
@@ -1252,7 +1262,7 @@ fn silence_between_songs_is_enough() {
     let (s, _fake, admin) = installed();
     s.get(&admin, &video("tape0000001"), &[0], splitting("", json!({ "review": false }))).ok();
     assert_eq!(all(&s.downloaded(&admin), "state"), ["done"]);
-    assert!(s.dir.path().join("media/03 - Band 1 - Song 1 3.opus").exists());
+    assert!(s.dir.path().join("media/Band 1 - Song 1 3.opus").exists());
     // Where nothing is clear, somebody has to look all the same.
     s.get(&admin, &video("tape0000002"), &[0], {
         splitting("", json!({ "review": false, "method": { "kind": "chapters" } }))

@@ -390,3 +390,28 @@ fn the_whole_number_tempo_of_an_m4a_is_read() {
     Tags::write(&path, &edit).unwrap();
     assert_eq!(Tags::read(&path).unwrap().bpm, Some(128.0));
 }
+
+#[test]
+fn a_file_says_how_good_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = SoundInfo::read(&tone(dir.path(), 44_100)).unwrap();
+    let expected = SoundInfo {
+        format: "WAV".into(),
+        bitrate: Some(1411),
+        sample_rate: Some(44_100),
+        bit_depth: Some(16),
+        channels: Some(2),
+        lossless: Some(true),
+    };
+    assert_eq!(wav, expected);
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tone.ogg");
+    let ogg = SoundInfo::read(Path::new(fixture)).unwrap();
+    assert_eq!((&ogg.format[..], ogg.lossless, ogg.bit_depth), ("Vorbis", Some(false), None));
+
+    // Nothing is known about these, but the extension.
+    let strange = dir.path().join("a.wma");
+    std::fs::write(&strange, "no sound").unwrap();
+    let info = SoundInfo::read(&strange).unwrap();
+    assert_eq!(info, SoundInfo { format: "WMA".into(), ..Default::default() });
+    assert!(SoundInfo::read(&dir.path().join("gone.mp3")).is_err());
+}

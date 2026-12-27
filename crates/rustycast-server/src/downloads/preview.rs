@@ -359,8 +359,10 @@ pub(super) fn check_options(
     crate::library::pattern(&options.name)?;
     if let Some(split) = &mut options.split {
         crate::splits::check_method(&split.method)?;
-        split.name = split.name.trim().to_owned();
-        crate::library::pattern(&split.name)?;
+        if let Some(name) = &mut split.name {
+            *name = name.trim().to_owned();
+            crate::library::pattern(name)?;
+        }
         if !(10..=LONGEST as u32).contains(&split.longer_than) {
             return Err(ApiError::invalid("only recordings of 10 seconds to 4 hours can be split"));
         }

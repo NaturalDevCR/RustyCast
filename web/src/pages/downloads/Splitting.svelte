@@ -7,13 +7,19 @@
   import MethodFields from '../splits/MethodFields.svelte'
 
   /** Whether and how long recordings become several songs. */
-  let { split = $bindable() }: { split: S['DownloadSplit'] | null | undefined } = $props()
+  let {
+    split = $bindable(),
+    name,
+  }: {
+    split: S['DownloadSplit'] | null | undefined
+    /** How other songs are named. The parts are too, until somebody changes it. */
+    name: string
+  } = $props()
 
   const usual = () => ({
     method: { kind: 'auto' as const },
     longer_than: 900,
     review: true,
-    name: '{n} - {artist} - {title}',
   })
 </script>
 
@@ -51,7 +57,7 @@
     />
     <NamePattern
       label={t('downloads.split.name')}
-      bind:value={() => split!.name ?? usual().name, (name) => (split!.name = name)}
+      bind:value={() => split!.name ?? name, (own) => (split!.name = own)}
       numbered
     />
   </fieldset>

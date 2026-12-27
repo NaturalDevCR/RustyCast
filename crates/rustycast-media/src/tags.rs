@@ -85,7 +85,7 @@ fn describe(error: &dyn std::error::Error) -> String {
     text
 }
 
-fn open(path: &Path) -> Result<lofty::file::TaggedFile, TagError> {
+pub(crate) fn open(path: &Path) -> Result<lofty::file::TaggedFile, TagError> {
     Probe::open(path)
         .map_err(|e| TagError::Read(describe(&e)))?
         .options(ParseOptions::new())

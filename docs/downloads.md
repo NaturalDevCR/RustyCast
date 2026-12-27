@@ -70,10 +70,11 @@ An album or a concert in one video can arrive as single songs. The list shows ho
 | Only if longer than | 15 minutes. What is shorter arrives in one piece |
 | How | [Automatic](library.md#how-the-songs-are-found): chapters, then the times in the description, then silence |
 | Look at the parts first | On: the recording waits until you [approve its parts](library.md#reviewing-the-parts) |
-| File names of the parts | `{n} - {artist} - {title}` |
+| File names of the parts | Like the other songs of the download. Insert the number to keep the files in order |
 
 - While it waits, the recording is not in the library, so no station plays it. The queue goes on with other songs. **Split** at the top of the page shows how many wait. What nobody approves is deleted after 30 days, and cancelling the download deletes it at once.
 - Without looking first, the songs arrive by themselves. RustyCast still asks if it finds no parts or more than 300, or if silence leaves a part of more than 20 minutes. Songs that the library has already are not cut again, but do come into the playlist.
+- The names come from the chapters or the list, and go into the tags and the file names. Without an artist there, it is the one of the recording. The place of the song is always in the tags.
 - Format, quality, folder and playlist are those of the download. The sound is only converted once, when it is cut.
 - The recording counts as downloaded afterwards. If it is wanted again for a playlist, all of its songs are added.
 - [Watched playlists](#watching-playlists) have the same option.

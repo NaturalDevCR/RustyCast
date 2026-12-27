@@ -15,7 +15,6 @@ use utoipa::ToSchema;
 
 use crate::db::{Json, Result, found};
 use crate::folders::usable;
-use crate::splits::PART_NAME;
 use crate::{Store, now};
 
 /// How songs are downloaded, and where to.
@@ -62,10 +61,10 @@ pub struct DownloadSplit {
     #[serde(default = "yes")]
     #[schema(default = true)]
     pub review: bool,
-    /// How the files of the songs are named. The number is their place in the recording.
-    #[serde(default = "part_name")]
-    #[schema(default = "{n} - {artist} - {title}")]
-    pub name: String,
+    /// How the files of the songs are named, if not like other downloads. The number is their
+    /// place in the recording.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 fn long() -> u32 {
@@ -74,10 +73,6 @@ fn long() -> u32 {
 
 fn yes() -> bool {
     true
-}
-
-fn part_name() -> String {
-    PART_NAME.to_owned()
 }
 
 fn usual_name() -> String {
