@@ -421,6 +421,7 @@ impl Store {
                 [limit],
             )?;
             t.execute("DELETE FROM session WHERE expires_at < ?1", [now()])?;
+            t.execute("DELETE FROM split WHERE finished_at < ?1", [limit])?;
             t.execute("DELETE FROM download WHERE finished_at < ?1", [limit])?;
             t.execute(
                 "DELETE FROM download_batch AS b WHERE created_at < ?1

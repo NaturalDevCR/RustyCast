@@ -8,6 +8,7 @@ mod model;
 mod page;
 mod people;
 mod playback;
+mod splits;
 mod stations;
 mod watches;
 
@@ -19,4 +20,5 @@ pub use model::*;
 pub use page::*;
 pub use people::*;
 pub use playback::*;
+pub use splits::*;
 pub use watches::*;

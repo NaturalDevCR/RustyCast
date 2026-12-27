@@ -5,6 +5,7 @@ mod decode;
 mod ffmpeg;
 mod fingerprint;
 mod key;
+mod levels;
 mod resample;
 mod rhythm;
 mod tags;
@@ -14,6 +15,7 @@ pub use decode::{AbortHandle, DecodeError, Decoder};
 pub use ffmpeg::ffmpeg_available;
 pub use fingerprint::{FingerprintIndex, similarity};
 pub use key::MusicalKey;
+pub use levels::{Levels, measure};
 pub use rhythm::{
     Anchor, Beat, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, RHYTHM_VERSION, Rhythm, detect_rhythm,
 };

@@ -70,7 +70,7 @@ pub fn made_name(stem: &str, extension: &str) -> Option<String> {
 }
 
 /// Adds a number to a name until it is free.
-fn numbered_name(folder: &str, name: &str, free: impl Fn(&str) -> bool) -> String {
+pub(crate) fn numbered_name(folder: &str, name: &str, free: impl Fn(&str) -> bool) -> String {
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
     let join = |name: String| if folder.is_empty() { name } else { format!("{folder}/{name}") };
     (1u32..)

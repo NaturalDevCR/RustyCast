@@ -242,3 +242,22 @@ fn one_pass_finds_the_tempo_as_well() {
     assert_eq!(a.rhythm, rhythm(&path));
     assert_eq!(run(&write(dir.path(), "b.wav", &silence(40.0))).rhythm, Rhythm::default());
 }
+
+#[test]
+fn recordings_are_measured_over_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = [song(1, 20.0), silence(2.0), song(2, 20.05)].concat();
+    let path = write(dir.path(), "a.wav", &audio);
+    let mut heard = 0.0;
+    let m = measure(&path, || false, |seconds| heard = seconds).unwrap();
+    close(m.duration, 42.05, 0.01, "duration");
+    assert_eq!(m.steps.len(), 421);
+    close(heard, 42.0, 0.1, "progress");
+    let loudness = f64::from(m.lufs.unwrap());
+    close(loudness, f64::from(run(&path).lufs.unwrap()), 0.1, "loudness");
+    assert!(m.steps[201..219].iter().all(|l| f64::from(*l) < loudness - 40.0));
+    assert!(m.steps[5..199].iter().all(|l| f64::from(*l) > loudness - 15.0));
+    assert!(matches!(measure(&path, || true, |_| {}), Err(AnalysisError::Cancelled)));
+    let silent = write(dir.path(), "b.wav", &silence(3.0));
+    assert_eq!(measure(&silent, || false, |_| {}).unwrap().lufs, None);
+}

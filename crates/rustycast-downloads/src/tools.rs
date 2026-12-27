@@ -13,6 +13,7 @@ use utoipa::ToSchema;
 use crate::ToolError;
 use crate::archive::unpack;
 use crate::check::QUICK;
+use crate::convert::Ffmpeg;
 use crate::memory::{Memory, UNPACK_FFMPEG};
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
 use crate::release::{self, Asset, Release, fetch, is_version};
@@ -55,6 +56,17 @@ pub struct Toolbox {
     pub quickjs: PathBuf,
     pub home: PathBuf,
     pub memory: Memory,
+}
+
+impl Toolbox {
+    pub fn sound(&self) -> Ffmpeg {
+        Ffmpeg {
+            ffmpeg: self.ffmpeg.clone(),
+            ffprobe: self.ffprobe.clone(),
+            home: self.home.clone(),
+            memory: self.memory.clone(),
+        }
+    }
 }
 
 pub struct Tools {
@@ -454,6 +466,17 @@ impl Tools {
         let home = self.home();
         std::fs::create_dir_all(&home)?;
         Ok(Toolbox { yt_dlp, quickjs, ffmpeg, ffprobe, home, memory: self.memory.clone() })
+    }
+
+    /// Only what reads and writes sound: of the system, or else a version that was installed. `home`
+    /// is where the programs run.
+    pub fn sound(&self, version: Option<&str>, home: PathBuf) -> Option<Ffmpeg> {
+        let folder = self.system().or_else(|| {
+            let version = version.filter(|v| self.has(Tool::Ffmpeg, v))?;
+            self.folder(Tool::Ffmpeg, version).ok()
+        })?;
+        let (ffmpeg, ffprobe) = (folder.join("ffmpeg"), folder.join("ffprobe"));
+        Some(Ffmpeg { ffmpeg, ffprobe, home, memory: self.memory.clone() })
     }
 
     /// Whether a version is there and complete. See [`install`](Self::install) for what that means.

@@ -19,6 +19,7 @@ use crate::downloads::{Module, ModuleStatus};
 use crate::error::{ApiError, ApiResult};
 use crate::library::{AnalysisProgress, AnalysisStatus};
 use crate::live::{Live, StationStatus};
+use crate::splits::Splitter;
 
 /// Settings of the whole server, edited in the panel by an administrator.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -199,6 +200,10 @@ pub enum Event {
         /// Whether the module can be used.
         ready: bool,
     },
+    /// Something about a recording that is split has changed. Only sent to those who may split.
+    Splits {
+        split: i64,
+    },
 }
 
 /// Something that webhooks may report.
@@ -234,6 +239,7 @@ pub struct App {
     /// Held while files and their database entries are changed together.
     pub files: Mutex<()>,
     pub downloads: Module,
+    pub splits: Splitter,
     pub stopping: AtomicBool,
     pub started_at: i64,
 }
@@ -292,6 +298,7 @@ impl App {
             requesting: Mutex::default(),
             files: Mutex::default(),
             downloads,
+            splits: Splitter::default(),
             stopping: AtomicBool::new(false),
             started_at: now(),
             config,

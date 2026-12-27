@@ -152,7 +152,8 @@ pub async fn serve(
     // At the same time, so that both together take no longer than the slower one.
     let module = async {
         if begun.await.is_ok() {
-            app.downloads.finish(Duration::from_secs(5)).await;
+            let limit = Duration::from_secs(5);
+            tokio::join!(app.downloads.finish(limit), app.splits.finish(limit));
         }
     };
     tokio::join!(connections, module).0

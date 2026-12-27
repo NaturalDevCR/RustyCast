@@ -17,6 +17,7 @@ pub mod naming;
 pub mod process;
 pub mod release;
 pub mod song;
+pub mod split;
 pub mod spotify;
 pub mod tools;
 pub mod web;

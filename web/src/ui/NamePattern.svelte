@@ -4,10 +4,13 @@
   let {
     value = $bindable(),
     numbered = true,
+    onpiece,
   }: {
     value: string
     /** Whether the songs have an order that can be part of their names. */
     numbered?: boolean
+    /** A button has changed it. */
+    onpiece?: () => void
   } = $props()
 
   const PIECES: [string, Key][] = [
@@ -27,6 +30,7 @@
     input.setRangeText(piece, input.selectionStart ?? end, input.selectionEnd ?? end, 'end')
     value = input.value
     input.focus()
+    onpiece?.()
   }
 </script>
 

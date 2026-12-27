@@ -1871,6 +1871,302 @@
         ]
       }
     },
+    "/api/v1/splits": {
+      "get": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "All recordings that wait or are being split, and the last ones that are finished.",
+        "operationId": "splits_list",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}": {
+      "get": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "One recording with its parts.",
+        "operationId": "splits_get",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Give it up. A file of the library stays as it is, a downloaded recording is deleted.",
+        "operationId": "splits_discard",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Change the parts, or what the songs have in common. Answers with the code `split_changed` if\nsomebody else has changed something since `version`.",
+        "operationId": "splits_change",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}/apply": {
+      "post": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Cut the selected parts and put them into the library.",
+        "operationId": "splits_apply",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}/audio": {
+      "get": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "The whole recording, also in ranges.",
+        "operationId": "splits_audio",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "audio/*": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}/detect": {
+      "post": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Look for the parts in another way. Replaces the parts.",
+        "operationId": "splits_detect",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitDetect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}/levels": {
+      "get": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "How loud the recording is: one byte for every 100 ms, which stands for `value / 2 - 100` LUFS.",
+        "operationId": "splits_levels",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/splits/{split}/retry": {
+      "post": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Try again what failed. Songs that were saved already are not made again.",
+        "operationId": "splits_retry",
+        "parameters": [
+          {
+            "name": "split",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stations": {
       "get": {
         "tags": [
@@ -4667,6 +4963,56 @@
         }
       }
     },
+    "/api/v1/tracks/{track}/split": {
+      "post": {
+        "tags": [
+          "splits"
+        ],
+        "summary": "Look for the songs in a file of the library. If somebody has begun already, gives what there is.\nWithout FFmpeg, answers with the code `ffmpeg_missing`.",
+        "operationId": "splits_create",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTrackSplit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/{track}/tags": {
       "put": {
         "tags": [
@@ -7166,6 +7512,26 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Something about a recording that is split has changed. Only sent to those who may split.",
+            "required": [
+              "split",
+              "type"
+            ],
+            "properties": {
+              "split": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "splits"
+                ]
+              }
+            }
           }
         ],
         "description": "Messages of the WebSocket at `/api/v1/events`."
@@ -8182,6 +8548,17 @@
           }
         }
       },
+      "NewTrackSplit": {
+        "type": "object",
+        "description": "What to do with a file of the library.",
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/SplitMethod",
+            "description": "How to look for the songs. Can be changed later."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewUpload": {
         "type": "object",
         "required": [
@@ -8613,6 +8990,106 @@
           "light",
           "dark"
         ]
+      },
+      "PartChange": {
+        "type": "object",
+        "description": "A part as somebody wants it. It ends where the next one begins.",
+        "required": [
+          "start",
+          "title",
+          "artist",
+          "selected"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "selected": {
+            "type": "boolean"
+          },
+          "start": {
+            "type": "number",
+            "format": "double",
+            "description": "In seconds."
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PartView": {
+        "allOf": [
+          {
+            "type": "object",
+            "description": "What becomes a song.",
+            "required": [
+              "start",
+              "end",
+              "title",
+              "artist",
+              "selected"
+            ],
+            "properties": {
+              "artist": {
+                "type": "string"
+              },
+              "end": {
+                "type": "number",
+                "format": "double"
+              },
+              "known": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "A track of the library that seems to be the same."
+              },
+              "selected": {
+                "type": "boolean"
+              },
+              "start": {
+                "type": "number",
+                "format": "double",
+                "description": "In seconds. Each part begins where the one before ends."
+              },
+              "title": {
+                "type": "string"
+              },
+              "track": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The track that it has become."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What its file will be called, if it is selected."
+              },
+              "number": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The number of the song, if it is selected.",
+                "minimum": 0
+              }
+            }
+          }
+        ],
+        "description": "A part as it is shown."
       },
       "PasswordChange": {
         "type": "object",
@@ -9988,6 +10465,568 @@
             "description": "What listeners hear."
           }
         }
+      },
+      "SplitChange": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "options": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SplitOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PartChange"
+            },
+            "description": "All parts from the beginning to the end."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "That of the last answer. If somebody else has changed something since, nothing happens."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SplitDetect": {
+        "type": "object",
+        "required": [
+          "version",
+          "method"
+        ],
+        "properties": {
+          "method": {
+            "$ref": "#/components/schemas/SplitMethod"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SplitList": {
+        "type": "object",
+        "required": [
+          "splits",
+          "waiting"
+        ],
+        "properties": {
+          "splits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SplitSummary"
+            },
+            "description": "What is not finished first."
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many wait for somebody."
+          }
+        }
+      },
+      "SplitMethod": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The first that finds something: chapters, the times in the description, silence.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "auto"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "chapters"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Lines with a time and a name.",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tracklist"
+                ]
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Without it, the description of the recording is used."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "threshold",
+              "length",
+              "song",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "silence"
+                ]
+              },
+              "length": {
+                "type": "number",
+                "format": "double",
+                "description": "How long it has to last, in seconds.",
+                "maximum": 10,
+                "minimum": 0.3
+              },
+              "song": {
+                "type": "number",
+                "format": "double",
+                "description": "Shortest song, in seconds.",
+                "maximum": 1800,
+                "minimum": 5
+              },
+              "threshold": {
+                "type": "number",
+                "format": "double",
+                "description": "How much quieter than the whole recording it has to be, in LU.",
+                "maximum": -15,
+                "minimum": -60
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "seconds",
+              "kind"
+            ],
+            "properties": {
+              "around": {
+                "type": "number",
+                "format": "double",
+                "description": "Cut at the quietest moment up to this many seconds away. 0: exactly.",
+                "maximum": 30,
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "interval"
+                ]
+              },
+              "seconds": {
+                "type": "number",
+                "format": "double",
+                "description": "Length of each part.",
+                "maximum": 7200,
+                "minimum": 10
+              }
+            }
+          }
+        ],
+        "description": "How to find the parts of a recording."
+      },
+      "SplitOptions": {
+        "type": "object",
+        "description": "What the parts have in common.",
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "first": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of the first song.",
+            "default": 1,
+            "maximum": 99999,
+            "minimum": 0
+          },
+          "folder": {
+            "type": "string",
+            "description": "Where the files go. Empty for the top level."
+          },
+          "format": {
+            "$ref": "#/components/schemas/DownloadFormat"
+          },
+          "genre": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "How the files are named, like in downloads.",
+            "default": "{n} - {artist} - {title}"
+          },
+          "playlist": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Also add the songs to this playlist."
+          },
+          "quality": {
+            "type": "integer",
+            "format": "int32",
+            "description": "In kbps: 128, 192, 256 or 320. Not used for the original format and for FLAC.",
+            "default": 192,
+            "minimum": 0
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "The songs take the place of the file in all playlists, and the file goes to the trash."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SplitProblem": {
+        "type": "string",
+        "description": "Why a split failed, or why somebody has to look at it.",
+        "enum": [
+          "nothing_found",
+          "too_many",
+          "long_part",
+          "source_changed",
+          "source_gone",
+          "ffmpeg_missing",
+          "damaged",
+          "disk_full",
+          "memory",
+          "internal"
+        ]
+      },
+      "SplitState": {
+        "type": "string",
+        "enum": [
+          "measuring",
+          "review",
+          "queued",
+          "cutting",
+          "done",
+          "failed",
+          "discarded"
+        ]
+      },
+      "SplitSummary": {
+        "type": "object",
+        "description": "A recording that becomes several songs, without its parts.",
+        "required": [
+          "id",
+          "state",
+          "message",
+          "title",
+          "artist",
+          "songs",
+          "created_by",
+          "created_at"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "download": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The download that it comes from."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "In seconds, once it is known."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SplitProblem",
+                "description": "Why it failed, or why somebody has to look at it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it is discarded if nobody does anything."
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "message": {
+            "type": "string",
+            "description": "The same in the words of the program that failed."
+          },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "How far the current step is, from 0 to 1."
+          },
+          "songs": {
+            "type": "integer",
+            "description": "How many songs are selected.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/SplitState"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The file in the library that it comes from."
+          }
+        }
+      },
+      "SplitVersion": {
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "SplitView": {
+        "allOf": [
+          {
+            "type": "object",
+            "description": "A recording that becomes several songs, without its parts.",
+            "required": [
+              "id",
+              "state",
+              "message",
+              "title",
+              "artist",
+              "songs",
+              "created_by",
+              "created_at"
+            ],
+            "properties": {
+              "artist": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "created_by": {
+                "type": "string"
+              },
+              "download": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The download that it comes from."
+              },
+              "duration": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "In seconds, once it is known."
+              },
+              "error": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SplitProblem",
+                    "description": "Why it failed, or why somebody has to look at it."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expires_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "When it is discarded if nobody does anything."
+              },
+              "finished_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "message": {
+                "type": "string",
+                "description": "The same in the words of the program that failed."
+              },
+              "progress": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "How far the current step is, from 0 to 1."
+              },
+              "songs": {
+                "type": "integer",
+                "description": "How many songs are selected.",
+                "minimum": 0
+              },
+              "state": {
+                "$ref": "#/components/schemas/SplitState"
+              },
+              "title": {
+                "type": "string"
+              },
+              "track": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The file in the library that it comes from."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "version",
+              "editable",
+              "method",
+              "parts",
+              "options",
+              "chapters",
+              "description",
+              "folder"
+            ],
+            "properties": {
+              "chapters": {
+                "type": "integer",
+                "description": "The chapters that the recording has.",
+                "minimum": 0
+              },
+              "description": {
+                "type": "string",
+                "description": "What the site says about the recording. It can contain a list of times."
+              },
+              "editable": {
+                "type": "boolean",
+                "description": "Whether the parts can be changed right now."
+              },
+              "folder": {
+                "type": "string",
+                "description": "The folder of the original."
+              },
+              "loudness": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "In LUFS."
+              },
+              "method": {
+                "$ref": "#/components/schemas/SplitMethod",
+                "description": "How the parts were found."
+              },
+              "options": {
+                "$ref": "#/components/schemas/SplitOptions"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PartView"
+                }
+              },
+              "version": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Has to be sent with every change."
+              }
+            }
+          }
+        ]
       },
       "Station": {
         "type": "object",

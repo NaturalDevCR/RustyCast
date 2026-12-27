@@ -42,6 +42,8 @@
   import Requests from './Requests.svelte'
   import Schedule from './Schedule.svelte'
   import Sound from './Sound.svelte'
+  import Split from './Split.svelte'
+  import Splits from './Splits.svelte'
   import Station from './Station.svelte'
   import StationSettings from './StationSettings.svelte'
 
@@ -95,6 +97,16 @@
       .then(({ data }) => data && (live.choices = data.choices))
       .catch(() => {})
   })
+
+  $effect(() => {
+    void [live.splitsVersion, live.connections]
+    if (!live.can('manager')) return
+    api
+      .GET('/api/v1/splits')
+      .then(({ data }) => data && (live.splitsWaiting = data.waiting))
+      .catch(() => {})
+  })
+  const splitting = $derived(route.match('/splits/:id'))
 
   const themes = { auto: SunMoon, light: Sun, dark: Moon }
   const ThemeIcon = $derived(themes[theme.choice])
@@ -265,6 +277,10 @@
       <Overview oncreate={() => (creating = true)} />
     {:else if route.path === '/library'}
       <LibraryPage />
+    {:else if route.path === '/splits' && live.can('manager')}
+      <Splits />
+    {:else if splitting && live.can('manager')}
+      {#key splitting[0]}<Split id={Number(splitting[0])} />{/key}
     {:else if route.path.startsWith('/downloads') && live.status?.downloads}
       <Downloads />
     {:else if route.path.startsWith('/admin') && live.can('admin')}

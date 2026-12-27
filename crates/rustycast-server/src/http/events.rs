@@ -64,7 +64,7 @@ fn visible(auth: &Auth, event: &Event) -> bool {
         | Event::Meters { station, .. }
         | Event::Spectrum { station, .. } => auth.sees(*station),
         Event::Module { .. } => auth.role == Role::Admin,
-        Event::Downloads { .. } => auth.role >= Role::Manager,
+        Event::Downloads { .. } | Event::Splits { .. } => auth.role >= Role::Manager,
         Event::Hello { .. }
         | Event::Library { .. }
         | Event::Analysis { .. }

@@ -168,6 +168,29 @@ export const messages: Record<string, string> = {
   'the interval must be 6, 12, 24 or 168 hours': 'El intervalo debe ser de 6, 12, 24 o 168 horas',
   'this playlist is paused': 'Esta lista está en pausa',
   'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',
+  // Splitting
+  'this split cannot be changed right now': 'Esta división no se puede cambiar en este momento',
+  'somebody else has changed this split, look at it again':
+    'Alguien más cambió esta división, revísala otra vez',
+  'splitting needs FFmpeg: install the download module, or FFmpeg on the server':
+    'Dividir necesita FFmpeg: instala el módulo de descargas, o FFmpeg en el servidor',
+  'this file is too short to be split': 'Este archivo es demasiado corto para dividirlo',
+  'a number is outside of its limits': 'Un número está fuera de sus límites',
+  'there can be up to 300 parts': 'Puede haber hasta 300 partes',
+  'every part needs at least 5 seconds': 'Cada parte necesita al menos 5 segundos',
+  'only a file of the library can be replaced':
+    'Solo se puede reemplazar un archivo de la biblioteca',
+  'this is not a year': 'Esto no es un año',
+  'there is only one part, so there is nothing to split':
+    'Solo hay una parte, así que no hay nada que dividir',
+  'the songs are being saved already': 'Las canciones ya se están guardando',
+  'fewer than two parts were found': 'Se encontraron menos de dos partes',
+  'more than 300 parts were found': 'Se encontraron más de 300 partes',
+  'line {} is not later than the one before': 'La línea {} no es posterior a la anterior',
+  'the time in line {} is after the end of the recording':
+    'El tiempo de la línea {} está después del final de la grabación',
+  'the part of line {} is shorter than 5 seconds':
+    'La parte de la línea {} dura menos de 5 segundos',
   'internal error, see the server log': 'Error interno, revisa el registro del servidor',
   'not found': 'No se encontró',
   'the disk is full': 'El disco está lleno',

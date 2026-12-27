@@ -100,6 +100,11 @@ impl Config {
     pub fn modules_dir(&self) -> PathBuf {
         self.data_dir.join("modules")
     }
+
+    /// Where long downloads wait until they are split.
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.data_dir.join("recordings")
+    }
 }
 
 #[cfg(test)]

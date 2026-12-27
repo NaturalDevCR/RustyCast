@@ -224,7 +224,7 @@ fn tags_and_artwork_round_trip_and_keep_foreign_tags() {
             year: Some("1999".into()),
             ..Default::default()
         };
-        Tags::write(&path, &edit).unwrap();
+        Tags::write_numbered(&path, &edit, Some(7)).unwrap();
         Tags::write_artwork(&path, Some(PNG.to_vec())).unwrap();
         let tags = Tags::read(&path).unwrap();
         assert_eq!(tags.title.as_deref(), Some("Canción nueva"), "{name}");
@@ -237,10 +237,9 @@ fn tags_and_artwork_round_trip_and_keep_foreign_tags() {
             .arg(&path)
             .output()
             .unwrap();
-        assert!(
-            String::from_utf8_lossy(&probe.stdout).contains("Somebody"),
-            "{name} lost its composer"
-        );
+        let probe = String::from_utf8_lossy(&probe.stdout).to_lowercase();
+        assert!(probe.contains("somebody"), "{name} lost its composer");
+        assert!(probe.contains("track=7"), "{name}: {probe}");
         check_tone(&decode(&path).unwrap(), 80.0, name);
 
         Tags::write(&path, &TagEdit { title: Some(String::new()), ..Default::default() }).unwrap();

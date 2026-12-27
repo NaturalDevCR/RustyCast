@@ -354,9 +354,7 @@ pub(super) fn check_options(
     mut options: DownloadOptions,
     title: Option<&str>,
 ) -> ApiResult<(DownloadOptions, String)> {
-    if !QUALITIES.contains(&options.quality) {
-        return Err(ApiError::invalid("the quality must be 128, 192, 256 or 320"));
-    }
+    check_quality(options.quality)?;
     options.name = options.name.trim().to_owned();
     crate::library::pattern(&options.name)?;
     options.folder = clean_path(&options.folder)?;
@@ -366,16 +364,30 @@ pub(super) fn check_options(
     };
     auth.may_put(app, &folder)?;
     if let Some(id) = options.playlist {
-        let playlist = app.store.playlist(id)?;
-        auth.station(Role::Manager, playlist.station)?;
-        if playlist.source.is_some() {
-            return Err(ApiError::conflict("this playlist plays the tracks of another one"));
-        }
-        if !app.store.folder_rules()?.allow(&folder, &[playlist.station]) {
-            return Err(ApiError::invalid("this station cannot use this folder"));
-        }
+        check_playlist(app, auth, id, &folder)?;
     }
     Ok((options, folder))
+}
+
+pub(crate) fn check_quality(quality: u32) -> ApiResult<()> {
+    if QUALITIES.contains(&quality) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid("the quality must be 128, 192, 256 or 320"))
+    }
+}
+
+/// Whether somebody may add songs of a folder to a playlist.
+pub(crate) fn check_playlist(app: &App, auth: &Auth, id: i64, folder: &str) -> ApiResult<()> {
+    let playlist = app.store.playlist(id)?;
+    auth.station(Role::Manager, playlist.station)?;
+    if playlist.source.is_some() {
+        return Err(ApiError::conflict("this playlist plays the tracks of another one"));
+    }
+    if !app.store.folder_rules()?.allow(folder, &[playlist.station]) {
+        return Err(ApiError::invalid("this station cannot use this folder"));
+    }
+    Ok(())
 }
 
 /// The folder for an album or playlist inside another one.

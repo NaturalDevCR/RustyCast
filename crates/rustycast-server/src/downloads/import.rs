@@ -67,15 +67,16 @@ pub(super) fn import(
     Ok(track)
 }
 
-/// Adds a track to a playlist of a station, unless something has changed since somebody chose it.
-pub(super) fn add_to_playlist(app: &App, playlist: Option<i64>, track: i64) {
+/// Adds tracks to a playlist of a station, unless something has changed since somebody chose it.
+pub(crate) fn add_to_playlist(app: &App, playlist: Option<i64>, tracks: &[i64]) {
     let Some(id) = playlist else { return };
     let add = || {
         let playlist = app.store.playlist(id)?;
-        if playlist.source.is_none()
-            && app.store.unusable_tracks(&[track], &[playlist.station], false)?.is_empty()
-        {
-            app.store.add_playlist_tracks(id, &[track])?;
+        if playlist.source.is_none() {
+            let unusable = app.store.unusable_tracks(tracks, &[playlist.station], false)?;
+            let usable: Vec<i64> =
+                tracks.iter().copied().filter(|t| !unusable.contains(t)).collect();
+            app.store.add_playlist_tracks(id, &usable)?;
             app.library_changed();
         }
         Ok::<_, rustycast_store::StoreError>(())
