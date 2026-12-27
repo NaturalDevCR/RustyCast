@@ -730,6 +730,8 @@ git commit -m "feat(media): tempo and key in the analysis and from tags"
 - Consumes: `Rhythm`, `MusicalKey`, `RHYTHM_VERSION`, `DOUBTFUL_BPM`, `DOUBTFUL_KEY`.
 - Produces: `FileInfo.{bpm: Option<f64>, key: Option<MusicalKey>}`, `AnalysisResult.rhythm: Rhythm`, `Track.{tempo: Tempo, key: TrackKey}`, `ValueSource`, `TrackSort::{Tempo, Key}`, `TrackQuery.{bpm_min, bpm_max: Option<f64>, key: Option<String>, compatible: bool}`, `LibraryStats.rhythm_pending: i64`, `Store::next_without_rhythm(&[i64]) -> Result<Option<(i64, String)>>`, `Store::save_rhythm(i64, Option<f64>, Option<MusicalKey>, &Rhythm) -> Result<()>`, `Store::set_rhythm(i64, Option<f64>, Option<MusicalKey>) -> Result<()>`.
 
+**Corrección durante la ejecución:** `AnalysisResult` lleva además `tag_bpm` y `tag_key`, y `write_rhythm` los guarda junto con lo detectado. Sin eso, una canción anterior a la versión 6 que pasa por un análisis completo, por ejemplo con **Analizar de nuevo**, nunca leería el BPM ni la tonalidad de sus etiquetas. `analyze_one` lee las etiquetas del archivo que acaba de analizar.
+
 - [ ] **Paso 1: dependencias.** En `Cargo.toml`: `rustycast-media.workspace = true` bajo `[dependencies]`.
 
 - [ ] **Paso 2: pruebas que fallan.** En `tests/store.rs`, `use rustycast_media::{Anchor, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};`, `rhythm: Rhythm::default(),` en el resultado de `analysis`, y:
@@ -744,7 +746,7 @@ fn rhythm(bpm: f64, code: &str) -> Rhythm {
         bpm: Some(bpm),
         bpm_confidence: 1.0,
         key: key(code),
-        key_confidence: 0.1,
+        key_confidence: 0.01,
         grid: Grid::new(vec![Anchor { time: 0.5, bpm: bpm as f32 }]),
         bar_confidence: 0.9,
     }
