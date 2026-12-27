@@ -4,15 +4,16 @@
 
 **Objetivo:** cada canción tiene BPM y tonalidad Camelot, que se ven, se filtran y se corrigen en el panel.
 
-**Arquitectura:** `rustycast-media` detecta con `stratum-dsp` detrás de un módulo propio (`rhythm.rs`) y representa las tonalidades (`key.rs`). `rustycast-store` guarda por separado el valor manual, el de la etiqueta y el detectado (`v6.sql`). Los hilos de análisis del servidor completan la biblioteca existente cuando no hay canciones nuevas.
+**Arquitectura:** `rustycast-media` detecta con el motor de The J, traído a `rhythm/`, detrás de un módulo propio (`rhythm.rs`) y representa las tonalidades (`key.rs`). `rustycast-store` guarda por separado el valor manual, el de la etiqueta y el detectado (`v6.sql`). Los hilos de análisis del servidor completan la biblioteca existente cuando no hay canciones nuevas.
 
-**Tecnología:** Rust 2024, `stratum-dsp` 2.2.0, SQLite, axum, utoipa, Svelte 5, Playwright.
+**Tecnología:** Rust 2024, `rustfft`, SQLite, axum, utoipa, Svelte 5, Playwright.
 
 **Especificación:** [2026-12-27-tempo-and-key-design.md](../specs/2026-12-27-tempo-and-key-design.md)
 
 ## Restricciones globales
 
-- `stratum-dsp = "=2.2.0"`, sin funciones opcionales. Solo `rhythm.rs` lo menciona.
+- El motor viene de The J 0.3.0, commit `589c2e4`, en `~/Dev/the-j`. Es del usuario, que autorizó copiarlo bajo la licencia MIT de RustyCast. Ese repositorio solo se lee.
+- La única dependencia nueva es `rustfft`. Solo `rhythm.rs` usa los módulos del motor.
 - Ninguna dependencia GPL. `cargo deny check` pasa sin excepciones nuevas.
 - Se analizan audios de 30 segundos a 10 minutos.
 - BPM válido: de 20 a 300, con dos decimales como máximo.
@@ -31,9 +32,9 @@
 | Archivo | Tarea | Contenido |
 |---|---|---|
 | `crates/rustycast-media/src/key.rs` | 1 | Tipo `MusicalKey` |
-| `crates/rustycast-media/src/rhythm.rs` | 2 | Detector |
+| `crates/rustycast-media/src/rhythm.rs` | 2 | Entrada al detector y su resultado |
+| `crates/rustycast-media/src/rhythm/{grid,harmony,tempo}.rs` | 2 | Motor de The J |
 | `crates/rustycast-media/src/resample.rs`, `decode.rs` | 2 | Frecuencia de destino libre |
-| `crates/rustycast-media/examples/rhythm.rs` | 3 | Medición |
 | `crates/rustycast-media/src/analyze.rs`, `tags.rs` | 4 | Una sola pasada, etiquetas |
 | `crates/rustycast-store/src/v6.sql`, `db.rs`, `library.rs` | 5 | Datos y consultas |
 | `crates/rustycast-server/src/library/analyze.rs`, `scan.rs` | 6 | Biblioteca existente |
@@ -245,13 +246,13 @@ git commit -m "feat(media): musical keys in Camelot notation"
 ### Tarea 2: detector
 
 **Files:**
-- Create: `crates/rustycast-media/src/rhythm.rs`
+- Create: `crates/rustycast-media/src/rhythm.rs`, `src/rhythm/grid.rs`, `src/rhythm/harmony.rs`, `src/rhythm/tempo.rs`
 - Modify: `crates/rustycast-media/Cargo.toml`, `src/lib.rs`, `src/resample.rs`, `src/decode.rs:230`, `src/analyze.rs`
 - Test: `crates/rustycast-media/tests/analyze.rs`
 
 **Interfaces:**
 - Consumes: `MusicalKey::new`.
-- Produces: `Rhythm { bpm: Option<f64>, bpm_confidence: f32, key: Option<MusicalKey>, key_confidence: f32, beats: Vec<f32>, stability: f32 }` (`Clone, Debug, Default, PartialEq`), `RHYTHM_VERSION: i64`, `DOUBTFUL_BPM: f32`, `DOUBTFUL_KEY: f32`, `detect_rhythm(&Path, impl Fn() -> bool) -> Result<Rhythm, AnalysisError>`, y dentro del crate `RhythmBuilder::{new, add, finish}` y `read_all`.
+- Produces: `Rhythm { bpm: Option<f64>, bpm_confidence: f32, key: Option<MusicalKey>, key_confidence: f32, grid: Grid, bar_confidence: f32 }` (`Clone, Debug, Default, PartialEq`), `Grid::{new(Vec<Anchor>), anchors() -> &[Anchor], beats(end: f32) -> Vec<Beat>}` (`Default` sin puntos), `Anchor { time: f32, bpm: f32 }`, `Beat { time: f32, first: bool }`, `RHYTHM_VERSION: i64`, `DOUBTFUL_BPM: f32`, `DOUBTFUL_KEY: f32`, `detect_rhythm(&Path, impl Fn() -> bool) -> Result<Rhythm, AnalysisError>`, y dentro del crate `RhythmBuilder::{new, add, finish}` y `read_all`.
 
 - [ ] **Paso 1: pruebas que fallan**, al final de `tests/analyze.rs`.
 
@@ -302,7 +303,8 @@ fn beats_are_counted_from_the_start_of_the_file() {
     let dir = tempfile::tempdir().unwrap();
     // The drum falls 0.2 s after every half second. Cutting off the silence would move it.
     let found = rhythm(&write(dir.path(), "a.wav", &drums(120.0, 3.2, 40.0)));
-    let beats: Vec<f32> = found.beats.into_iter().filter(|b| (5.0..40.0).contains(b)).collect();
+    let beats = found.grid.beats(43.2).into_iter().map(|b| b.time);
+    let beats: Vec<f32> = beats.filter(|b| (5.0..40.0).contains(b)).collect();
     assert!(beats.len() > 20, "{}", beats.len());
     let on_time = beats.iter().filter(|b| ((*b - 0.2 + 0.25) % 0.5 - 0.25).abs() < 0.06).count();
     assert!(on_time * 10 >= beats.len() * 9, "{on_time} of {}", beats.len());
@@ -328,7 +330,7 @@ fn what_has_no_tempo_is_left_out() {
     let set = write(dir.path(), "b.wav", &drums(120.0, 0.0, 601.0));
     assert_eq!(rhythm(&set), Rhythm::default());
     let nothing = rhythm(&write(dir.path(), "c.wav", &silence(40.0)));
-    assert_eq!((nothing.bpm, nothing.beats.len()), (None, 0));
+    assert_eq!((nothing.bpm, nothing.key, nothing.grid.anchors().len()), (None, None, 0));
     let song = write(dir.path(), "d.wav", &drums(120.0, 0.0, 40.0));
     assert!(matches!(detect_rhythm(&song, || true), Err(AnalysisError::Cancelled)));
 }
@@ -339,8 +341,7 @@ fn what_has_no_tempo_is_left_out() {
 - [ ] **Paso 3: dependencia.** En `Cargo.toml` del crate, bajo `[dependencies]`:
 
 ```toml
-# Pinned, because another version may find other values. See RHYTHM_VERSION.
-stratum-dsp = "=2.2.0"
+rustfft = "6"
 ```
 
 - [ ] **Paso 4: frecuencia de destino libre.** En `resample.rs`, borrar el `use` de `SAMPLE_RATE_HZ` y cambiar el comentario del tipo y el constructor. En `decode.rs` la llamada pasa a ser `Resampler::new(new_rate, SAMPLE_RATE_HZ)`, con `use rustycast_dsp::SAMPLE_RATE_HZ;` si aún no está.
@@ -433,17 +434,35 @@ El principio de `analyze` queda así, y `duration` usa el valor devuelto:
     let duration = length as f64 / SAMPLE_RATE_HZ as f64;
 ```
 
-- [ ] **Paso 6: `rhythm.rs`.** En `lib.rs`: `mod rhythm;` y `pub use rhythm::{DOUBTFUL_BPM, DOUBTFUL_KEY, RHYTHM_VERSION, Rhythm, detect_rhythm};`.
+- [ ] **Paso 6: motor.** Copiar de The J, con sus pruebas, y adaptar solo lo que sigue:
+
+```bash
+mkdir -p crates/rustycast-media/src/rhythm
+cp ~/Dev/the-j/src/{grid,harmony,tempo}.rs crates/rustycast-media/src/rhythm/
+```
+
+  - `crate::decode::RATE` pasa a `super::RATE`, `crate::grid` y `crate::harmony` a `super::grid` y `super::harmony`.
+  - `grid.rs`: sin `serde`. `Grid` deriva `Clone, Debug, Default, PartialEq`. Fuera los métodos `bpm` y `valid` y sus comprobaciones en las pruebas. En `noise_and_near_silence_still_return_a_usable_grid`, la llamada a `valid` se sustituye por comprobar que cada punto tiene un tempo entre 30 y 300 y un tiempo dentro del audio.
+  - `harmony.rs`: fuera `chord`, que solo usa la detección de secciones de The J, y todo lo que quede sin uso. `key` devuelve `(Option<MusicalKey>, f32)`: `None` si no hay notas, y si no, `MusicalKey::new(root as u8 % 12, root < 12)`. La prueba de las 24 tonalidades compara con `MusicalKey::new`.
+  - `tempo.rs`: sin cambios en el cálculo. `candidates` y `Onsets` dejan de ser públicos fuera del módulo.
+  - Ninguna constante, peso ni umbral cambia. `cargo fmt` da el formato de RustyCast. Si `clippy` pide un cambio, se hace el mínimo que no altere resultados.
+
+- [ ] **Paso 7: `rhythm.rs`.** En `lib.rs`: `mod rhythm;` y `pub use rhythm::{Anchor, Beat, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, RHYTHM_VERSION, Rhythm, detect_rhythm};`.
 
 ```rust
-//! Tempo, key and beats of a song. The only place that knows which library finds them.
+//! Tempo, key and beats of a song. The engine comes from The J, by the same author.
+
+mod grid;
+mod harmony;
+mod tempo;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use rustycast_dsp::SAMPLE_RATE_HZ;
-use stratum_dsp::{AnalysisConfig, Key, analyze_audio};
 
+pub use self::grid::{Anchor, Beat, Grid};
+use self::harmony::Harmony;
 use crate::analyze::read_all;
 use crate::resample::Resampler;
 use crate::{AnalysisError, MusicalKey};
@@ -452,30 +471,32 @@ use crate::{AnalysisError, MusicalKey};
 pub const RHYTHM_VERSION: i64 = 1;
 
 /// Below these confidences a value is likely to be wrong.
-pub const DOUBTFUL_BPM: f32 = 0.3;
-pub const DOUBTFUL_KEY: f32 = 0.4;
+pub const DOUBTFUL_BPM: f32 = 0.17;
+pub const DOUBTFUL_KEY: f32 = 0.04;
 
-/// The rate that the detector is tuned for.
-const RATE: u32 = 44_100;
+/// The engine works on mono audio at this rate.
+const RATE: usize = 12_000;
 /// Jingles have no tempo worth knowing.
-const MIN_SAMPLES: usize = 30 * RATE as usize;
-/// Longer recordings have more than one tempo, and would need too much memory.
-const MAX_SAMPLES: usize = 600 * RATE as usize;
+const MIN_SAMPLES: usize = 30 * RATE;
+/// Longer recordings have more than one tempo.
+const MAX_SAMPLES: usize = 600 * RATE;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rhythm {
     /// Rounded to two decimals.
     pub bpm: Option<f64>,
+    /// How clearly the beat repeats, from 0 to 1.
     pub bpm_confidence: f32,
     pub key: Option<MusicalKey>,
+    /// Distance to the next best key. Close to 0 it is a guess.
     pub key_confidence: f32,
-    /// Seconds from the start of the file.
-    pub beats: Vec<f32>,
-    /// From 0, when the beats are unusable, to 1.
-    pub stability: f32,
+    /// Where the beats are, in seconds from the start of the file. Empty without a tempo.
+    pub grid: Grid,
+    /// How clearly the first beat of a bar stands out. At 0 it is a guess.
+    pub bar_confidence: f32,
 }
 
-/// Collects a song as mono audio, because the detector wants all of it at once.
+/// Collects a song as mono audio, because the engine wants all of it at once.
 pub(crate) struct RhythmBuilder {
     resampler: Option<Resampler>,
     stereo: Vec<f32>,
@@ -486,7 +507,8 @@ pub(crate) struct RhythmBuilder {
 impl RhythmBuilder {
     pub fn new() -> Self {
         Self {
-            resampler: Resampler::new(SAMPLE_RATE_HZ, RATE).expect("both rates are supported"),
+            resampler: Resampler::new(SAMPLE_RATE_HZ, RATE as u32)
+                .expect("both rates are supported"),
             stereo: Vec::new(),
             mono: Vec::new(),
             given_up: false,
@@ -507,8 +529,7 @@ impl RhythmBuilder {
             tracing::warn!("tempo and key: {e}");
             self.given_up = true;
         }
-        let mono = self.stereo.chunks_exact(2).map(|f| ((f[0] + f[1]) / 2.0).clamp(-1.0, 1.0));
-        self.mono.extend(mono);
+        self.mono.extend(self.stereo.chunks_exact(2).map(|f| (f[0] + f[1]) / 2.0));
         self.given_up |= self.mono.len() > MAX_SAMPLES;
         if self.given_up {
             self.mono = Vec::new();
@@ -521,32 +542,34 @@ impl RhythmBuilder {
         if self.mono.len() < MIN_SAMPLES {
             return Rhythm::default();
         }
-        let run = || analyze_audio(&self.mono, RATE, &AnalysisConfig::default());
-        let found = match catch_unwind(AssertUnwindSafe(run)) {
-            Ok(Ok(found)) => found,
-            Ok(Err(e)) => {
-                tracing::warn!("tempo and key: {e}");
-                return Rhythm::default();
-            }
-            Err(_) => {
-                tracing::warn!("tempo and key: the detector crashed");
-                return Rhythm::default();
-            }
-        };
-        let bpm = (20.0..=300.0)
-            .contains(&found.bpm)
-            .then(|| (found.bpm as f64 * 100.0).round() / 100.0);
-        Rhythm {
-            bpm,
-            bpm_confidence: found.bpm_confidence,
-            key: found.key.map(|key| match key {
-                Key::Major(pitch) => MusicalKey::new(pitch as u8, true),
-                Key::Minor(pitch) => MusicalKey::new(pitch as u8, false),
-            }),
-            key_confidence: found.key_confidence,
-            beats: if bpm.is_some() { found.beat_grid.beats } else { Vec::new() },
-            stability: found.grid_stability,
-        }
+        catch_unwind(AssertUnwindSafe(|| detect(&self.mono))).unwrap_or_else(|_| {
+            tracing::warn!("tempo and key: the detector crashed");
+            Rhythm::default()
+        })
+    }
+}
+
+fn detect(pcm: &[f32]) -> Rhythm {
+    let peak = pcm.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
+    if peak < 0.0001 || !pcm.iter().all(|x| x.is_finite()) {
+        return Rhythm::default();
+    }
+    let loud = |x: &f32| x.abs() > peak * 0.02;
+    let seconds = |sample: Option<usize>| sample.unwrap_or_default() as f32 / RATE as f32;
+    let (start, end) = (seconds(pcm.iter().position(loud)), seconds(pcm.iter().rposition(loud)));
+    let harmony = Harmony::new(pcm);
+    let pulse = tempo::track(pcm, &harmony, start, end);
+    let (key, key_confidence) = harmony.key();
+    // Without a pulse the engine answers 120 with no strength at all.
+    let bpm = (pulse.strength > 0.0 && (20.0..=300.0).contains(&pulse.bpm))
+        .then(|| (pulse.bpm as f64 * 100.0).round() / 100.0);
+    Rhythm {
+        bpm,
+        bpm_confidence: pulse.strength,
+        key,
+        key_confidence,
+        grid: if bpm.is_some() { pulse.grid } else { Grid::default() },
+        bar_confidence: if bpm.is_some() { pulse.accent } else { 0.0 },
     }
 }
 
@@ -564,9 +587,9 @@ pub fn detect_rhythm(
 }
 ```
 
-- [ ] **Paso 7: comprobar.** `cargo test -p rustycast-media`: pasan las nuevas y todas las anteriores. Si `beats_are_counted_from_the_start_of_the_file` falla por un desplazamiento constante de 3,2 s, el detector recorta el silencio: no se cambia la prueba, se suma el recorte en `finish`.
-- [ ] **Paso 8: licencias y estilo.** `cargo deny check licenses` y `cargo clippy -p rustycast-media --all-targets -- -D warnings`, sin errores.
-- [ ] **Paso 9: commit.**
+- [ ] **Paso 8: comprobar.** `cargo test -p rustycast-media`: pasan las nuevas, las traídas de The J y todas las anteriores.
+- [ ] **Paso 9: licencias y estilo.** `cargo deny check licenses` y `cargo clippy -p rustycast-media --all-targets -- -D warnings`, sin errores.
+- [ ] **Paso 10: commit.**
 
 ```bash
 git add Cargo.lock crates/rustycast-media
@@ -575,150 +598,17 @@ git commit -m "feat(media): find tempo, key and beats"
 
 ---
 
-### Tarea 3: medición con música real
+### Tarea 3: comprobar el motor traído
 
-**Punto de control: necesita al usuario.** Las tareas 4 a 9 no empiezan hasta que se cumplan los mínimos o el usuario decida seguir.
-
-**Files:**
-- Create: `crates/rustycast-media/examples/rhythm.rs`
-- Modify: `crates/rustycast-media/src/rhythm.rs` (umbrales)
+La hace quien coordina, con el programa de medición que está fuera del repositorio.
 
 **Interfaces:**
-- Consumes: `detect_rhythm`, `MusicalKey::{parse, compatible}`.
+- Consumes: `detect_rhythm`.
 
-- [ ] **Paso 1: herramienta.**
-
-```rust
-//! Compares the detector with known values:
-//!
-//! `cargo run --release -p rustycast-media --example rhythm -- FOLDER LIST.csv`
-//!
-//! Every line of the list is `file,bpm,key`. Without a list, one is printed for all files in the
-//! folder, with the detected values, to be corrected by hand.
-
-use std::path::Path;
-use std::time::Instant;
-
-use rustycast_media::{MusicalKey, Rhythm, Support, detect_rhythm, support};
-
-struct Known {
-    file: String,
-    bpm: f64,
-    key: MusicalKey,
-}
-
-fn parse(line: &str) -> Option<Known> {
-    // From the right, because names of files may contain commas.
-    let mut parts = line.rsplitn(3, ',');
-    let key = MusicalKey::parse(parts.next()?)?;
-    let bpm = parts.next()?.trim().parse().ok()?;
-    Some(Known { file: parts.next()?.trim_matches('"').to_owned(), bpm, key })
-}
-
-fn near(found: Option<f64>, bpm: f64) -> bool {
-    found.is_some_and(|f| (f / bpm - 1.0).abs() <= 0.04)
-}
-
-fn octave(found: Option<f64>, bpm: f64) -> bool {
-    [0.5, 1.0, 2.0].iter().any(|n| near(found, bpm * n))
-}
-
-fn fits(found: Option<MusicalKey>, key: MusicalKey) -> bool {
-    found.is_some_and(|f| key.compatible().contains(&f))
-}
-
-fn share(results: &[(Known, Rhythm)], right: impl Fn(&Known, &Rhythm) -> bool) -> f64 {
-    let n = results.iter().filter(|(k, r)| right(k, r)).count();
-    100.0 * n as f64 / results.len().max(1) as f64
-}
-
-/// How many values each threshold keeps, and how many of those are right.
-fn thresholds(name: &str, values: &[(f32, bool)]) {
-    println!("\n{name}: threshold, kept, right");
-    for step in 0..10 {
-        let limit = step as f32 / 10.0;
-        let kept: Vec<bool> = values.iter().filter(|v| v.0 >= limit).map(|v| v.1).collect();
-        let right = kept.iter().filter(|r| **r).count();
-        println!(
-            "{limit:.1}  {:5.1} %  {:5.1} %",
-            100.0 * kept.len() as f64 / values.len().max(1) as f64,
-            100.0 * right as f64 / kept.len().max(1) as f64
-        );
-    }
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
-    let folder = args.next().ok_or("usage: rhythm FOLDER [LIST.csv]")?;
-    let folder = Path::new(&folder);
-    let Some(list) = args.next() else {
-        for entry in std::fs::read_dir(folder)? {
-            let path = entry?.path();
-            if support(&path) == Support::NotAudio {
-                continue;
-            }
-            let r = detect_rhythm(&path, || false)?;
-            let key = r.key.map_or("?".to_owned(), |k| k.to_string());
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            println!("{name},{},{key}", r.bpm.unwrap_or(0.0));
-        }
-        return Ok(());
-    };
-
-    let mut results = Vec::new();
-    let started = Instant::now();
-    for line in std::fs::read_to_string(list)?.lines().filter(|l| !l.trim().is_empty()) {
-        let Some(known) = parse(line) else {
-            eprintln!("ignored: {line}");
-            continue;
-        };
-        let r = detect_rhythm(&folder.join(&known.file), || false)?;
-        println!(
-            "{} {} {}: {} instead of {} ({:.2}), {} instead of {} ({:.2})",
-            if octave(r.bpm, known.bpm) { "ok " } else { "BAD" },
-            if fits(r.key, known.key) { "ok " } else { "BAD" },
-            known.file,
-            r.bpm.unwrap_or(0.0),
-            known.bpm,
-            r.bpm_confidence,
-            r.key.map_or("nothing".to_owned(), |k| k.to_string()),
-            known.key,
-            r.key_confidence,
-        );
-        results.push((known, r));
-    }
-    let seconds = started.elapsed().as_secs_f64() / results.len().max(1) as f64;
-    println!("\n{} songs, {seconds:.2} s each", results.len());
-    println!("tempo             {:5.1} %", share(&results, |k, r| near(r.bpm, k.bpm)));
-    println!("tempo, or x2, /2  {:5.1} % (at least 85)", share(&results, |k, r| octave(r.bpm, k.bpm)));
-    println!("key               {:5.1} %", share(&results, |k, r| r.key == Some(k.key)));
-    println!("key or compatible {:5.1} % (at least 70)", share(&results, |k, r| fits(r.key, k.key)));
-    let tempo: Vec<_> =
-        results.iter().map(|(k, r)| (r.bpm_confidence, octave(r.bpm, k.bpm))).collect();
-    let key: Vec<_> = results.iter().map(|(k, r)| (r.key_confidence, fits(r.key, k.key))).collect();
-    thresholds("tempo", &tempo);
-    thresholds("key", &key);
-    Ok(())
-}
-```
-
-- [ ] **Paso 2: pedir la referencia al usuario.** Una carpeta con unas 50 canciones y sus valores de Mixed In Key, Traktor o Rekordbox. Si no los tiene, generar la lista sin segundo argumento, fuera del repositorio, y que el usuario corrija los valores.
-- [ ] **Paso 3: medir.** Con `CARPETA` y `LISTA` del usuario. En macOS, `maximum resident set size` da la memoria.
-
-```bash
-cargo build --release -p rustycast-media --example rhythm
-/usr/bin/time -l target/release/examples/rhythm CARPETA LISTA
-```
-
-- [ ] **Paso 4: decidir.** Si el tempo queda por debajo de 85 % o la tonalidad por debajo de 70 %, parar y mostrar los resultados al usuario. Las opciones son aceptar, escribir un detector propio o dejar esa parte fuera.
-- [ ] **Paso 5: umbrales.** Para cada valor, tomar el umbral más bajo cuya columna `right` llegue a 90 %. Si ninguno llega, el de mayor acierto que conserve al menos la mitad. Escribirlos en `DOUBTFUL_BPM` y `DOUBTFUL_KEY`.
-- [ ] **Paso 6: anotar** aciertos, tiempo, memoria y equipo al final de este plan, en **Medición**, sin nombres de canciones.
-- [ ] **Paso 7: commit.**
-
-```bash
-git add crates/rustycast-media docs/superpowers/plans/2026-12-27-tempo-and-key-phase-1-detection.md
-git commit -m "feat(media): measure the detector against known songs"
-```
+- [ ] **Paso 1: medir** `detect_rhythm` con las mismas colecciones que The J: Ballroom para el tempo y los beats, y FMAK para la tonalidad.
+- [ ] **Paso 2: comparar.** Cada acierto queda a menos de un punto del original. Una diferencia mayor es un error de la copia o de la conversión a 12 kHz, y se corrige antes de seguir.
+- [ ] **Paso 3: anotar** aciertos, tiempo y memoria en **Medición**, sin nombres de canciones.
+- [ ] **Paso 4: borrar** las colecciones descargadas.
 
 ---
 
@@ -841,7 +731,7 @@ git commit -m "feat(media): tempo and key in the analysis and from tags"
 
 - [ ] **Paso 1: dependencias.** En `Cargo.toml`: `rustycast-media.workspace = true` bajo `[dependencies]`.
 
-- [ ] **Paso 2: pruebas que fallan.** En `tests/store.rs`, `use rustycast_media::{MusicalKey, RHYTHM_VERSION, Rhythm};`, `rhythm: Rhythm::default(),` en el resultado de `analysis`, y:
+- [ ] **Paso 2: pruebas que fallan.** En `tests/store.rs`, `use rustycast_media::{Anchor, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};`, `rhythm: Rhythm::default(),` en el resultado de `analysis`, y:
 
 ```rust
 fn key(text: &str) -> Option<MusicalKey> {
@@ -854,8 +744,8 @@ fn rhythm(bpm: f64, code: &str) -> Rhythm {
         bpm_confidence: 1.0,
         key: key(code),
         key_confidence: 0.1,
-        beats: vec![0.5, 1.0],
-        stability: 0.9,
+        grid: Grid::new(vec![Anchor { time: 0.5, bpm: bpm as f32 }]),
+        bar_confidence: 0.9,
     }
 }
 
@@ -1006,9 +896,10 @@ ALTER TABLE track ADD COLUMN rhythm INTEGER NOT NULL DEFAULT 0;
 -- Apart, so that lists do not read it.
 CREATE TABLE track_rhythm (
     track INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
-    -- Seconds, as 32-bit floating point numbers in little-endian order.
-    beats BLOB NOT NULL,
-    stability REAL NOT NULL
+    -- From each time on, in seconds, beats follow at a tempo. Pairs of both, as 32-bit floating
+    -- point numbers in little-endian order. Every pair is the first beat of a bar.
+    grid BLOB NOT NULL,
+    bar_confidence REAL NOT NULL
 );
 ```
 
@@ -1152,10 +1043,11 @@ fn write_rhythm(t: &rusqlite::Transaction, id: i64, r: &Rhythm) -> Result<()> {
             RHYTHM_VERSION
         ],
     )?)?;
-    let beats: Vec<u8> = r.beats.iter().flat_map(|b| b.to_le_bytes()).collect();
+    let points = r.grid.anchors().iter().flat_map(|a| [a.time, a.bpm]);
+    let grid: Vec<u8> = points.flat_map(f32::to_le_bytes).collect();
     t.execute(
         "INSERT OR REPLACE INTO track_rhythm VALUES (?1, ?2, ?3)",
-        params![id, beats, r.stability],
+        params![id, grid, r.bar_confidence],
     )?;
     Ok(())
 }
@@ -2009,7 +1901,7 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 - **Tempo and key.** Finds the BPM and the Camelot key of every song, reads those that DJ software left in the tags, and [filters by both](docs/library.md#tempo-and-key).
 ```
 
-- [ ] **Paso 3: licencias.** `deploy/notices.sh` y `cargo deny check`. `stratum-dsp` aparece en `THIRD-PARTY-LICENSES.txt`.
+- [ ] **Paso 3: licencias.** `deploy/notices.sh` y `cargo deny check`. Las licencias de todas las dependencias siguen en `THIRD-PARTY-LICENSES.txt`.
 - [ ] **Paso 4: migración.** `git fetch && git ls-tree origin/main crates/rustycast-store/src/`. Si ya hay `v6.sql`, aplicar la regla de las restricciones globales.
 - [ ] **Paso 5: todo.**
 
@@ -2031,4 +1923,4 @@ git commit -m "docs: tempo and key"
 
 ## Medición
 
-Se completa en las tareas 3 y 9.
+Motores originales, el 2026-12-27: ver la [especificación](../specs/2026-12-27-tempo-and-key-design.md#precisión-medida). El motor copiado y la prueba real se anotan en las tareas 3 y 9.
