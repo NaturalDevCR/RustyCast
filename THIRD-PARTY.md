@@ -28,6 +28,18 @@ in `Cargo.toml` and build RustyCast again as described in
 FFmpeg is not part of RustyCast. If it is installed, RustyCast runs it as a separate program for
 rare formats. The images `latest-ffmpeg` contain the package from Debian, under the GPL.
 
+## Download module
+
+The tools of the optional [download module](docs/downloads.md) are not part of RustyCast. The server
+downloads them from the projects below when an administrator asks for it, and runs them as separate
+programs.
+
+| Tool | License |
+| --- | --- |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Unlicense. Its builds contain components under other licenses |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | MIT |
+| [FFmpeg](https://ffmpeg.org), in the [builds of the yt-dlp project](https://github.com/yt-dlp/FFmpeg-Builds) | GPL |
+
 ## Country database
 
 The database for access rules by country is downloaded only when you ask for it. It is
