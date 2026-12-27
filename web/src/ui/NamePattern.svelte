@@ -4,11 +4,13 @@
   let {
     value = $bindable(),
     numbered = true,
+    label = t('names.label'),
     onpiece,
   }: {
     value: string
     /** Whether the songs have an order that can be part of their names. */
     numbered?: boolean
+    label?: string
     /** A button has changed it. */
     onpiece?: () => void
   } = $props()
@@ -35,7 +37,7 @@
 </script>
 
 <div class="grid content-start gap-1">
-  <label class="label" for="{id}-names">{t('names.label')}</label>
+  <label class="label" for="{id}-names">{label}</label>
   <input
     id="{id}-names"
     class="input"

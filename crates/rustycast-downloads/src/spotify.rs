@@ -92,6 +92,7 @@ fn song(id: &str, title: String, artist: String, duration: Option<f64>) -> Optio
         duration,
         artwork: None,
         exact: true,
+        parts: 0,
     })
 }
 

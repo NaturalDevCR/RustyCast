@@ -374,6 +374,7 @@ mod tests {
             duration: Some(duration),
             artwork: None,
             exact,
+            parts: 0,
         }
     }
 

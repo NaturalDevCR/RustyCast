@@ -13,13 +13,16 @@ use crate::link::Source;
 use crate::memory::YOUTUBE;
 use crate::process::{Cancelled, Limits, ProcessError, run};
 use crate::song::{LONGEST, Listing, MOST, Song, from_address, split};
+use crate::split::{Chapter, announced};
 use crate::tools::Toolbox;
 
 const READ: Limits = Limits { total: Duration::from_secs(300), silence: Duration::from_secs(120) };
 const DOWNLOAD: Limits =
     Limits { total: Duration::from_secs(2 * 3600), silence: Duration::from_secs(180) };
 /// What is asked about a song, one object of JSON in a line.
-const FIELDS: &str = "%(.{id,url,webpage_url,original_url,title,track,artists,artist,album,genre,genres,release_year,duration,channel,uploader,live_status,thumbnail,thumbnails,playlist_title,playlist_count})j";
+const FIELDS: &str = "%(.{id,url,webpage_url,original_url,title,track,artists,artist,album,genre,genres,release_year,duration,channel,uploader,live_status,thumbnail,thumbnails,playlist_title,playlist_count,chapters,description})j";
+/// Longest description that is kept, in characters. YouTube allows 5000.
+const LONGEST_TEXT: usize = 50_000;
 /// Before the lines that yt-dlp writes while it downloads. One can follow another without the end of
 /// a line between them.
 const INFO: &str = "rustycast-info ";
@@ -56,6 +59,14 @@ struct Info {
     thumbnails: Option<Vec<Thumbnail>>,
     playlist_title: Option<String>,
     playlist_count: Option<usize>,
+    chapters: Option<Vec<Mark>>,
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Mark {
+    start_time: Option<f64>,
+    title: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +97,17 @@ fn join(artists: Vec<String>, title: &str) -> String {
 impl Info {
     fn is_live(&self) -> bool {
         matches!(self.live_status.as_deref(), Some("is_live" | "is_upcoming" | "post_live"))
+    }
+
+    /// What the site says about songs within this one: chapters, and the description.
+    fn take_parts(&mut self) -> (Vec<Chapter>, String) {
+        let marks = self.chapters.take().unwrap_or_default().into_iter();
+        let chapters = marks.filter_map(|m| {
+            let start = m.start_time.filter(|s| s.is_finite() && *s >= 0.0)?;
+            Some(Chapter { start, title: clean(m.title).unwrap_or_default() })
+        });
+        let text = self.description.take().unwrap_or_default();
+        (chapters.collect(), text.chars().take(LONGEST_TEXT).collect())
     }
 
     fn song(self, source: Source) -> Option<Song> {
@@ -122,6 +144,7 @@ impl Info {
             duration: self.duration.filter(|d| d.is_finite() && *d > 0.0),
             artwork: self.thumbnail.or(last),
             exact,
+            parts: 0,
         })
     }
 }
@@ -200,7 +223,9 @@ fn listing(source: Source, text: &str) -> Result<Listing, Failure> {
         if info.is_live() || info.duration.is_some_and(|d| d > LONGEST) {
             list.left_out += 1;
         } else {
-            list.songs.extend(info.song(source));
+            let (chapters, description) = info.take_parts();
+            let parts = announced(&chapters, &description, info.duration.unwrap_or(0.0));
+            list.songs.extend(info.song(source).map(|song| Song { parts, ..song }));
         }
     }
     list.total = Some(list.total.unwrap_or(0).max(lines.len()));
@@ -214,6 +239,9 @@ pub struct Downloaded {
     pub file: PathBuf,
     /// What the site says about it.
     pub song: Song,
+    /// Songs within it, if it is a long recording.
+    pub chapters: Vec<Chapter>,
+    pub description: String,
 }
 
 /// The value after a mark in a line, which can come after something else.
@@ -256,7 +284,7 @@ pub fn download(
     // `%` has a meaning in the name.
     let place = folder.to_string_lossy().replace('%', "%%");
     c.arg("-o").arg(format!("{place}/audio.%(ext)s")).arg("--").arg(url);
-    let mut info = None;
+    let mut info: Option<Info> = None;
     let mut on_line = |line: &str| {
         if let Some(text) = after(line, INFO) {
             // Something can follow in the same line.
@@ -276,10 +304,11 @@ pub fn download(
         let why = "it is a live stream, longer than 4 hours or larger than 4 GB";
         return Err(Failure::new(FailureKind::TooLong, why));
     };
+    let (chapters, description) = info.as_mut().map(Info::take_parts).unwrap_or_default();
     let song = info.and_then(|i| i.song(source)).ok_or_else(|| {
         Failure::new(FailureKind::Extractor, "yt-dlp said nothing about the song")
     })?;
-    Ok(Downloaded { file, song })
+    Ok(Downloaded { file, song, chapters, description })
 }
 
 fn only_file(folder: &Path) -> std::io::Result<Option<PathBuf>> {
@@ -311,6 +340,16 @@ mod tests {
         ] {
             assert_eq!(progress(line), done, "{line}");
         }
+    }
+
+    #[test]
+    fn songs_within_a_recording_are_counted() {
+        let text = r#"{"id": "a", "url": "https://www.youtube.com/watch?v=a", "title": "Album", "duration": 600, "chapters": [{"start_time": 0.0, "end_time": 200.0, "title": "One"}, {"start_time": 200.0, "end_time": 600.0, "title": "Two"}], "description": "Text"}
+{"id": "b", "url": "https://www.youtube.com/watch?v=b", "title": "Album", "duration": 600, "chapters": null, "description": "All songs:\n0:00 One\n2:00 Two\n4:00 Three\n"}
+{"id": "c", "url": "https://www.youtube.com/watch?v=c", "title": "Song", "duration": 200, "description": "Out at 9:00"}
+"#;
+        let list = listing(Source::Youtube, text).unwrap();
+        assert_eq!(list.songs.iter().map(|s| s.parts).collect::<Vec<_>>(), [2, 3, 0]);
     }
 
     #[test]

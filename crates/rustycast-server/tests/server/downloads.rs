@@ -127,7 +127,7 @@ fn a_playlist_arrives_in_the_library() {
     // The options are remembered, but not the playlist.
     let options = s.list(&admin, "queue")["options"].clone();
     let expected = json!({ "format": "mp3", "quality": 128, "folder": "Fresh", "subfolder": true,
-        "playlist": null, "name": "{artist} - {title}" });
+        "playlist": null, "name": "{artist} - {title}", "split": null });
     assert_eq!(options, expected);
     // Whoever chooses a known song wants it again.
     let body = json!({ "preview": again["id"], "songs": [0] });
@@ -248,6 +248,7 @@ fn add_from(s: &Server, folder: &str, id: &str, source: Source, url: String) -> 
         duration: None,
         artwork: None,
         exact: false,
+        parts: 0,
     };
     let batch = rustycast_store::NewBatch {
         title: id,
@@ -1081,5 +1082,182 @@ fn names_written_by_hand_count_more() {
     s.api(&admin, "POST", &format!("{D}/{}/retry", failed["id"]), Value::Null).ok();
     let again = s.downloaded(&admin)["downloads"][0].clone();
     assert_eq!((&again["id"], &again["names"]["title"]), (&failed["id"], &json!("Kept")));
+    s.shut_down();
+}
+
+/// Options that split what is longer than 10 seconds.
+fn splitting(folder: &str, split: Value) -> Value {
+    let (mut all, mut wanted) = (options(folder), json!({ "longer_than": 10 }));
+    wanted.as_object_mut().unwrap().extend(split.as_object().unwrap().clone());
+    all["split"] = wanted;
+    all
+}
+
+impl Server {
+    fn split_of(&self, client: &Client, state: &str) -> Value {
+        let mut found = Value::Null;
+        self.wait("the split", || {
+            let list = self.api(client, "GET", "/splits", Value::Null).ok();
+            let all = list["splits"].as_array().unwrap();
+            found = all.iter().find(|s| s["state"] == state).cloned().unwrap_or_default();
+            found != Value::Null
+        });
+        self.api(client, "GET", &format!("/splits/{}", found["id"]), Value::Null).ok()
+    }
+
+    fn recordings(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("recordings")).map_or(0, Iterator::count)
+    }
+}
+
+#[test]
+fn a_long_recording_arrives_as_songs() {
+    let (s, fake, admin) = installed();
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(320, 180, image::Rgb([30, 200, 30]))
+        .write_to(&mut picture, image::ImageFormat::Jpeg)
+        .unwrap();
+    fake.set(|b| b.picture = picture.into_inner());
+    let station = s.api(&admin, "POST", "/stations", json!({ "name": "Lobby" })).ok()["id"].clone();
+    let path = format!("/stations/{station}/playlists");
+    let list =
+        |name: &str| s.api(&admin, "POST", &path, json!({ "name": name })).ok()["id"].clone();
+    let (first, second) = (list("First"), list("Second"));
+
+    let preview = s.preview(&admin, &video("album000001")).ok();
+    assert_eq!(preview["songs"][0]["parts"], 3);
+    assert_eq!(s.preview(&admin, &video("times000001")).ok()["songs"][0]["parts"], 3);
+    assert_eq!(s.preview(&admin, &video("song0000001")).ok()["songs"][0]["parts"], 0);
+
+    let mut wanted = splitting("Albums", json!({ "review": false }));
+    wanted["playlist"] = first.clone();
+    wanted["format"] = json!("mp3");
+    // A short one arrives as always.
+    s.get(&admin, &video("song0000001"), &[0], wanted.clone()).ok();
+    s.get(&admin, &video("album000001"), &[0], wanted.clone()).ok();
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["done", "done"], "{history}");
+    let folder = s.dir.path().join("media/Albums");
+    assert!(folder.join("Band 1 - Song 1.mp3").exists());
+    let tags = Tags::read(&folder.join("02 - Guest - Second.mp3")).unwrap();
+    assert_eq!((tags.artist.as_deref(), tags.album.as_deref()), (Some("Guest"), Some("Song 1")));
+    assert!(folder.join("01 - Band 1 - First.mp3").exists());
+    let track = &history["downloads"][0]["track"];
+    let cover = s.api(&admin, "GET", &format!("/tracks/{track}/artwork"), Value::Null);
+    let cover = image::load_from_memory(&cover.body).unwrap();
+    assert_eq!((cover.width(), cover.height()), (180, 180));
+    let tracks = |of: &Value| {
+        let all = s.api(&admin, "GET", &path, Value::Null).ok();
+        let all = all.as_array().unwrap().clone();
+        all.iter().find(|p| p["id"] == *of).unwrap()["tracks"].clone()
+    };
+    assert_eq!(tracks(&first), 4);
+    let done = s.split_of(&admin, "done");
+    assert_eq!(done["id"], history["downloads"][0]["split"]);
+    assert_eq!(s.recordings(), 0);
+
+    // The recording is known, and all of its songs come into another playlist.
+    assert!(s.preview(&admin, &video("album000001")).ok()["songs"][0]["track"].is_i64());
+    let batch = s.app.store.download_batch(history["downloads"][0]["batch"].as_i64().unwrap());
+    let mut options = batch.unwrap().options;
+    options.playlist = second.as_i64();
+    let song: rustycast_downloads::song::Song =
+        serde_json::from_value(history["downloads"][0]["song"].clone()).unwrap();
+    let batch = rustycast_store::NewBatch {
+        title: "Again",
+        link: &song.url,
+        source: song.source,
+        options: &options,
+        folder: "Albums",
+        created_by: "Boss",
+        watch: None,
+    };
+    let new = rustycast_store::NewSong { song: song.clone(), again: false, names: None };
+    // Also while nothing has been analyzed yet.
+    let c = rusqlite::Connection::open(s.dir.path().join("rustycast.db")).unwrap();
+    c.execute("UPDATE track SET duration = NULL", []).unwrap();
+    s.app.store.add_downloads(&batch, &[new]).unwrap();
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    s.wait("the known one", || s.list(&admin, "history")["downloads"][0]["state"] == "skipped");
+    assert_eq!(tracks(&second), 3);
+    s.shut_down();
+}
+
+#[test]
+fn a_recording_waits_for_somebody() {
+    let (s, _fake, admin) = installed();
+    s.get(&admin, &video("times000002"), &[0], splitting("New", json!({}))).ok();
+    let split = s.split_of(&admin, "review");
+    assert_eq!((&split["method"]["kind"], &split["songs"]), (&json!("tracklist"), &json!(3)));
+    assert_eq!((&split["options"]["folder"], &split["track"]), (&json!("New"), &Value::Null));
+    // It is not finished, but the queue goes on with others.
+    s.get(&admin, &video("song0000001"), &[0], options("")).ok();
+    s.wait("the next song", || s.list(&admin, "history")["total"] == 1);
+    let waiting = s.list(&admin, "queue")["downloads"][0].clone();
+    assert_eq!((&waiting["state"], &waiting["split"]), (&json!("splitting"), &split["id"]));
+    assert_eq!(s.recordings(), 1);
+    let audio = s.api(&admin, "GET", &format!("/splits/{}/audio", split["id"]), Value::Null);
+    assert_eq!(audio.status, 200);
+
+    // The module can go. FFmpeg of the system finishes it.
+    s.api(&admin, "DELETE", MODULE, Value::Null).ok();
+    s.module_idle(&admin, "the removal");
+    assert_eq!(s.recordings(), 1);
+    let path = format!("/splits/{}/apply", split["id"]);
+    s.api(&admin, "POST", &path, json!({ "version": split["version"] })).ok();
+    s.split_of(&admin, "done");
+    assert!(s.dir.path().join("media/New/03 - Band 2 - Third.opus").exists());
+    let download = s.app.store.download(waiting["id"].as_i64().unwrap()).unwrap();
+    assert_eq!(download.state, rustycast_store::DownloadState::Done);
+    assert_eq!(s.recordings(), 0);
+    s.shut_down();
+}
+
+#[test]
+fn nobody_has_to_keep_a_recording() {
+    let (s, _fake, admin) = installed();
+    let get =
+        |id: &str| s.get(&admin, &video(id), &[0], splitting("", json!({}))).ok()["id"].clone();
+    // Given up where the parts are, and where the downloads are.
+    get("album000003");
+    let split = s.split_of(&admin, "review");
+    s.api(&admin, "DELETE", &format!("/splits/{}", split["id"]), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["cancelled"]);
+    assert_eq!(s.recordings(), 0);
+    let batch = get("album000004");
+    let split = s.split_of(&admin, "review");
+    // What has to be chosen is something else.
+    s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel?view=choice"), Value::Null).ok();
+    assert_eq!(s.recordings(), 1);
+    s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["cancelled", "cancelled"]);
+    let path = format!("/splits/{}", split["id"]);
+    assert_eq!(s.api(&admin, "GET", &path, Value::Null).ok()["state"], "discarded");
+    assert_eq!(s.recordings(), 0);
+
+    for (split, field) in [
+        (json!({ "longer_than": 5 }), "10 seconds"),
+        (json!({ "name": "{artist}" }), "the number or the title"),
+        (json!({ "method": { "kind": "interval", "seconds": 1 } }), "limits"),
+    ] {
+        let refused = s.get(&admin, &video("album000005"), &[0], splitting("", split));
+        assert_eq!(refused.status, 422);
+        assert!(String::from_utf8_lossy(&refused.body).contains(field), "{field}");
+    }
+    s.shut_down();
+}
+
+#[test]
+fn silence_between_songs_is_enough() {
+    let (s, _fake, admin) = installed();
+    s.get(&admin, &video("tape0000001"), &[0], splitting("", json!({ "review": false }))).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["done"]);
+    assert!(s.dir.path().join("media/03 - Band 1 - Song 1 3.opus").exists());
+    // Where nothing is clear, somebody has to look all the same.
+    s.get(&admin, &video("tape0000002"), &[0], {
+        splitting("", json!({ "review": false, "method": { "kind": "chapters" } }))
+    })
+    .ok();
+    assert_eq!(s.split_of(&admin, "review")["error"], "nothing_found");
     s.shut_down();
 }

@@ -2475,8 +2475,16 @@ export interface components {
              */
             retry_at?: number | null;
             song: components["schemas"]["Song"];
+            /**
+             * Format: int64
+             * @description Where it is made into several songs.
+             */
+            split?: number | null;
             state: components["schemas"]["DownloadState"];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Its track, or the first one if there are several.
+             */
             track?: number | null;
         };
         /** @enum {string} */
@@ -2516,6 +2524,7 @@ export interface components {
              * @default 192
              */
             quality: number;
+            split?: components["schemas"]["DownloadSplit"] | null;
             /** @description Put an album or playlist into a folder of its own, with its name. */
             subfolder?: boolean;
         };
@@ -2567,8 +2576,29 @@ export interface components {
         };
         /** @enum {string} */
         DownloadSource: "youtube" | "soundcloud" | "spotify" | "deezer" | "other";
+        /** @description How long recordings become songs. */
+        DownloadSplit: {
+            /**
+             * Format: int32
+             * @description What is not longer than this stays in one piece, in seconds.
+             * @default 900
+             */
+            longer_than: number;
+            method?: components["schemas"]["SplitMethod"];
+            /**
+             * @description How the files of the songs are named. The number is their place in the recording.
+             * @default {n} - {artist} - {title}
+             */
+            name: string;
+            /**
+             * @description Wait until somebody has looked at the parts. Otherwise that is only necessary if they are
+             *     not clear.
+             * @default true
+             */
+            review: boolean;
+        };
         /** @enum {string} */
-        DownloadState: "queued" | "matching" | "needs_choice" | "downloading" | "converting" | "done" | "skipped" | "failed" | "cancelled";
+        DownloadState: "queued" | "matching" | "needs_choice" | "downloading" | "converting" | "splitting" | "done" | "skipped" | "failed" | "cancelled";
         DspSettings: {
             /**
              * @default {
@@ -4137,6 +4167,11 @@ export interface components {
             genre?: string;
             /** @description Identifies the song within its source. */
             id: string;
+            /**
+             * @description How many songs its site names within it, by chapters or times in the description. 0 for a
+             *     single song.
+             */
+            parts?: number;
             source: components["schemas"]["DownloadSource"];
             title: string;
             url: string;

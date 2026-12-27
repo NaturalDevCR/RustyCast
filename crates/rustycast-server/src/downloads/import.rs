@@ -12,7 +12,7 @@ use crate::app::{App, lock};
 use crate::error::{ApiError, ApiResult};
 use crate::library;
 
-fn failed(e: ApiError) -> Failure {
+pub(super) fn failed(e: ApiError) -> Failure {
     if e.code == "disk_full" { ToolError::DiskFull.into() } else { internal(e.message) }
 }
 

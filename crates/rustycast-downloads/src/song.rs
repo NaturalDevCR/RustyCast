@@ -33,6 +33,10 @@ pub struct Song {
     /// Title and artist come from a catalogue of music, not from the name of a video.
     #[serde(default)]
     pub exact: bool,
+    /// How many songs its site names within it, by chapters or times in the description. 0 for a
+    /// single song.
+    #[serde(default)]
+    pub parts: usize,
 }
 
 /// What a link leads to.

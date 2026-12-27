@@ -26,6 +26,7 @@ use super::try_lock;
 use crate::app::{AlertKind, App, Event, lock};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
+use crate::splits;
 
 /// Where the database keeps why the queue is paused.
 const PAUSED: &str = "downloads_paused";
@@ -320,7 +321,7 @@ fn work(app: &Arc<App>) {
 }
 
 /// One download from start to end, whatever happens.
-fn one(app: &App, song: Download, cancel: &AtomicBool) {
+fn one(app: &Arc<App>, song: Download, cancel: &AtomicBool) {
     let (id, attempts, site) = (song.id, song.attempts, site(&song));
     tell(app, true);
     let result = catch_unwind(AssertUnwindSafe(|| download(app, song, cancel)));
@@ -329,6 +330,8 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     });
     let saved = match &result {
         Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
+        // Whoever splits it ends the download as well.
+        Ok(Outcome::Splitting) => Ok(()),
         Ok(Outcome::Skipped { track, .. }) => app.store.finish_download(id, *track, true),
         Ok(Outcome::Several(songs)) => {
             let why = Failure::new(FailureKind::NoMatch, "no version is certainly this song");
@@ -350,15 +353,18 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         if !asked || matches!(result, Ok(Outcome::Later)) {
             state.hour.forget_one(site);
         }
-        if matches!(result, Ok(Outcome::Done(_))) {
+        if matches!(result, Ok(Outcome::Done(_) | Outcome::Splitting)) {
             (state.blocks, state.misreads) = (0, 0);
         }
         if got_answer(&result) {
             (state.outage, state.rest) = (None, None);
         }
     }
-    if matches!(result, Ok(Outcome::Done(_))) {
+    if matches!(result, Ok(Outcome::Done(_) | Outcome::Splitting)) {
         app.clear_alert(ALERT);
+    }
+    if matches!(result, Ok(Outcome::Splitting)) {
+        splits::wake(app);
     }
     tell(app, true);
 }
@@ -367,7 +373,9 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
 fn got_answer(result: &Result<Outcome, Failure>) -> bool {
     use FailureKind::{Blocked, Extractor, NeedsLogin, NoMatch, TooLong, Unavailable};
     match result {
-        Ok(Outcome::Done(_) | Outcome::Several(_) | Outcome::Unsure(_)) => true,
+        Ok(Outcome::Done(_) | Outcome::Splitting | Outcome::Several(_) | Outcome::Unsure(_)) => {
+            true
+        }
         Ok(Outcome::Skipped { asked, .. }) => *asked,
         Ok(Outcome::Later) => false,
         Err(e) => {
@@ -543,6 +551,17 @@ pub(super) fn check(app: &App, auth: &Auth, which: Which) -> ApiResult<Batch> {
 pub fn cancel(app: &App, auth: &Auth, which: Which, view: Option<DownloadView>) -> ApiResult<()> {
     check(app, auth, which)?;
     stop(app, which, view)?;
+    if matches!(view, None | Some(DownloadView::Queue)) {
+        for id in app.store.splitting_downloads(which)? {
+            match splits::give_up_download(app, id) {
+                // The others are cancelled all the same.
+                Err(e) if !matches!(which, Which::One(_)) => {
+                    tracing::warn!(download = id, "a split was not cancelled: {}", e.message);
+                }
+                result => result?,
+            }
+        }
+    }
     tell(app, true);
     Ok(())
 }
@@ -558,7 +577,8 @@ fn stop(app: &App, which: Which, view: Option<DownloadView>) -> Result<(), Store
     Ok(())
 }
 
-/// For the removal of the module. Nothing of the queue stays but its history.
+/// For the removal of the module. Nothing of the queue stays but its history, and what has arrived
+/// and is being split.
 pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
     stop(app, Which::All, None)?;
     set_pause(app, None)?;
@@ -641,6 +661,7 @@ fn named_by(link: &Link) -> Song {
         duration: None,
         artwork: None,
         exact: false,
+        parts: 0,
     }
 }
 

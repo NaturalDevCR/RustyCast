@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { RotateCw, X } from '@lucide/svelte'
+  import { RotateCw, Scissors, X } from '@lucide/svelte'
   import { api, ok, type S } from '../../lib/api'
   import { clock, dateTime, song, time } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
+  import { ask } from '../../ui/ask.svelte'
   import Choice from './Choice.svelte'
   import Cover from '../../ui/Cover.svelte'
 
@@ -18,6 +19,13 @@
     d.state === 'failed' && (d.song.source === 'spotify' || d.song.source === 'deezer'),
   )
   const params = $derived({ params: { path: { download: d.id } } })
+  async function cancel() {
+    // Somebody may have worked on its parts.
+    if (d.state === 'splitting' && !(await ask(t('split.discard_file_ask'), t('split.discard')))) {
+      return
+    }
+    await act('/api/v1/downloads/{download}/cancel')
+  }
   let row = $state<HTMLElement>()
   /** The row goes away, so whoever uses the keyboard goes on with the next one. */
   function move() {
@@ -69,11 +77,14 @@
       ? ` ${Math.round(done * 100)} %`
       : ''}
   </span>
+  {#if d.state === 'splitting' && d.split}
+    <a class="btn" href="/splits/{d.split}"><Scissors size={18} />{t('downloads.see_parts')}</a>
+  {/if}
   {#if over}<span class="num hint">{dateTime(d.finished_at)}</span>{/if}
   {#if !over}
     <button
       class="icon-btn"
-      onclick={() => act('/api/v1/downloads/{download}/cancel')}
+      onclick={cancel}
       title={t('cancel')}
       aria-label="{t('cancel')}: {song(name)}"
     >

@@ -169,6 +169,8 @@ export const messages: Record<string, string> = {
   'this playlist is paused': 'Esta lista está en pausa',
   'there is nothing to choose for this song': 'No hay nada que elegir para esta canción',
   // Splitting
+  'only recordings of 10 seconds to 4 hours can be split':
+    'Solo se pueden dividir grabaciones de 10 segundos a 4 horas',
   'this split cannot be changed right now': 'Esta división no se puede cambiar en este momento',
   'somebody else has changed this split, look at it again':
     'Alguien más cambió esta división, revísala otra vez',

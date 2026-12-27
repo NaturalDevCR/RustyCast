@@ -1570,6 +1570,28 @@ export const texts = {
   'downloads.state.needs_choice': ['To choose', 'Por elegir'],
   'downloads.state.downloading': ['Downloading', 'Descargando'],
   'downloads.state.converting': ['Preparing', 'Preparando'],
+  'downloads.state.splitting': ['Being split', 'En división'],
+  'downloads.see_parts': ['See the parts', 'Ver las partes'],
+  'downloads.cancel_ask': [
+    'Cancel all? This also deletes recordings that wait to be split.',
+    '¿Cancelar todas? También se eliminan las grabaciones que esperan división.',
+  ],
+  'downloads.parts': ['{n} songs inside', '{n} canciones dentro'],
+  'downloads.split': [
+    'Split long recordings into songs',
+    'Dividir grabaciones largas en canciones',
+  ],
+  'downloads.split.help': [
+    'For albums and concerts in one video',
+    'Para álbumes y conciertos en un solo video',
+  ],
+  'downloads.split.longer': ['Only if longer than (minutes)', 'Solo si dura más de (minutos)'],
+  'downloads.split.review': ['Look at the parts first', 'Revisar las partes antes'],
+  'downloads.split.review.help': [
+    'Nothing is saved until you approve it. Without this, you are only asked if the cuts are not clear.',
+    'Nada se guarda hasta que lo apruebes. Sin esto, solo se te pregunta si los cortes no son claros.',
+  ],
+  'downloads.split.name': ['File names of the parts', 'Nombres de archivo de las partes'],
   'downloads.state.done': ['Done', 'Lista'],
   'downloads.state.skipped': ['Already in the library', 'Ya estaba en la biblioteca'],
   'downloads.state.failed': ['Failed', 'Falló'],

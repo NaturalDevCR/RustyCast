@@ -154,6 +154,14 @@ fn with(r: &Recording, method: &Method) -> Result<Vec<Found>, Problem> {
     }
 }
 
+/// How many songs the site of a recording names, by chapters or by times in the description.
+pub fn announced(chapters: &[Chapter], description: &str, duration: f64) -> usize {
+    let r = Recording { duration, chapters, description, ..Recording::default() };
+    let found =
+        with(&r, &Method::Chapters).or_else(|_| with(&r, &Method::Tracklist { text: None }));
+    found.map_or(0, |parts| parts.iter().filter(|p| p.wanted).count())
+}
+
 /// Whether the parts can be cut without anybody having a look at them.
 pub fn is_clear(method: &Method, found: &[Found]) -> bool {
     !matches!(method, Method::Silence { .. }) || found.iter().all(|p| p.end - p.start <= DOUBTFUL)

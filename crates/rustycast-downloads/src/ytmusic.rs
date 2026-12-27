@@ -107,6 +107,7 @@ fn song(row: &Value) -> Option<Song> {
         duration,
         artwork,
         exact: true,
+        parts: 0,
     })
 }
 

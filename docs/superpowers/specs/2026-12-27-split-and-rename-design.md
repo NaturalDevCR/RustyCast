@@ -287,8 +287,8 @@ Una rama y un PR cada una. Cada una sirve por sí sola.
 
 ## 14. Por comprobar
 
-| Qué | Cuándo |
+| Qué | Resultado |
 |---|---|
-| Ogg Vorbis copiado: el FFmpeg de la prueba no tenía ese codificador | Entrega 2 |
-| Que el umbral de −35 LU y 1,5 s funcionen con álbumes, vinilos y directos reales | Entrega 2 |
-| Que yt-dlp dé capítulos y descripción al leer un solo vídeo con `--flat-playlist` | Entrega 3 |
+| Ogg Vorbis copiado | Comprobado con FFmpeg en la entrega 2, en todas las combinaciones de formatos |
+| Que el umbral de −35 LU y 1,5 s funcione | Comprobado el 2026-12-27 con grabaciones generadas: corta bien con fondo de CD, de vinilo (−55 dB) y de cinta (−65 dB). Con un vinilo gastado (−45 dB) hay que bajar el umbral a −25, y un directo sin pausas necesita una lista. Falta con grabaciones reales |
+| Que yt-dlp dé capítulos y descripción al leer un solo vídeo con `--flat-playlist` | Falta con un vídeo real. Las pruebas usan un yt-dlp falso |

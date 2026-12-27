@@ -391,6 +391,11 @@ impl Stored {
     }
 }
 
+/// Tells that something has changed about a download.
+pub(crate) fn tell_list(app: &App) {
+    queue::tell(app, true);
+}
+
 impl Module {
     pub fn new(config: &Config, store: &Store) -> Self {
         let modules = config.modules_dir();

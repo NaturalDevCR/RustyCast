@@ -61,6 +61,24 @@ No format sounds better than the original. YouTube has about 130 to 160 kbps, or
 
 The page remembers your last options, except for the playlist.
 
+### Splitting long recordings
+
+An album or a concert in one video can arrive as single songs. The list shows how many **songs inside** a recording has, if its site says so with chapters or with times in the description. Turn on **Split long recordings into songs** and choose:
+
+| Option | Unless you change it |
+| --- | --- |
+| Only if longer than | 15 minutes. What is shorter arrives in one piece |
+| How | [Automatic](library.md#how-the-songs-are-found): chapters, then the times in the description, then silence |
+| Look at the parts first | On: the recording waits until you [approve its parts](library.md#reviewing-the-parts) |
+| File names of the parts | `{n} - {artist} - {title}` |
+
+- While it waits, the recording is not in the library, so no station plays it. The queue goes on with other songs. **Split** at the top of the page shows how many wait. What nobody approves is deleted after 30 days, and cancelling the download deletes it at once.
+- Without looking first, the songs arrive by themselves. RustyCast still asks if it finds no parts or more than 300, or if silence leaves a part of more than 20 minutes. Songs that the library has already are not cut again, but do come into the playlist.
+- Format, quality, folder and playlist are those of the download. The sound is only converted once, when it is cut.
+- The recording counts as downloaded afterwards. If it is wanted again for a playlist, all of its songs are added.
+- [Watched playlists](#watching-playlists) have the same option.
+- Recordings that wait are in the folder `recordings` of the data folder. They are not part of backups.
+
 ### The queue
 
 The queue works off one song after the other, and goes on after a restart of the server. **Pause** starts no more downloads and lets those that have begun finish. Each download can be cancelled, and tried again from the history. **Try all again** only takes those of a group that failed.
@@ -215,7 +233,7 @@ An FFmpeg of the system is updated with the system. If you install one later, th
 
 If a tool is missing or does not work, the page says so and offers **Repair**. It gets the newest version of what is missing or damaged, and leaves the rest as it is. Cookies stay.
 
-**Remove module** cancels the downloads and deletes the tools, the cookies and the settings of the module. Your music stays, and so does the history of downloads. Watched playlists rest until you install the module again. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
+**Remove module** cancels the downloads and deletes the tools, the cookies and the settings of the module. Your music stays, and so do the history of downloads and the recordings that wait to be split, which then need the FFmpeg of the system. Watched playlists rest until you install the module again. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
 
 ## Cookies
 

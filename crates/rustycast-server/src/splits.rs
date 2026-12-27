@@ -4,25 +4,27 @@
 //! A thread runs only while there is something to do, for one recording at a time. Everything that
 //! changes a split reads it again with [`App::files`] locked, because folders can be moved.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use rustycast_downloads::convert::{Ffmpeg, part_extension};
+use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
 use rustycast_downloads::naming::{Names, Pattern};
 use rustycast_downloads::song::Song;
-use rustycast_downloads::split::{self as finder, Found, MOST, Method, SHORTEST};
+use rustycast_downloads::split::{self as finder, Chapter, Found, MOST, Method, SHORTEST};
 use rustycast_store::{
-    NewSplit, Recording, Split, SplitOptions, SplitPart, SplitProblem, SplitState, StoreError,
+    DownloadSplit, NewSplit, Origin, Recording, Split, SplitOptions, SplitPart, SplitProblem,
+    SplitState, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::app::{App, Event, lock};
-use crate::downloads::{Reserved, check_playlist, check_quality};
+use crate::downloads::{self, Reserved, check_playlist, check_quality};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
 use crate::library::{clean_path, made_name, numbered_name, pattern};
@@ -331,6 +333,7 @@ fn mark_known(app: &App, folder: &str, parts: &mut [SplitPart]) -> Result<(), St
             duration: Some(p.end - p.start),
             artwork: None,
             exact: false,
+            parts: 0,
         })
         .collect();
     let limit = app.store.folder_rules()?.stations(folder).unwrap_or_default();
@@ -494,7 +497,7 @@ pub fn create(
     Ok((view(app, &app.store.split(id)?), true))
 }
 
-fn check_method(method: &Method) -> ApiResult<()> {
+pub(crate) fn check_method(method: &Method) -> ApiResult<()> {
     if method.is_valid() {
         Ok(())
     } else {
@@ -661,11 +664,108 @@ pub fn retry(app: &Arc<App>, auth: &Auth, id: i64) -> ApiResult<SplitView> {
     Ok(view(app, &split))
 }
 
+/// A long recording that somebody has downloaded.
+pub(crate) struct Arrived<'a> {
+    pub download: i64,
+    pub batch: i64,
+    /// With the names that somebody wrote by hand.
+    pub song: &'a Song,
+    /// Everything that it is known as.
+    pub sources: Vec<(Source, String)>,
+    pub chapters: Vec<Chapter>,
+    pub description: String,
+    pub file: &'a Path,
+    pub cover: Option<Vec<u8>>,
+    pub split: &'a DownloadSplit,
+}
+
+/// Takes over a download. [`wake`] goes on with it.
+pub(crate) fn begin(app: &App, arrived: Arrived) -> ApiResult<()> {
+    let Arrived { download, song, split, file, .. } = arrived;
+    let recordings = app.config.recordings_dir();
+    // Not a number, so that nothing takes it for the folder of a split.
+    let waiting = recordings.join(format!("new-{download}"));
+    let _ = std::fs::remove_dir_all(&waiting);
+    std::fs::create_dir_all(&waiting)?;
+    let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("audio");
+    let name = format!("recording.{extension}");
+    crate::library::move_file(file, &waiting.join(&name))?;
+    if let Some(cover) = arrived.cover {
+        std::fs::write(waiting.join("cover.jpg"), cover)?;
+    }
+    let recording = Recording {
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+        chapters: arrived.chapters,
+        description: arrived.description,
+        duration: song.duration,
+        file: Some(name),
+        origins: arrived.sources.into_iter().map(|(source, id)| Origin { source, id }).collect(),
+        ..Default::default()
+    };
+    let id = {
+        let _files = lock(&app.files);
+        // Somebody can have given the folder another name since the download began.
+        let batch = app.store.download_batch(arrived.batch)?;
+        let options = SplitOptions {
+            format: batch.options.format,
+            quality: batch.options.quality,
+            folder: batch.folder.clone(),
+            playlist: batch.options.playlist,
+            name: split.name.clone(),
+            album: if song.album.is_empty() { &song.title } else { &song.album }.clone(),
+            genre: song.genre.clone(),
+            year: song.year,
+            ..Default::default()
+        };
+        let new = NewSplit {
+            track: None,
+            download: Some(download),
+            recording: &recording,
+            method: &split.method,
+            options: &options,
+            folder: &batch.folder,
+            review: split.review,
+            created_by: &batch.created_by,
+        };
+        app.store.split_download(&new, |id| {
+            // Numbers are never used twice, but a backup can have brought back an older one.
+            let folder = recordings.join(id.to_string());
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::rename(&waiting, folder)
+        })?
+    };
+    tell(app, id);
+    Ok(())
+}
+
+/// Gives up the split of a download that somebody cancels.
+pub(crate) fn give_up_download(app: &App, download: i64) -> ApiResult<()> {
+    match app.store.split_of_download(download)? {
+        Some(split) => give_up(app, split.id),
+        // It has ended just now.
+        None => Ok(()),
+    }
+}
+
 /// Gives one up. A file of the library stays as it is.
 pub fn discard(app: &Arc<App>, auth: &Auth, id: i64) -> ApiResult<()> {
     let split = visible(app, auth, id)?;
     give_up(app, id)?;
     auth.audit(app, "split.discard", &split.recording.title);
+    Ok(())
+}
+
+/// Ends the download behind a split, unless its history was deleted.
+fn end_download(
+    app: &App,
+    end: impl FnOnce(&Store) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    match end(&app.store) {
+        Err(StoreError::NotFound) => return Ok(()),
+        result => result?,
+    }
+    downloads::tell_list(app);
     Ok(())
 }
 
@@ -680,15 +780,19 @@ fn give_up(app: &App, id: i64) -> ApiResult<()> {
         }
     }
     let _files = lock(&app.files);
-    loop {
+    let download = loop {
         let mut split = app.store.split(id)?;
         if split.state.is_over() {
             return Err(not_now());
         }
         split.state = SplitState::Discarded;
         if app.store.save_split(&mut split, None)? {
-            break;
+            break split.download;
         }
+    };
+    if let Some(download) = download {
+        let cancelled = Failure::new(FailureKind::Cancelled, "cancelled");
+        end_download(app, |store| store.fail_download(download, &cancelled))?;
     }
     clear_recording(app, id);
     tell(app, id);
@@ -731,8 +835,14 @@ fn put_in_order(app: &App) -> ApiResult<()> {
     let Ok(entries) = std::fs::read_dir(app.config.recordings_dir()) else { return Ok(()) };
     for entry in entries.flatten() {
         let id = entry.file_name().to_str().and_then(|n| n.parse().ok());
-        if let Some(id) = id.filter(|id| !open.contains(id)) {
-            clear_recording(app, id);
+        match id {
+            Some(id) if open.contains(&id) => {}
+            Some(id) => clear_recording(app, id),
+            // A crash came before its split.
+            None if entry.file_name().as_encoded_bytes().starts_with(b"new-") => {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+            None => {}
         }
     }
     Ok(())

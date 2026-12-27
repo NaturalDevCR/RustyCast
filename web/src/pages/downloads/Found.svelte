@@ -8,6 +8,7 @@
   import { attempt } from '../../lib/toast.svelte'
   import Field from '../../ui/Field.svelte'
   import Options from './Options.svelte'
+  import Splitting from './Splitting.svelte'
   import WatchDialog from './WatchDialog.svelte'
 
   let {
@@ -131,6 +132,9 @@
               {shown.artist || '–'}{s.album ? ` · ${s.album}` : ''}
             </span>
           </span>
+          {#if s.parts}
+            <span class="tag">{t('downloads.parts', { n: s.parts })}</span>
+          {/if}
           {#if s.track != null}<span class="tag">{t('downloads.in_library')}</span>{/if}
           <span class="num hint">{clock(s.duration)}</span>
         </label>
@@ -182,6 +186,7 @@
   </ul>
   <div class="grid gap-4 p-4">
     <Options bind:options {list} />
+    <Splitting bind:split={options.split} />
     <p class="hint">{t('downloads.rights')}</p>
     <div class="flex flex-wrap gap-2">
       <button class="btn btn-primary" aria-disabled={!chosen.size || sending} onclick={download}>
