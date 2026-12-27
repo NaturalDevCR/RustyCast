@@ -139,8 +139,8 @@ fn duplicates_are_grouped_and_can_be_dismissed() {
 
     // The background job for tempo and key keeps them dismissed, also when the same files are
     // found to be alike again.
-    for id in &ids {
-        s.save_rhythm(*id, Some(120.0), None, &Rhythm::default()).unwrap();
+    for (id, path) in ids.iter().zip(paths) {
+        s.save_rhythm(*id, path, Some(120.0), None, &Rhythm::default()).unwrap();
     }
     s.save_duplicates(ids[1], &[(ids[0], 0.9)]).unwrap();
     s.save_duplicates(ids[2], &[]).unwrap();
@@ -784,13 +784,18 @@ fn songs_from_before_get_their_tempo_later() {
     assert_eq!(s.next_without_rhythm(&[]).unwrap(), Some((old, "old.mp3".into())));
     assert_eq!(s.next_without_rhythm(&[old]).unwrap(), None);
     // Without a result it is not tried again.
-    s.save_rhythm(old, Some(100.0), None, &Rhythm::default()).unwrap();
+    assert!(matches!(
+        s.save_rhythm(old, "new.mp3", Some(90.0), None, &Rhythm::default()),
+        Err(StoreError::NotFound)
+    ));
+    assert_eq!(s.library_stats().unwrap().rhythm_pending, 1, "found in another file");
+    s.save_rhythm(old, "old.mp3", Some(100.0), None, &Rhythm::default()).unwrap();
     assert_eq!(s.next_without_rhythm(&[]).unwrap(), None);
     assert_eq!(s.library_stats().unwrap().rhythm_pending, 0);
     let t = s.track(old).unwrap();
     assert_eq!((t.tempo.value, t.analysis), (Some(100.0), AnalysisState::Done));
     assert!(matches!(
-        s.save_rhythm(999, None, None, &Rhythm::default()),
+        s.save_rhythm(999, "old.mp3", None, None, &Rhythm::default()),
         Err(StoreError::NotFound)
     ));
 }

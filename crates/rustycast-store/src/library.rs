@@ -558,15 +558,23 @@ impl Store {
         })
     }
 
-    /// Adds what an older analysis did not look for. Nothing else changes.
+    /// Adds what an older analysis did not look for. Nothing else changes. If the track no longer has
+    /// this path, the file may be another one: `NotFound`, and the track waits for its turn as before.
     pub fn save_rhythm(
         &self,
         id: i64,
+        path: &str,
         tag_bpm: Option<f64>,
         tag_key: Option<MusicalKey>,
         rhythm: &Rhythm,
     ) -> Result<()> {
-        self.write(|t| write_rhythm(t, id, tag_bpm, tag_key, rhythm))
+        self.write(|t| {
+            let same = "SELECT 1 FROM track WHERE id = ?1 AND path = ?2";
+            if !t.prepare(same)?.exists(params![id, path])? {
+                return Err(StoreError::NotFound);
+            }
+            write_rhythm(t, id, tag_bpm, tag_key, rhythm)
+        })
     }
 
     /// Corrects tempo and key by hand. `None` returns to the value of the file or the analysis.

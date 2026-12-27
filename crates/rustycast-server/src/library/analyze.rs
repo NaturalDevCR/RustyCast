@@ -239,8 +239,8 @@ fn save_rhythm(app: &App, id: i64, path: &str, rhythm: &Rhythm) -> Result<Outcom
     if !file.exists() {
         return file_gone(app, id, path);
     }
-    match app.store.save_rhythm(id, tags.bpm, tags.key, rhythm) {
-        // Deleted in the meantime.
+    match app.store.save_rhythm(id, path, tags.bpm, tags.key, rhythm) {
+        // Deleted or renamed in the meantime. A renamed one has its turn again.
         Err(StoreError::NotFound) => Ok(Outcome::Done),
         other => other.map(|()| Outcome::Done),
     }
@@ -540,6 +540,24 @@ mod tests {
         analyze_one(&app, &shared, id, "new.wav").unwrap();
         assert_eq!(state(&app, id), (AnalysisState::Done, false));
         assert!(app.store.known_files().unwrap()["new.wav"].content_hash.is_some());
+    }
+
+    #[test]
+    fn a_renamed_track_gets_no_tempo_from_the_file_that_took_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(&dir);
+        let id = add(&app, "new.wav");
+        std::fs::write(app.config.media_dir.join("old.wav"), wav()).unwrap();
+        let other = Rhythm { bpm: Some(90.0), ..Default::default() };
+        save_rhythm(&app, id, "old.wav", &other).unwrap();
+        let track = app.store.track(id).unwrap();
+        assert_eq!((track.tempo.value, track.missing), (None, false));
+
+        save_rhythm(&app, id, "new.wav", &other).unwrap();
+        assert_eq!(app.store.track(id).unwrap().tempo.value, None, "the file is not there");
+        std::fs::write(app.config.media_dir.join("new.wav"), wav()).unwrap();
+        save_rhythm(&app, id, "new.wav", &other).unwrap();
+        assert_eq!(app.store.track(id).unwrap().tempo.value, Some(90.0));
     }
 
     #[test]
