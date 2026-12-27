@@ -525,9 +525,20 @@ pub fn edit_tags(app: &App, id: i64, edit: &TagEdit) -> ApiResult<()> {
     let _files = lock(&app.files);
     let track = app.store.track(id)?;
     writable(&track)?;
-    Tags::write(&app.config.media_dir.join(&track.path), edit)
+    let file = app.config.media_dir.join(&track.path);
+    let mut edit = edit.clone();
+    // With a title in the file, the artist is no longer guessed. One that only the library knows
+    // has to go into the file too.
+    if edit.artist.is_none()
+        && edit.title.as_ref().is_some_and(|t| !t.trim().is_empty())
+        && !track.artist.is_empty()
+        && Tags::read(&file).is_ok_and(|tags| tags.artist.is_none())
+    {
+        edit.artist = Some(track.artist.clone());
+    }
+    Tags::write(&file, &edit)
         .map_err(|e| ApiError::invalid(format!("the tags could not be written: {e}")))?;
-    Ok(refresh_tags(app, track, edit)?)
+    Ok(refresh_tags(app, track, &edit)?)
 }
 
 pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> {

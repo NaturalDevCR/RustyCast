@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use rustycast_downloads::fake::Fake;
+use rustycast_media::{TagEdit, Tags};
 use rustycast_server::app::{App, lock};
 use rustycast_server::config::Config;
 use rustycast_server::{backup, http, start};
@@ -1158,6 +1159,33 @@ fn a_file_that_fails_to_be_renamed_keeps_its_name() {
         assert_ne!(done[0]["problem"], Value::Null);
         assert_eq!(done[0]["to"], done[0]["from"]);
     }
+    songs.s.shut_down();
+}
+
+#[test]
+fn a_guessed_artist_stays_when_only_the_title_is_corrected() {
+    let songs = Songs::new();
+    let id = &songs.ids[0];
+    let file = songs.folder.join("Artist 0 - Song 0.wav");
+    let artist = || {
+        let track = songs.s.api(&songs.admin, "GET", &format!("/tracks/{id}"), Value::Null).ok();
+        track["artist"].clone()
+    };
+    assert_eq!(Tags::read(&file).unwrap().artist, None, "it was guessed");
+    songs.title(id, "Better");
+    assert_eq!(artist(), "Artist 0");
+    let tags = Tags::read(&file).unwrap();
+    assert_eq!(
+        (tags.title.as_deref(), tags.artist.as_deref()),
+        (Some("Better"), Some("Artist 0")),
+        "the file alone tells both"
+    );
+
+    // An artist in the file is not replaced by what the library knew.
+    let edit = TagEdit { artist: Some("Ella".into()), ..Default::default() };
+    Tags::write(&file, &edit).unwrap();
+    songs.title(id, "Best");
+    assert_eq!(artist(), "Ella");
     songs.s.shut_down();
 }
 
