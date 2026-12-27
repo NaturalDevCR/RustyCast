@@ -54,6 +54,7 @@ utoipa-axum = "0.3"
 
 [dev-dependencies]
 rustycast-downloads = { workspace = true, features = ["fake"] }
+rusqlite.workspace = true
 tempfile = "3"
 tokio-tungstenite = "0.29"
 

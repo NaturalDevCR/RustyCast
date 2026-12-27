@@ -11,6 +11,7 @@
   import Dialog from '../ui/Dialog.svelte'
   import Field from '../ui/Field.svelte'
   import { outline, wave } from '../ui/waves'
+  import TrackRhythm from './TrackRhythm.svelte'
 
   let {
     track: given,
@@ -175,6 +176,15 @@
       {/if}
     </form>
   </div>
+
+  <TrackRhythm
+    {track}
+    {manager}
+    onsaved={(saved) => {
+      track = saved
+      onsaved()
+    }}
+  />
 
   {#if length && points.length}
     <section class="grid gap-3 border-t border-line pt-4">

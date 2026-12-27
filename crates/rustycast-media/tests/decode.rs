@@ -265,3 +265,129 @@ fn names_are_guessed_from_files() {
     assert_eq!(guess("99 Luftballons.mp3"), (None, "99 Luftballons".into()));
     assert_eq!(guess("1979.mp3"), (None, "1979".into()));
 }
+
+#[test]
+fn tempo_and_key_are_read_from_tags() {
+    use lofty::config::WriteOptions;
+    use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("a.mp3", TagType::Id3v2, ItemKey::IntegerBpm, "124", "Am", Some(124.0), Some("8A")),
+        (
+            "a.flac",
+            TagType::VorbisComments,
+            ItemKey::Bpm,
+            "123.97",
+            "12B",
+            Some(123.97),
+            Some("12B"),
+        ),
+        ("a.m4a", TagType::Mp4Ilst, ItemKey::Bpm, "99,5", "1m", Some(99.5), Some("8A")),
+        ("b.mp3", TagType::Id3v2, ItemKey::IntegerBpm, "0", "unknown", None, None),
+    ];
+    for (name, kind, item, bpm, key, expected_bpm, expected_key) in cases {
+        let path = dir.path().join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut tag = Tag::new(kind);
+        tag.insert_text(item, bpm.into());
+        tag.insert_text(ItemKey::InitialKey, key.into());
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let tags = Tags::read(&path).unwrap();
+        assert_eq!(tags.bpm, expected_bpm, "{name}");
+        assert_eq!(tags.key.map(|k| k.to_string()).as_deref(), expected_key, "{name}");
+
+        // Editing other tags keeps them.
+        let edit = TagEdit { title: Some("New".into()), ..Default::default() };
+        Tags::write(&path, &edit).unwrap();
+        let after = Tags::read(&path).unwrap();
+        assert_eq!(after.bpm, expected_bpm, "{name}");
+        assert_eq!(after.key.map(|k| k.to_string()).as_deref(), expected_key, "{name}");
+    }
+}
+
+#[test]
+fn a_wrong_tempo_in_a_tag_does_not_hide_a_right_one() {
+    use lofty::config::WriteOptions;
+    use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let song = |name: &str| {
+        let path = dir.path().join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        path
+    };
+    let save = |path: &Path, kind, items: &[(ItemKey, &str)]| {
+        let mut tag = Tag::new(kind);
+        for (item, text) in items {
+            tag.insert_text(*item, (*text).into());
+        }
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    };
+
+    // Both fields of one tag.
+    let both = song("both.m4a");
+    save(&both, TagType::Mp4Ilst, &[(ItemKey::Bpm, "0"), (ItemKey::IntegerBpm, "124")]);
+    assert_eq!(Tags::read(&both).unwrap().bpm, Some(124.0));
+
+    // The main tag of the file says nothing usable, another one does: an ID3 tag in front of the
+    // stream, which some programs write into FLAC files.
+    let second = song("second.flac");
+    save(&second, TagType::VorbisComments, &[(ItemKey::Bpm, "999")]);
+    let mut id3 = b"ID3\x03\0\0\0\0\0\x0eTBPM\0\0\0\x04\0\0\x00140".to_vec();
+    id3.extend(std::fs::read(&second).unwrap());
+    std::fs::write(&second, id3).unwrap();
+    assert_eq!(Tags::read(&second).unwrap().bpm, Some(140.0));
+
+    // The limits, and two decimals.
+    let limits = song("limits.flac");
+    for (text, expected) in [
+        ("20", Some(20.0)),
+        ("300", Some(300.0)),
+        ("19.99", None),
+        ("300.01", None),
+        ("123.456", Some(123.46)),
+        ("NaN", None),
+    ] {
+        save(&limits, TagType::VorbisComments, &[(ItemKey::Bpm, text)]);
+        assert_eq!(Tags::read(&limits).unwrap().bpm, expected, "{text}");
+    }
+}
+
+#[test]
+fn the_whole_number_tempo_of_an_m4a_is_read() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.m4a");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+        .args(["-metadata", "tmpo=128"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(Tags::read(&path).unwrap().bpm, Some(128.0));
+
+    // Editing other tags keeps it.
+    let edit = TagEdit { title: Some("New".into()), ..Default::default() };
+    Tags::write(&path, &edit).unwrap();
+    assert_eq!(Tags::read(&path).unwrap().bpm, Some(128.0));
+}

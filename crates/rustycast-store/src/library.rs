@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params, params_from_iter};
+use rustycast_media::{DOUBTFUL_BPM, DOUBTFUL_KEY, MusicalKey, RHYTHM_VERSION, Rhythm};
 use rustycast_scheduler::{Candidate, artist_key, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -14,6 +15,10 @@ use crate::{Store, StoreError, now};
 /// Condition for tracks that can go on air.
 pub(crate) const PLAYABLE: &str =
     "t.missing_since IS NULL AND t.trashed_at IS NULL AND t.analysis != 'failed'";
+
+/// The values that count.
+const BPM: &str = "coalesce(t.bpm, t.tag_bpm, t.auto_bpm)";
+const KEY: &str = "coalesce(t.music_key, t.tag_key, t.auto_key)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +56,48 @@ pub struct Track {
     pub manual: CuePoints,
     /// Correction on top of the automatic gain.
     pub gain_db: f32,
+    pub tempo: Tempo,
+    pub key: TrackKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueSource {
+    /// Corrected by hand.
+    Manual,
+    /// From the tags of the file.
+    Tag,
+    Analysis,
+}
+
+/// Beats per minute.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Tempo {
+    /// The one that counts: `manual`, else `tag`, else `auto`.
+    pub value: Option<f64>,
+    pub source: Option<ValueSource>,
+    pub manual: Option<f64>,
+    pub tag: Option<f64>,
+    pub auto: Option<f64>,
+    /// `value` was detected without much confidence.
+    pub doubtful: bool,
+}
+
+/// Musical key in Camelot notation, for example `8A` for A minor.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+pub struct TrackKey {
+    /// The one that counts: `manual`, else `tag`, else `auto`.
+    #[schema(value_type = Option<String>)]
+    pub value: Option<MusicalKey>,
+    pub source: Option<ValueSource>,
+    #[schema(value_type = Option<String>)]
+    pub manual: Option<MusicalKey>,
+    #[schema(value_type = Option<String>)]
+    pub tag: Option<MusicalKey>,
+    #[schema(value_type = Option<String>)]
+    pub auto: Option<MusicalKey>,
+    /// `value` was detected without much confidence.
+    pub doubtful: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -71,6 +118,37 @@ impl Track {
             mix_at: self.manual.mix_at.or(self.auto.mix_at),
         }
     }
+}
+
+fn resolve<T>(
+    manual: Option<T>,
+    tag: Option<T>,
+    auto: Option<T>,
+) -> (Option<T>, Option<ValueSource>) {
+    let from = |value: Option<T>, source| value.map(|v| (v, source));
+    from(manual, ValueSource::Manual)
+        .or_else(|| from(tag, ValueSource::Tag))
+        .or_else(|| from(auto, ValueSource::Analysis))
+        .unzip()
+}
+
+fn tempo(r: &Row) -> rusqlite::Result<Tempo> {
+    let (manual, tag, auto) = (r.get("bpm")?, r.get("tag_bpm")?, r.get("auto_bpm")?);
+    let (value, source) = resolve(manual, tag, auto);
+    let doubtful =
+        source == Some(ValueSource::Analysis) && r.get::<_, f32>("bpm_confidence")? < DOUBTFUL_BPM;
+    Ok(Tempo { value, source, manual, tag, auto, doubtful })
+}
+
+fn musical_key(r: &Row) -> rusqlite::Result<TrackKey> {
+    let read = |column: &str| -> rusqlite::Result<Option<MusicalKey>> {
+        Ok(r.get::<_, Option<i64>>(column)?.and_then(MusicalKey::from_index))
+    };
+    let (manual, tag, auto) = (read("music_key")?, read("tag_key")?, read("auto_key")?);
+    let (value, source) = resolve(manual, tag, auto);
+    let doubtful =
+        source == Some(ValueSource::Analysis) && r.get::<_, f32>("key_confidence")? < DOUBTFUL_KEY;
+    Ok(TrackKey { value, source, manual, tag, auto, doubtful })
 }
 
 fn track(r: &Row) -> rusqlite::Result<Track> {
@@ -108,6 +186,8 @@ fn track(r: &Row) -> rusqlite::Result<Track> {
             mix_at: r.get("mix_at")?,
         },
         gain_db: r.get("gain_db")?,
+        tempo: tempo(r)?,
+        key: musical_key(r)?,
     })
 }
 
@@ -123,6 +203,10 @@ pub struct FileInfo {
     pub genre: String,
     pub year: Option<i32>,
     pub has_artwork: bool,
+    /// Tempo from the tags.
+    pub bpm: Option<f64>,
+    /// Key from the tags.
+    pub key: Option<MusicalKey>,
 }
 
 /// What the database knows about a file.
@@ -144,6 +228,11 @@ pub struct AnalysisResult {
     pub waveform: Vec<u8>,
     pub fingerprint: Vec<u32>,
     pub content_hash: Vec<u8>,
+    pub rhythm: Rhythm,
+    /// Tempo that the file says.
+    pub tag_bpm: Option<f64>,
+    /// Key that the file says.
+    pub tag_key: Option<MusicalKey>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -156,6 +245,8 @@ pub enum TrackSort {
     Path,
     Added,
     Duration,
+    Tempo,
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -188,6 +279,14 @@ pub struct TrackQuery {
     #[serde(skip)]
     #[param(ignore)]
     pub visible_to: Option<Vec<i64>>,
+    /// Lowest tempo. Tracks without one are left out.
+    pub bpm_min: Option<f64>,
+    /// Highest tempo.
+    pub bpm_max: Option<f64>,
+    /// Only tracks in this key, for example `8A`.
+    pub key: Option<String>,
+    /// With `key`: also the keys that mix well with it.
+    pub compatible: bool,
     pub filter: TrackFilter,
     pub sort: TrackSort,
     pub descending: bool,
@@ -231,10 +330,43 @@ pub struct LibraryStats {
     pub failed: i64,
     pub missing: i64,
     pub trashed: i64,
+    /// Analyzed, but still without tempo and key.
+    pub rhythm_pending: i64,
 }
 
 fn fingerprint(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+/// What the detector found, and what the file says.
+fn write_rhythm(
+    t: &rusqlite::Transaction,
+    id: i64,
+    tag_bpm: Option<f64>,
+    tag_key: Option<MusicalKey>,
+    r: &Rhythm,
+) -> Result<()> {
+    found(t.execute(
+        "UPDATE track SET auto_bpm = ?2, bpm_confidence = ?3, auto_key = ?4, key_confidence = ?5,
+         rhythm = ?6, tag_bpm = ?7, tag_key = ?8 WHERE id = ?1",
+        params![
+            id,
+            r.bpm,
+            r.bpm_confidence,
+            r.key.map(MusicalKey::index),
+            r.key_confidence,
+            RHYTHM_VERSION,
+            tag_bpm,
+            tag_key.map(MusicalKey::index)
+        ],
+    )?)?;
+    let points = r.grid.anchors().iter().flat_map(|a| [a.time, a.bpm]);
+    let grid: Vec<u8> = points.flat_map(f32::to_le_bytes).collect();
+    t.execute(
+        "INSERT OR REPLACE INTO track_rhythm VALUES (?1, ?2, ?3)",
+        params![id, grid, r.bar_confidence],
+    )?;
+    Ok(())
 }
 
 /// Turns what somebody typed into a query that FTS5 accepts.
@@ -278,12 +410,12 @@ impl Store {
         self.write(|t| {
             Ok(t.prepare_cached(
                 "INSERT INTO track (path, folder, size, mtime, title, artist, album, genre, year,
-                                    has_artwork, added_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                                    has_artwork, added_at, tag_bpm, tag_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT (path) DO UPDATE SET
                     size = ?3, mtime = ?4, title = ?5, artist = ?6, album = ?7, genre = ?8, year = ?9,
-                    has_artwork = ?10, missing_since = NULL, analysis = 'pending', error = NULL,
-                    content_hash = NULL
+                    has_artwork = ?10, tag_bpm = ?12, tag_key = ?13, missing_since = NULL,
+                    analysis = 'pending', error = NULL, content_hash = NULL
                  RETURNING id",
             )?
             .query_row(
@@ -298,7 +430,9 @@ impl Store {
                     f.genre,
                     f.year,
                     f.has_artwork,
-                    now()
+                    now(),
+                    f.bpm,
+                    f.key.map(MusicalKey::index)
                 ],
                 |r| r.get(0),
             )?)
@@ -310,7 +444,8 @@ impl Store {
         self.write(|t| {
             found(t.execute(
                 "UPDATE track SET size = ?2, mtime = ?3, title = ?4, artist = ?5, album = ?6, genre = ?7,
-                 year = ?8, has_artwork = ?9, content_hash = ?10 WHERE id = ?1",
+                 year = ?8, has_artwork = ?9, content_hash = ?10, tag_bpm = ?11, tag_key = ?12
+                 WHERE id = ?1",
                 params![
                     id,
                     f.size,
@@ -321,7 +456,9 @@ impl Store {
                     f.genre,
                     f.year,
                     f.has_artwork,
-                    content_hash
+                    content_hash,
+                    f.bpm,
+                    f.key.map(MusicalKey::index)
                 ],
             )?)
         })
@@ -395,12 +532,21 @@ impl Store {
 
     /// The next track without analysis, the newest first, so that uploads are ready soon.
     pub fn next_unanalyzed(&self, except: &[i64]) -> Result<Option<(i64, String)>> {
+        self.next_where("analysis = 'pending'", except)
+    }
+
+    /// The next track that was analyzed before there was a tempo, or by an older detector.
+    pub fn next_without_rhythm(&self, except: &[i64]) -> Result<Option<(i64, String)>> {
+        self.next_where(&format!("analysis = 'done' AND rhythm < {RHYTHM_VERSION}"), except)
+    }
+
+    fn next_where(&self, condition: &str, except: &[i64]) -> Result<Option<(i64, String)>> {
         self.read(|c| {
-            let mut s = c.prepare_cached(
+            let mut s = c.prepare_cached(&format!(
                 "SELECT id, path FROM track
-                 WHERE analysis = 'pending' AND missing_since IS NULL AND trashed_at IS NULL
-                 ORDER BY id DESC LIMIT ?1",
-            )?;
+                 WHERE {condition} AND missing_since IS NULL AND trashed_at IS NULL
+                 ORDER BY id DESC LIMIT ?1"
+            ))?;
             let mut rows = s.query([except.len() as i64 + 1])?;
             while let Some(r) = rows.next()? {
                 let id = r.get(0)?;
@@ -409,6 +555,27 @@ impl Store {
                 }
             }
             Ok(None)
+        })
+    }
+
+    /// Adds what an older analysis did not look for. Nothing else changes.
+    pub fn save_rhythm(
+        &self,
+        id: i64,
+        tag_bpm: Option<f64>,
+        tag_key: Option<MusicalKey>,
+        rhythm: &Rhythm,
+    ) -> Result<()> {
+        self.write(|t| write_rhythm(t, id, tag_bpm, tag_key, rhythm))
+    }
+
+    /// Corrects tempo and key by hand. `None` returns to the value of the file or the analysis.
+    pub fn set_rhythm(&self, id: i64, bpm: Option<f64>, key: Option<MusicalKey>) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE track SET bpm = ?2, music_key = ?3 WHERE id = ?1",
+                params![id, bpm, key.map(MusicalKey::index)],
+            )?)
         })
     }
 
@@ -434,6 +601,7 @@ impl Store {
                 ],
             )?)?;
             t.execute("INSERT OR REPLACE INTO track_data VALUES (?1, ?2, ?3)", params![id, a.waveform, print])?;
+            write_rhythm(t, id, a.tag_bpm, a.tag_key, &a.rhythm)?;
             t.execute("DELETE FROM duplicate WHERE (a = ?1 OR b = ?1) AND NOT dismissed", [id])?;
             Ok(())
         })
@@ -546,6 +714,22 @@ impl Store {
                 }
             });
         }
+        for (limit, sign) in [(q.bpm_min, ">="), (q.bpm_max, "<=")] {
+            if let Some(limit) = limit {
+                args.push(Value::Real(limit));
+                conditions.push(format!("{BPM} {sign} ?{}", args.len()));
+            }
+        }
+        if let Some(text) = &q.key {
+            let keys: Vec<String> = match MusicalKey::parse(text) {
+                Some(key) if q.compatible => {
+                    key.compatible().iter().map(|k| k.index().to_string()).collect()
+                }
+                Some(key) => vec![key.index().to_string()],
+                None => Vec::new(),
+            };
+            conditions.push(format!("{KEY} IN ({})", keys.join(", ")));
+        }
         let direction = if q.descending { "DESC" } else { "ASC" };
         let order = match q.sort {
             // A playlist has an order of its own.
@@ -556,6 +740,8 @@ impl Store {
             TrackSort::Path => format!("t.path COLLATE NOCASE {direction}"),
             TrackSort::Added => format!("t.added_at {direction}, t.id {direction}"),
             TrackSort::Duration => format!("t.duration {direction}"),
+            TrackSort::Tempo => format!("{BPM} IS NULL, {BPM} {direction}, t.title COLLATE NOCASE"),
+            TrackSort::Key => format!("{KEY} IS NULL, {KEY} {direction}, t.title COLLATE NOCASE"),
         };
         let conditions = conditions.join(" AND ");
         self.read(|c| {
@@ -603,14 +789,17 @@ impl Store {
     pub fn library_stats(&self) -> Result<LibraryStats> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT count(*) FILTER (WHERE trashed_at IS NULL),
-                    coalesce(sum(duration) FILTER (WHERE trashed_at IS NULL), 0.0),
-                    coalesce(sum(size) FILTER (WHERE trashed_at IS NULL), 0),
-                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'pending'),
-                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'failed'),
-                    count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NOT NULL),
-                    count(*) FILTER (WHERE trashed_at IS NOT NULL)
-                 FROM track",
+                &format!(
+                    "SELECT count(*) FILTER (WHERE trashed_at IS NULL),
+                        coalesce(sum(duration) FILTER (WHERE trashed_at IS NULL), 0.0),
+                        coalesce(sum(size) FILTER (WHERE trashed_at IS NULL), 0),
+                        count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'pending'),
+                        count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL AND analysis = 'failed'),
+                        count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NOT NULL),
+                        count(*) FILTER (WHERE trashed_at IS NOT NULL),
+                        count(*) FILTER (WHERE trashed_at IS NULL AND missing_since IS NULL
+                                         AND analysis = 'done' AND rhythm < {RHYTHM_VERSION})
+                     FROM track"),
                 [],
                 |r| {
                     Ok(LibraryStats {
@@ -621,6 +810,7 @@ impl Store {
                         failed: r.get(4)?,
                         missing: r.get(5)?,
                         trashed: r.get(6)?,
+                        rhythm_pending: r.get(7)?,
                     })
                 },
             )?)

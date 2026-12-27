@@ -16,6 +16,7 @@ blake3 = "1"
 ebur128.workspace = true
 lofty = "0.26"
 rubato = "5.1"
+rustfft = "6"
 utoipa.workspace = true
 rusty-chromaprint = "0.3"
 symphonia = { version = "0.6", features = ["aac", "alac", "aiff", "caf", "isomp4", "mpa"] }

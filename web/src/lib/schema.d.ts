@@ -1788,6 +1788,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/{track}/rhythm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Correct tempo and key by hand. The file stays as it is.
+         * @description Both values are replaced: a field that is missing means the same as `null`.
+         */
+        put: operations["library_set_rhythm"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/{track}/tags": {
         parameters: {
             query?: never;
@@ -2988,6 +3008,11 @@ export interface components {
             missing: number;
             /** Format: int64 */
             pending: number;
+            /**
+             * Format: int64
+             * @description Analyzed, but still without tempo and key.
+             */
+            rhythm_pending: number;
             /** Format: double */
             seconds: number;
             /** Format: int64 */
@@ -3731,6 +3756,15 @@ export interface components {
         };
         /** @enum {string} */
         RequestStatus: "pending" | "approved" | "playing" | "played" | "rejected";
+        RhythmEdit: {
+            /**
+             * Format: double
+             * @description Beats per minute. `null` returns to the value of the file or the analysis.
+             */
+            bpm?: number | null;
+            /** @description Camelot code, for example `8A`. `null` returns to the value of the file or the analysis. */
+            key?: string | null;
+        };
         /**
          * @description Each role includes the ones before it.
          * @enum {string}
@@ -4170,6 +4204,23 @@ export interface components {
             /** @default null */
             year: string | null;
         };
+        /** @description Beats per minute. */
+        Tempo: {
+            /** Format: double */
+            auto?: number | null;
+            /** @description `value` was detected without much confidence. */
+            doubtful: boolean;
+            /** Format: double */
+            manual?: number | null;
+            source?: components["schemas"]["ValueSource"] | null;
+            /** Format: double */
+            tag?: number | null;
+            /**
+             * Format: double
+             * @description The one that counts: `manual`, else `tag`, else `auto`.
+             */
+            value?: number | null;
+        };
         TestResult: {
             ok: boolean;
             /** @description Status of the answer, or the reason why there was none. */
@@ -4211,6 +4262,7 @@ export interface components {
             has_artwork: boolean;
             /** Format: int64 */
             id: number;
+            key: components["schemas"]["TrackKey"];
             /** Format: float */
             lufs?: number | null;
             /** @description Cue points set by hand. They take precedence. */
@@ -4221,6 +4273,7 @@ export interface components {
             path: string;
             /** Format: int64 */
             size: number;
+            tempo: components["schemas"]["Tempo"];
             title: string;
             /** Format: int64 */
             trashed_at?: number | null;
@@ -4235,6 +4288,17 @@ export interface components {
         TrackIds: {
             tracks: number[];
         };
+        /** @description Musical key in Camelot notation, for example `8A` for A minor. */
+        TrackKey: {
+            auto?: string | null;
+            /** @description `value` was detected without much confidence. */
+            doubtful: boolean;
+            manual?: string | null;
+            source?: components["schemas"]["ValueSource"] | null;
+            tag?: string | null;
+            /** @description The one that counts: `manual`, else `tag`, else `auto`. */
+            value?: string | null;
+        };
         TrackPage: {
             /**
              * Format: int64
@@ -4244,7 +4308,7 @@ export interface components {
             tracks: components["schemas"]["Track"][];
         };
         /** @enum {string} */
-        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration";
+        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key";
         UndoNames: {
             /** @description As `/tracks/names` answered them. */
             names: components["schemas"]["Renamed"][];
@@ -4302,6 +4366,8 @@ export interface components {
             role: components["schemas"]["Role"];
             stations?: number[] | null;
         };
+        /** @enum {string} */
+        ValueSource: "manual" | "tag" | "analysis";
         /** @enum {string} */
         Verdict: "allowed" | "blocked" | "not_listed" | "country_not_allowed" | "country_unknown";
         Version: {
@@ -7120,6 +7186,14 @@ export interface operations {
                 playlist?: number;
                 /** @description Only tracks from folders that this station may use. */
                 station?: number;
+                /** @description Lowest tempo. Tracks without one are left out. */
+                bpm_min?: number;
+                /** @description Highest tempo. */
+                bpm_max?: number;
+                /** @description Only tracks in this key, for example `8A`. */
+                key?: string;
+                /** @description With `key`: also the keys that mix well with it. */
+                compatible?: boolean;
                 filter?: components["schemas"]["TrackFilter"];
                 sort?: components["schemas"]["TrackSort"];
                 descending?: boolean;
@@ -7463,6 +7537,31 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["FileName"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Track"];
+                };
+            };
+        };
+    };
+    library_set_rhythm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RhythmEdit"];
             };
         };
         responses: {

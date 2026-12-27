@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Child;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rustycast_dsp::SAMPLE_RATE_HZ;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -227,7 +228,7 @@ impl NativeDecoder {
                 if let Some(r) = resampler {
                     r.finish(out).map_err(resample)?;
                 }
-                *resampler = Resampler::new(new_rate).map_err(resample)?;
+                *resampler = Resampler::new(new_rate, SAMPLE_RATE_HZ).map_err(resample)?;
                 *rate = new_rate;
             }
             stereo.clear();

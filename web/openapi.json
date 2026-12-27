@@ -4049,6 +4049,44 @@
             }
           },
           {
+            "name": "bpm_min",
+            "in": "query",
+            "description": "Lowest tempo. Tracks without one are left out.",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "bpm_max",
+            "in": "query",
+            "description": "Highest tempo.",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "description": "Only tracks in this key, for example `8A`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compatible",
+            "in": "query",
+            "description": "With `key`: also the keys that mix well with it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "filter",
             "in": "query",
             "required": false,
@@ -4549,6 +4587,48 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/FileName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/rhythm": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Correct tempo and key by hand. The file stays as it is.",
+        "description": "Both values are replaced: a field that is missing means the same as `null`.",
+        "operationId": "library_set_rhythm",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RhythmEdit"
               }
             }
           },
@@ -7321,7 +7401,8 @@
           "pending",
           "failed",
           "missing",
-          "trashed"
+          "trashed",
+          "rhythm_pending"
         ],
         "properties": {
           "bytes": {
@@ -7339,6 +7420,11 @@
           "pending": {
             "type": "integer",
             "format": "int64"
+          },
+          "rhythm_pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Analyzed, but still without tempo and key."
           },
           "seconds": {
             "type": "number",
@@ -9246,6 +9332,29 @@
           "rejected"
         ]
       },
+      "RhythmEdit": {
+        "type": "object",
+        "properties": {
+          "bpm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Beats per minute. `null` returns to the value of the file or the analysis.",
+            "maximum": 300,
+            "minimum": 20
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Camelot code, for example `8A`. `null` returns to the value of the file or the analysis."
+          }
+        },
+        "additionalProperties": false
+      },
       "Role": {
         "type": "string",
         "description": "Each role includes the ones before it.",
@@ -10325,6 +10434,58 @@
         },
         "additionalProperties": false
       },
+      "Tempo": {
+        "type": "object",
+        "description": "Beats per minute.",
+        "required": [
+          "doubtful"
+        ],
+        "properties": {
+          "auto": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "doubtful": {
+            "type": "boolean",
+            "description": "`value` was detected without much confidence."
+          },
+          "manual": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The one that counts: `manual`, else `tag`, else `auto`."
+          }
+        }
+      },
       "TestResult": {
         "type": "object",
         "required": [
@@ -10424,7 +10585,9 @@
           "analysis",
           "auto",
           "manual",
-          "gain_db"
+          "gain_db",
+          "tempo",
+          "key"
         ],
         "properties": {
           "added_at": {
@@ -10472,6 +10635,9 @@
             "type": "integer",
             "format": "int64"
           },
+          "key": {
+            "$ref": "#/components/schemas/TrackKey"
+          },
           "lufs": {
             "type": [
               "number",
@@ -10494,6 +10660,9 @@
           "size": {
             "type": "integer",
             "format": "int64"
+          },
+          "tempo": {
+            "$ref": "#/components/schemas/Tempo"
           },
           "title": {
             "type": "string"
@@ -10546,6 +10715,54 @@
           }
         }
       },
+      "TrackKey": {
+        "type": "object",
+        "description": "Musical key in Camelot notation, for example `8A` for A minor.",
+        "required": [
+          "doubtful"
+        ],
+        "properties": {
+          "auto": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doubtful": {
+            "type": "boolean",
+            "description": "`value` was detected without much confidence."
+          },
+          "manual": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The one that counts: `manual`, else `tag`, else `auto`."
+          }
+        }
+      },
       "TrackPage": {
         "type": "object",
         "required": [
@@ -10574,7 +10791,9 @@
           "album",
           "path",
           "added",
-          "duration"
+          "duration",
+          "tempo",
+          "key"
         ]
       },
       "UndoNames": {
@@ -10752,6 +10971,14 @@
             }
           }
         }
+      },
+      "ValueSource": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "tag",
+          "analysis"
+        ]
       },
       "Verdict": {
         "type": "string",

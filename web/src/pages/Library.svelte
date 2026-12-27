@@ -18,6 +18,7 @@
     RefreshCw,
     RotateCcw,
     ScanSearch,
+    SlidersHorizontal,
     Square,
     Tags,
     Trash2,
@@ -27,10 +28,11 @@
   } from '@lucide/svelte'
   import { tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { api, ok, type S } from '../lib/api'
+  import { api, ApiError, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
-  import { serverText, t } from '../lib/i18n.svelte'
+  import { errorText, lang, serverText, t } from '../lib/i18n.svelte'
+  import { keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
   import { attempt, toasts } from '../lib/toast.svelte'
@@ -47,6 +49,7 @@
   import Duplicates from './Duplicates.svelte'
   import FolderStations from './FolderStations.svelte'
   import RenameTracks from './RenameTracks.svelte'
+  import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
   import TrackDialog from './TrackDialog.svelte'
   import UploadList from './UploadList.svelte'
 
@@ -78,9 +81,23 @@
   let descending = $state(false)
   let tracks = $state.raw<S['Track'][] | null>(null)
   let total = $state(0)
+  /** Why the songs cannot be shown. */
+  let failure = $state.raw<unknown>(null)
+  /** What was asked for to get the rows that are shown. */
+  let answered = ''
   let list = $state.raw<S['Folder'][]>([])
   const found = $derived(tree(list))
-  const listing = $derived(!view && !search.trim())
+  let filters = $state.raw<Filters>({})
+  let filtering = $state(false)
+  const filtered = $derived(
+    filters.bpm_min != null || filters.bpm_max != null || filters.key != null,
+  )
+  const listing = $derived(!view && !search.trim() && !filtered)
+  /** Folders are not in sight while songs are searched or filtered. */
+  const unfilter = () => {
+    search = ''
+    filters = {}
+  }
   const inside = $derived(listing ? (found.get(folder)?.inside ?? []) : [])
   const allowed = $derived(view ? null : limit(found, folder))
 
@@ -112,24 +129,48 @@
     const wanted = Math.max(PAGE, (tracks?.length ?? 0) + more)
     const query = {
       search,
+      ...asQuery(filters),
       ...(view ? { filter: view } : { folder, direct: listing }),
       sort,
       descending,
     }
+    const asked = JSON.stringify(query)
     let all: S['Track'][] = []
     let count = 0
     do {
       const part = { ...query, offset: all.length, limit: Math.min(500, wanted - all.length) }
-      const page = await ok(api.GET('/api/v1/tracks', { params: { query: part } })).catch(
-        () => null,
-      )
-      if (mine !== run || !page) return
+      let page
+      try {
+        page = await ok(api.GET('/api/v1/tracks', { params: { query: part } }))
+      } catch (e) {
+        if (mine !== run) return
+        // Without an answer, the rows of the same question are still the best there is.
+        const offline = e instanceof ApiError && e.code === 'offline'
+        if (!offline || !tracks || asked !== answered) fail(e)
+        return
+      }
+      if (mine !== run) return
       all = all.concat(page.tracks)
       count = page.total
       if (!page.tracks.length) break
     } while (all.length < Math.min(wanted, count))
     tracks = all
     total = count
+    answered = asked
+    failure = null
+  }
+  /** Takes the songs off the page, and with them whatever would act on them. */
+  function fail(why: unknown) {
+    // Before the field for a new name goes away, which would save it.
+    if (naming.startsWith('t:')) naming = ''
+    if (ids.length) {
+      dialog = null
+      menu = null
+    }
+    tracks = []
+    total = 0
+    answered = ''
+    failure = why
   }
   const loadFolders = async () => {
     list = await ok(api.GET('/api/v1/folders'))
@@ -142,11 +183,12 @@
     // Another place: nothing of the old one remains.
     void [folder, view]
     tracks = null
+    failure = null
     chosen.clear()
     naming = ''
   })
   $effect(() => {
-    void [view, sort, descending, live.libraryVersion, folder]
+    void [view, sort, descending, live.libraryVersion, folder, filters]
     const timer = setTimeout(load, search ? 120 : 0)
     return () => clearTimeout(timer)
   })
@@ -441,7 +483,7 @@
     const name = free(t('folder.new'), found.get(into)?.inside.map((b) => leaf(b.path)) ?? [])
     const path = join(into, name)
     if (view || !listing) show(into)
-    search = ''
+    unfilter()
     if (await work(() => ok(api.POST('/api/v1/folders', { body: { path } })))) rename(`f:${path}`)
   }
 
@@ -526,7 +568,7 @@
     e.preventDefault()
     const [x, y] = [e.clientX, e.clientY]
     if (view || parent(path) !== folder || !listing) {
-      search = ''
+      unfilter()
       show(parent(path))
       await tick()
     }
@@ -560,6 +602,13 @@
       {label}{sort === by ? (descending ? ' ↓' : ' ↑') : ''}
     </button>
   </th>
+{/snippet}
+
+{#snippet detected(value: string, doubtful: boolean)}
+  <span class={doubtful ? 'text-soft' : ''}>
+    {value}{#if doubtful}<span aria-hidden="true">?</span>
+      <span class="sr-only">({t('track.doubtful')})</span>{/if}
+  </span>
 {/snippet}
 
 {#snippet check(key: string, label: string)}
@@ -637,6 +686,8 @@
           {count(live.library.tracks)} · {span(live.library.seconds)} · {bytes(live.library.bytes)}
           {#if live.library.pending}
             · {t('library.pending', { n: live.library.pending })}{/if}
+          {#if live.library.rhythm_pending}
+            · {t('library.rhythm_pending', { n: live.library.rhythm_pending })}{/if}
           {#if live.library.missing}
             · {t('library.missing', { n: live.library.missing })}{/if}
         </p>
@@ -754,7 +805,17 @@
           aria-label={t('library.search')}
           bind:value={search}
         />
+        <button
+          class="icon-btn {filtered ? 'text-accent' : ''}"
+          aria-expanded={filtering}
+          aria-label={t(filtered ? 'library.filters_on' : 'library.filters')}
+          title={t(filtered ? 'library.filters_on' : 'library.filters')}
+          onclick={() => (filtering = !filtering)}
+        >
+          <SlidersHorizontal size={18} />
+        </button>
       </div>
+      {#if filtering}<TrackFilters bind:filters />{/if}
       <nav class="flex gap-1 overflow-x-auto border-b border-line p-1 lg:hidden">
         <button
           class="flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-sm {view
@@ -787,6 +848,8 @@
               {@render head('title', t('name'))}
               {@render head('path', t('file'), 'max-xl:hidden')}
               {@render head('duration', t('duration'), 'text-right! max-sm:hidden')}
+              {@render head('tempo', t('track.bpm'), 'text-right! max-md:hidden')}
+              {@render head('key', t('track.key'), 'max-md:hidden')}
               <th class="text-right! max-md:hidden">LUFS</th>
               {@render head('added', t('track.added'), 'max-2xl:hidden')}
               <th class="w-0"></th>
@@ -829,6 +892,8 @@
                 </td>
                 <td class="max-xl:hidden"></td>
                 <td class="max-sm:hidden"></td>
+                <td class="max-md:hidden"></td>
+                <td class="max-md:hidden"></td>
                 <td class="max-md:hidden"></td>
                 <td class="max-2xl:hidden"></td>
                 <td class="text-right">{@render more(key, leaf(b.path))}</td>
@@ -876,7 +941,7 @@
                       class="block max-w-full truncate text-xs hover:underline"
                       data-own
                       onclick={() => {
-                        search = ''
+                        unfilter()
                         show(parent(track.path))
                       }}
                     >
@@ -885,6 +950,18 @@
                   {/if}
                 </td>
                 <td class="num text-right max-sm:hidden">{clock(track.duration)}</td>
+                <td class="num text-right max-md:hidden">
+                  {@render detected(
+                    track.tempo.value == null ? '–' : String(Math.round(track.tempo.value)),
+                    track.tempo.doubtful,
+                  )}
+                </td>
+                <td
+                  class="num max-md:hidden"
+                  title={track.key.value ? keyName(track.key.value, lang.code) : undefined}
+                >
+                  {@render detected(track.key.value ?? '–', track.key.doubtful)}
+                </td>
                 <td class="num text-right text-soft max-md:hidden">
                   {track.lufs?.toFixed(1) ?? '–'}
                 </td>
@@ -908,9 +985,19 @@
             {/each}
           </tbody>
         </table>
-        {#if tracks && !keys.length}
+        {#if failure}
+          <div role="alert">
+            <Empty text={failure instanceof ApiError ? errorText(failure) : t('error.unknown')} />
+          </div>
+        {:else if tracks && !keys.length}
           <Empty
-            text={t(search || view ? 'library.nothing' : folder ? 'folder.empty' : 'library.empty')}
+            text={t(
+              search || view || filtered
+                ? 'library.nothing'
+                : folder
+                  ? 'folder.empty'
+                  : 'library.empty',
+            )}
           />
         {/if}
       </div>

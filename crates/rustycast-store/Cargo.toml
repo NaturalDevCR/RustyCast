@@ -10,6 +10,7 @@ publish = false
 rustycast-downloads.workspace = true
 rustycast-dsp.workspace = true
 rustycast-engine.workspace = true
+rustycast-media.workspace = true
 rustycast-scheduler.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
