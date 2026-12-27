@@ -30,7 +30,7 @@ Las de la [fase 2](2026-12-27-downloader-phase-2-downloads.md).
 
 ## Tareas
 
-- [ ] **1. Lectores y comparación** (`link`, `spotify`, `deezer`, `matching`, `web`, `fake`). Pruebas con respuestas reducidas y con sitios falsos: enlaces, listas de varias páginas, lista incompleta, página cambiada, privada, parejas de títulos reales.
-- [ ] **2. Servidor**: vista previa, búsqueda, `needs_choice`, `POST /downloads/{id}/choose`. Pruebas: lista de Spotify con una segura, una dudosa y una sin resultado; elegir candidata, pegar enlace, permisos; bloqueo de YouTube.
-- [ ] **3. Panel**: pestaña **Por elegir** con contador también en el menú, escuchar cada candidata, pegar un enlace. Prueba de extremo a extremo.
+- [x] **1. Lectores y comparación** (`link`, `spotify`, `deezer`, `matching`, `web`, `fake`). Pruebas con respuestas reducidas y con sitios falsos: enlaces, listas de varias páginas, lista incompleta, página cambiada, privada, parejas de títulos reales.
+- [x] **2. Servidor**: vista previa, búsqueda, `needs_choice`, `POST /downloads/{id}/choose`. Pruebas: lista de Spotify con una segura, una dudosa y una sin resultado; elegir candidata, pegar enlace, permisos; bloqueo de YouTube.
+- [x] **3. Panel**: pestaña **Por elegir** con contador también en el menú, escuchar cada candidata, pegar un enlace. Prueba de extremo a extremo.
 - [ ] **4. Documentación y prueba real** con pocas canciones.
