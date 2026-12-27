@@ -1046,6 +1046,46 @@ fn an_existing_library_gets_tempo_and_key() {
     assert_eq!((&jingle["analysis"], &jingle["tempo"]["value"]), (&json!("done"), &Value::Null));
 }
 
+#[test]
+fn an_existing_library_waits_for_the_media_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    drum(dir.path().join("media/Drum.wav"));
+    let s = Server::open(dir);
+    let admin = s.admin();
+    let ready = |s: &Server, client: &Client, tracks: u64| {
+        s.wait("tempo", || {
+            let stats = s.api(client, "GET", "/library", Value::Null).ok();
+            stats["tracks"] == tracks && stats["pending"] == 0 && stats["rhythm_pending"] == 0
+        })
+    };
+    ready(&s, &admin, 1);
+
+    // As an older version would have left it, and then the disk is not there
+    let dir = s.shut_down();
+    let c = rusqlite::Connection::open(dir.path().join("rustycast.db")).unwrap();
+    c.execute_batch("UPDATE track SET rhythm = 0, auto_bpm = NULL; DELETE FROM track_rhythm;")
+        .unwrap();
+    drop(c);
+    let (media, away) = (dir.path().join("media"), dir.path().join("unmounted"));
+    std::fs::rename(&media, &away).unwrap();
+    std::fs::create_dir(&media).unwrap();
+    let s = Server::open(dir);
+    let login = json!({ "name": "Boss", "password": PASSWORD });
+    let admin = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    std::thread::sleep(Duration::from_secs(1));
+    let stats = s.api(&admin, "GET", "/library", Value::Null).ok();
+    assert_eq!((&stats["missing"], &stats["rhythm_pending"]), (&json!(0), &json!(1)), "{stats}");
+
+    // It comes back. A new file wakes the analysis, which does not sleep out its minute.
+    std::fs::remove_dir(&media).unwrap();
+    std::fs::rename(&away, &media).unwrap();
+    tone(media.join("New.wav"), 440.0, 5.0);
+    s.app.scan.notify();
+    ready(&s, &admin, 2);
+    let drum = s.api(&admin, "GET", "/tracks?search=drum", Value::Null).ok()["tracks"][0].clone();
+    assert_eq!(drum["tempo"]["source"], "analysis");
+}
+
 /// Adds an ID3v2.3 chunk that says tempo and key to a WAV file.
 fn tag_tempo_and_key(path: PathBuf, bpm: &str, key: &str) {
     let mut frames = Vec::new();

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -6,6 +7,7 @@ use rustycast_media::{
 };
 use rustycast_store::{AnalysisResult, CuePoints, StoreError};
 
+use super::scan::media_available;
 use crate::app::{App, lock};
 
 /// Tracks that some thread is working on, and the index that all of them share.
@@ -69,10 +71,19 @@ fn work(app: &Weak<App>, shared: &Shared) {
             continue;
         };
         let result = match job {
-            Job::Analyze => analyze_one(&app, shared, id, &path),
+            Job::Analyze => analyze_one(&app, shared, id, &path).map(|()| Outcome::Done),
             Job::Rhythm => find_rhythm(&app, id, &path),
         };
         lock(&shared.busy).retain(|b| *b != id);
+        if let Ok(Outcome::MediaAway) = result {
+            if finished > 0 {
+                finished = 0;
+                app.library_changed();
+            }
+            // The song stays as it is until the disk is back.
+            app.analyze.wait(&mut seen, Duration::from_secs(60));
+            continue;
+        }
         if let Err(e) = result {
             tracing::error!(path, "analysis: {e}");
             match job {
@@ -148,31 +159,50 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
     Ok(())
 }
 
-fn find_rhythm(app: &App, id: i64, path: &str) -> Result<(), StoreError> {
+/// What became of a rhythm job.
+enum Outcome {
+    Done,
+    /// The media folder is not there, so nothing was changed.
+    MediaAway,
+}
+
+/// A file that is not there is only missing if the rest of the media folder is.
+fn file_gone(app: &App, id: i64) -> Result<Outcome, StoreError> {
+    if !media_available(&app.config.media_dir) {
+        return Ok(Outcome::MediaAway);
+    }
+    // The next scan finds out what happened to it.
+    app.scan.notify();
+    app.store.mark_missing(&[id])?;
+    Ok(Outcome::Done)
+}
+
+fn find_rhythm(app: &App, id: i64, path: &str) -> Result<Outcome, StoreError> {
     let file = app.config.media_dir.join(path);
     if !file.exists() {
-        // The next scan finds out what happened to it.
-        app.scan.notify();
-        return app.store.mark_missing(&[id]);
+        return file_gone(app, id);
     }
     let run = std::panic::AssertUnwindSafe(|| detect_rhythm(&file, || app.is_stopping()));
-    let rhythm = match std::panic::catch_unwind(run) {
-        Ok(Ok(rhythm)) => rhythm,
-        Ok(Err(AnalysisError::Cancelled)) => return Ok(()),
-        // It could be played before, so this does not take it off the air.
-        Ok(Err(e)) => {
-            tracing::warn!(path, "tempo and key: {e}");
-            Rhythm::default()
-        }
-        Err(_) => {
-            tracing::warn!(path, "tempo and key: the decoder crashed on this file");
-            Rhythm::default()
-        }
+    let failure = match std::panic::catch_unwind(run) {
+        Ok(Ok(rhythm)) => return save_rhythm(app, id, &file, &rhythm),
+        Ok(Err(AnalysisError::Cancelled)) => return Ok(Outcome::Done),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "the decoder crashed on this file".to_owned(),
     };
-    let tags = Tags::read(&file).unwrap_or_default();
-    match app.store.save_rhythm(id, tags.bpm, tags.key, &rhythm) {
+    // The disk may have gone away in the middle of the song.
+    if !file.exists() {
+        return file_gone(app, id);
+    }
+    // It could be played before, so this does not take it off the air.
+    tracing::warn!(path, "tempo and key: {failure}");
+    save_rhythm(app, id, &file, &Rhythm::default())
+}
+
+fn save_rhythm(app: &App, id: i64, file: &Path, rhythm: &Rhythm) -> Result<Outcome, StoreError> {
+    let tags = Tags::read(file).unwrap_or_default();
+    match app.store.save_rhythm(id, tags.bpm, tags.key, rhythm) {
         // Deleted in the meantime.
-        Err(StoreError::NotFound) => Ok(()),
-        other => other,
+        Err(StoreError::NotFound) => Ok(Outcome::Done),
+        other => other.map(|()| Outcome::Done),
     }
 }
