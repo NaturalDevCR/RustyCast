@@ -31,6 +31,7 @@ use crate::app::{App, Event, lock};
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
 
+mod find;
 mod import;
 mod jobs;
 mod preview;
@@ -39,7 +40,10 @@ mod song;
 
 pub use jobs::{daily, recover, start};
 pub use preview::{NewDownload, Preview, PreviewSong, create, preview};
-pub use queue::{Blocked, DownloadList, Pause, Progress, cancel, list, pause, resume, retry, wake};
+pub use queue::{
+    Answer, Blocked, DownloadList, Pause, Progress, cancel, choose, list, pause, resume, retry,
+    wake,
+};
 
 /// Where the database keeps [`Stored`].
 const KEY: &str = "downloader";

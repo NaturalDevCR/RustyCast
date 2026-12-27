@@ -15,6 +15,7 @@ use rustycast_downloads::web::picture;
 use rustycast_downloads::ytdlp::{self, Session};
 use rustycast_store::{Batch, Download, DownloadState, StoreError};
 
+use super::find::{Found, complete, find};
 use super::import::{add_to_playlist, import, square};
 use super::queue::{progress, tell};
 use crate::app::App;
@@ -27,6 +28,8 @@ pub(super) enum Outcome {
     Done(i64),
     /// It is this track of the library.
     Skipped(i64),
+    /// It could be one of these.
+    Several(Vec<Song>),
     /// The tools cannot be used right now, which is no fault of the song.
     Later,
 }
@@ -90,7 +93,7 @@ pub(super) fn with_account<T>(
     let site = match source {
         Source::Youtube => Some(Site::Youtube),
         Source::Soundcloud => Some(Site::Soundcloud),
-        Source::Other => None,
+        Source::Spotify | Source::Deezer | Source::Other => None,
     };
     let copy = || {
         let copy = module.cookies.copy_for(site?, &tools.home);
@@ -193,7 +196,7 @@ fn cover(app: &App, song: &Song, cancelled: Cancelled) -> Option<Vec<u8>> {
 
 pub(super) fn download(
     app: &App,
-    download: Download,
+    mut download: Download,
     cancel: &AtomicBool,
 ) -> Result<Outcome, Failure> {
     let module = &app.downloads;
@@ -212,7 +215,7 @@ pub(super) fn download(
         add_to_playlist(app, options.playlist, track);
         return Ok(Outcome::Skipped(track));
     }
-    let target = download.choice.as_ref().unwrap_or(&download.song).clone();
+    let mut target = download.choice.as_ref().unwrap_or(&download.song).clone();
     if target.source == Source::Other {
         if !module.settings().other_sites {
             return Err(Failure::new(FailureKind::Unavailable, "other sites are turned off"));
@@ -233,6 +236,15 @@ pub(super) fn download(
     let folder = Folder::new(cache(app).join(id.to_string()))?;
     room(&folder.0)?;
     room(&app.config.media_dir)?;
+
+    if target.source.is_catalogue() {
+        download.song = complete(app, download.song, &cancelled)?;
+        target = match find(app, tools, &download.song, &cancelled)? {
+            Found::Song(song) => *song,
+            Found::Several(songs) => return Ok(Outcome::Several(songs)),
+        };
+        download.choice = Some(target.clone());
+    }
 
     state(DownloadState::Downloading)?;
     let aac = options.format == Format::M4a;

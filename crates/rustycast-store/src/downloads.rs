@@ -465,7 +465,7 @@ impl Store {
             found(t.execute(
                 "UPDATE download SET state = 'queued', choice = ?2, error = NULL, message = '',
                     attempts = 0, retry_at = NULL, finished_at = NULL
-                 WHERE id = ?1 AND state IN ('needs_choice', 'failed', 'cancelled')",
+                 WHERE id = ?1 AND state IN ('needs_choice', 'failed')",
                 params![id, Json(choice)],
             )?)
         })

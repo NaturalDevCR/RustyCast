@@ -12,7 +12,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::downloads::{self, DownloadList, NewDownload, Preview};
+use crate::downloads::{self, Answer, DownloadList, NewDownload, Preview};
 use crate::error::ApiResult;
 use crate::http::auth::Auth;
 
@@ -24,6 +24,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(resume))
         .routes(routes!(cancel))
         .routes(routes!(retry))
+        .routes(routes!(choose))
         .routes(routes!(cancel_batch))
         .routes(routes!(retry_batch))
 }
@@ -134,6 +135,19 @@ async fn retry(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     change(app, auth, move |a, auth| downloads::retry(a, auth, Which::One(id))).await
+}
+
+/// Say which song of YouTube is meant, for a song of Spotify or Deezer that waits for that or that
+/// failed.
+#[utoipa::path(post, path = "/downloads/{download}/choose", tag = "downloads",
+    params(("download" = i64, Path)), responses((status = NO_CONTENT)))]
+async fn choose(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<Answer>,
+) -> ApiResult<StatusCode> {
+    change(app, auth, move |a, auth| downloads::choose(a, auth, id, body)).await
 }
 
 /// Cancel all of a group that is not over.

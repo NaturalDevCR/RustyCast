@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use axum::http::StatusCode;
 use rustycast_downloads::failure::{Failure, FailureKind};
-use rustycast_downloads::link::Source;
+use rustycast_downloads::link::{self, Kind, Link, Source, Target};
+use rustycast_downloads::song::Song;
 use rustycast_store::{
-    Batch, Download, DownloadOptions, DownloadPage, DownloadView, Next, Store, StoreError, Which,
-    now,
+    Batch, Download, DownloadOptions, DownloadPage, DownloadState, DownloadView, Next, Store,
+    StoreError, Which, now,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -202,7 +204,11 @@ fn next(app: &App) -> Result<Task, StoreError> {
         return Ok(Task::Sleep(state.news, seconds(until - now)));
     }
     state.blocked.retain(|_, until| *until > now);
-    let held: Vec<Source> = state.blocked.keys().copied().collect();
+    let mut held: Vec<Source> = state.blocked.keys().copied().collect();
+    if held.contains(&Source::Youtube) {
+        // Their songs come from there.
+        held.extend([Source::Spotify, Source::Deezer]);
+    }
     let task = match app.store.next_download(&held) {
         Ok(Next::Download(download)) => {
             let cancel = Arc::new(AtomicBool::new(false));
@@ -249,6 +255,10 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     let saved = match &result {
         Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
         Ok(Outcome::Skipped(track)) => app.store.finish_download(id, *track, true),
+        Ok(Outcome::Several(songs)) => {
+            let why = Failure::new(FailureKind::NoMatch, "no version is certainly this song");
+            app.store.ask_download(id, songs, &why)
+        }
         Ok(Outcome::Later) => app.store.requeue_download(id, None, false, Some(now() + RETRY[0])),
         Err(e) => failed(app, id, attempts, site, cancel, e),
     };
@@ -273,8 +283,11 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
 }
 
 /// Where a song is downloaded from in the end.
-pub(super) fn site(download: &Download) -> Source {
-    download.choice.as_ref().unwrap_or(&download.song).source
+fn site(download: &Download) -> Source {
+    match download.choice.as_ref().unwrap_or(&download.song).source {
+        source if source.is_catalogue() => Source::Youtube,
+        source => source,
+    }
 }
 
 fn failed(
@@ -451,6 +464,66 @@ pub fn retry(app: &Arc<App>, auth: &Auth, which: Which) -> ApiResult<()> {
     app.store.retry_downloads(which)?;
     changed(app);
     Ok(())
+}
+
+/// Which song it is.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// One of the candidates, counted from 0.
+    Candidate(usize),
+    /// A link to a video or song of YouTube.
+    Link(String),
+}
+
+/// Says which song it is, for one that waits for a choice or that failed.
+pub fn choose(app: &Arc<App>, auth: &Auth, id: i64, answer: Answer) -> ApiResult<()> {
+    check(app, auth, Which::One(id))?;
+    let download = app.store.download(id)?;
+    if !download.song.source.is_catalogue()
+        || !matches!(download.state, DownloadState::NeedsChoice | DownloadState::Failed)
+    {
+        return Err(ApiError::conflict("there is nothing to choose for this song"));
+    }
+    let song = match answer {
+        Answer::Candidate(i) => {
+            download.candidates.get(i).cloned().ok_or_else(ApiError::not_found)?
+        }
+        Answer::Link(text) => match link::read(&text) {
+            Ok(Target::Link(link))
+                if (link.source, link.kind) == (Source::Youtube, Kind::Track) =>
+            {
+                named_by(&link)
+            }
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "choice_link",
+                    "a link to one song or video of YouTube is needed",
+                ));
+            }
+        },
+    };
+    app.store.choose_download(id, &song)?;
+    changed(app);
+    Ok(())
+}
+
+/// A song of which only the address is known.
+fn named_by(link: &Link) -> Song {
+    Song {
+        source: link.source,
+        id: link.id.clone(),
+        url: link.url(),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        genre: String::new(),
+        year: None,
+        duration: None,
+        artwork: None,
+        exact: false,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]

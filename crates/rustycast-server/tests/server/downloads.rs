@@ -510,3 +510,73 @@ fn somebody_who_watches_is_told() {
     assert_eq!(status(&admin)["downloads"], false);
     s.shut_down();
 }
+
+#[test]
+fn songs_of_catalogues_are_found_on_youtube() {
+    let (s, fake, admin) = installed();
+    let choose = |client: &Client, id: &Value, body: Value| {
+        s.api(client, "POST", &format!("{D}/{id}/choose"), body)
+    };
+    let spotify = |kind: &str, n: u32| format!("https://open.spotify.com/{kind}/Fake{n:018}");
+    let long = s.preview(&admin, &spotify("playlist", 100)).ok();
+    assert_eq!((&long["source"], &long["total"]), (&json!("spotify"), &json!(340)));
+    assert_eq!(s.preview(&admin, &spotify("playlist", 404)).status, 422);
+
+    // The names are those of the catalogue, and the sound comes from YouTube.
+    let mp3 = json!({ "format": "mp3", "folder": "New" });
+    s.get(&admin, "https://www.deezer.com/playlist/4", &[1, 3], mp3.clone()).ok();
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["failed", "done"], "{history}");
+    let (lost, good) = (&history["downloads"][0], &history["downloads"][1]);
+    assert_eq!(lost["error"], "no_match");
+    assert_eq!(
+        (&good["song"]["source"], &good["choice"]["id"]),
+        (&json!("deezer"), &json!("song0000002"))
+    );
+    let tags = Tags::read(&s.dir.path().join("media/New/Band 2 - Song 2.mp3")).unwrap();
+    assert_eq!(tags.album.as_deref(), Some("Album 2"));
+    // It is known by both names.
+    for link in ["https://www.deezer.com/track/2", &video("song0000002")] {
+        assert_eq!(s.preview(&admin, link).ok()["songs"][0]["track"], good["track"], "{link}");
+    }
+    assert_eq!(choose(&admin, &good["id"], json!({ "link": video("song0000001") })).status, 409);
+
+    // Somebody knows better where it is.
+    let id = &lost["id"];
+    for link in ["Song 4", "https://www.youtube.com/playlist?list=PLfake3", "https://example.com/x"]
+    {
+        let answer = choose(&admin, id, json!({ "link": link }));
+        assert_eq!(answer.code(), (422, "choice_link".into()), "{link}");
+    }
+    choose(&admin, id, json!({ "link": "https://youtu.be/song0000005" })).ok();
+    assert_eq!(s.downloaded(&admin)["downloads"][0]["state"], "done");
+    assert!(s.dir.path().join("media/New/Band 4 - Song 4.mp3").exists());
+
+    // Only another recording was found.
+    s.get(&admin, &spotify("track", 9), &[0], mp3).ok();
+    s.wait("the question", || s.list(&admin, "queue")["choices"] == 1);
+    let list = s.list(&admin, "choice");
+    let asks = &list["downloads"][0];
+    assert_eq!((&asks["state"], &list["queued"]), (&json!("needs_choice"), &json!(0)));
+    assert_eq!(asks["candidates"][0]["title"], "Song 1");
+    let id = &asks["id"];
+    assert_eq!(choose(&admin, id, json!({ "candidate": 7 })).status, 404);
+    assert_eq!(choose(&Client::default(), id, json!({ "candidate": 0 })).status, 401);
+    choose(&admin, id, json!({ "candidate": 0 })).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!((&done["state"], &done["song"]["title"]), (&json!("done"), &json!("Song 1 (Live)")));
+    // YouTube Music has it now, so no video is looked at.
+    let found = |title: &str| Found {
+        id: "track000004".into(),
+        title: title.into(),
+        artist: "Band 4".into(),
+        album: "Hits".into(),
+        duration: "0:03".into(),
+    };
+    fake.set(|b| b.music = vec![found("Song 4 (Karaoke)"), found("Song 4")]);
+    let body = json!({ "format": "original", "folder": "Again" });
+    s.get(&admin, &spotify("track", 4), &[0], body).ok();
+    let done = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!((&done["state"], &done["choice"]["title"]), (&json!("done"), &json!("Song 4")));
+    s.shut_down();
+}
