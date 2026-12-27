@@ -312,8 +312,26 @@ test('files are managed like on a computer', async () => {
   await expect(before).toHaveCount(200)
   await expect(names.getByText('And 5 more')).toBeVisible()
   await page.unroute(PREVIEW)
-  await page.keyboard.press('Escape')
+  // What could not be renamed is said with its reason, for some of them.
+  await page.route(PREVIEW, (route) =>
+    route.fulfill({
+      json: Array.from({ length: 8 }, (_, i) => ({
+        track: i,
+        from: `${i}.wav`,
+        to: i ? `${i}.wav` : 'new.wav',
+        problem: i ? 'the file has changed since then' : null,
+      })),
+    }),
+  )
+  await field.fill('{title} ')
+  await expect(apply).toHaveText('Rename (1)')
+  await apply.click()
   await expect(names).toHaveCount(0)
+  const reasons = [1, 2, 3, 4, 5].map((i) => `${i}.wav (The file has changed since then)`)
+  const message = `Could not be changed: ${reasons.join('; ')}; And 2 more`
+  await expect(page.getByText(message, { exact: true })).toBeVisible()
+  await page.unroute(PREVIEW)
+  await select()
 
   // Closed while the files are renamed: what was opened since stays, and all is reported.
   await row(/Tone 262/).click({ button: 'right' })
@@ -340,6 +358,7 @@ test('files are managed like on a computer', async () => {
   page.on('request', note)
   await button('Undo').click()
   await expect(page.getByText('01Tone 220.wav')).toHaveCount(0)
+  await expect(page.getByText('Undone')).toBeVisible()
   page.off('request', note)
   expect(sent).toEqual(['/api/v1/tracks/names/undo'])
   await expect(row(/Tone/)).toHaveCount(6)
@@ -356,10 +375,22 @@ test('files are managed like on a computer', async () => {
   await naming.fill('Kept.wav')
   await naming.press('Enter')
   await expect(page.getByText('Kept.wav')).toBeVisible()
+  // Without an answer, it can be tried again.
+  const UNDO = '**/api/v1/tracks/names/undo'
+  await page.route(UNDO, (route) => route.abort())
   await button('Undo').click()
-  await expect(page.getByText('Could not be changed: 01Tone 220.wav')).toBeVisible()
+  await expect(page.getByText('The server does not answer')).toBeVisible()
+  await page.unroute(UNDO)
+  expect(problems.splice(0)).toEqual([expect.stringContaining('ERR_FAILED')])
+  await expect(page.getByText('Undone')).toHaveCount(0)
+  await button('Undo').click()
+  const said = 'Could not be changed: 01Tone 220.wav (The file has changed since then)'
+  await expect(page.getByText(said, { exact: true })).toBeVisible()
   await expect(page.getByText('02Tone 262.wav')).toHaveCount(0)
   await expect(page.getByText('03Tone 330.wav')).toHaveCount(0)
+  // Nothing says that all of it went back. That would be said after the list is loaded.
+  await page.waitForTimeout(500)
+  expect(await page.getByText('Undone').count()).toBe(0)
   await row(/Tone 220/).click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Rename' }).click()
   await naming.fill('Tone 220.wav')

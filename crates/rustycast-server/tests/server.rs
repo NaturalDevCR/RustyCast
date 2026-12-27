@@ -1927,3 +1927,23 @@ fn the_download_module_refuses_what_it_cannot_do() {
     );
     s.shut_down();
 }
+
+#[test]
+fn the_undo_of_many_long_names_is_not_too_large() {
+    let s = Server::new();
+    let admin = s.admin();
+    // Tracks that do not exist, each with its own problem, so no files are needed.
+    let folder = "x".repeat(200);
+    let names: Vec<Value> = (0..10_000)
+        .map(|i| {
+            let (from, to) = (format!("{folder}/{i}.wav"), format!("{folder}/new {i}.wav"));
+            json!({ "track": 1000 + i, "from": from, "to": to })
+        })
+        .collect();
+    let body = json!({ "names": names });
+    assert!(body.to_string().len() > 4 << 20);
+    let answer = s.api(&admin, "POST", "/tracks/names/undo", body).ok();
+    let answer = answer.as_array().unwrap();
+    assert_eq!(answer.len(), 10_000);
+    assert!(answer.iter().all(|n| n["problem"].is_string()));
+}

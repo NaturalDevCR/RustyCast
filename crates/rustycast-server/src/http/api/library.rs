@@ -29,13 +29,18 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(set_cue))
         .routes(routes!(rename))
         .routes(routes!(rename_many))
-        .routes(routes!(undo_names))
         .routes(routes!(waveform))
         .routes(routes!(audio))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(artwork, set_artwork, delete_artwork))
                 .layer(DefaultBodyLimit::max(20 << 20)),
+        )
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(undo_names))
+                // Two paths for each of up to 10000 files.
+                .layer(DefaultBodyLimit::max(16 << 20)),
         )
         .routes(routes!(trash))
         .routes(routes!(restore))

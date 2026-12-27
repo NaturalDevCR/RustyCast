@@ -30,7 +30,7 @@
   import { api, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
-  import { t } from '../lib/i18n.svelte'
+  import { serverText, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
   import { attempt, toasts } from '../lib/toast.svelte'
@@ -243,7 +243,8 @@
 
   // ----- Moving. The last move can be taken back.
   type Move = { tracks: number[]; folders: string[] }
-  let undo = $state.raw<(() => Promise<void>) | null>(null)
+  /** `false` if not all of it went back, and it has said so itself. */
+  let undo = $state.raw<(() => Promise<unknown>) | null>(null)
   const place = (path: string) => leaf(path) || t('library.root')
 
   async function transfer(what: Move, to: string) {
@@ -283,7 +284,10 @@
   const back = () => {
     const f = undo
     undo = null
-    if (f) work(f, t('schedule.undone'))
+    if (f)
+      work(async () => {
+        if ((await f()) !== false) toasts.show(t('schedule.undone'))
+      })
   }
 
   // ----- Dragging
@@ -405,21 +409,29 @@
       await work(() => ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } })))
     }
   }
-  /** Names those files that could not be renamed. */
+  /** Says which files could not be renamed, and why. `true` if there is none. */
   function kept(names: S['NewName'][]) {
-    const failed = names.filter((n) => n.problem).map((n) => leaf(n.from))
-    if (failed.length) toasts.show(`${t('tags.failed')}: ${failed.slice(0, 5).join(', ')}`, true)
+    const failed = names.filter((n) => n.problem)
+    const said = failed.slice(0, 5).map((n) => `${leaf(n.from)} (${serverText(n.problem!)})`)
+    if (failed.length > said.length) said.push(t('names.more', { n: failed.length - said.length }))
+    if (said.length) toasts.show(`${t('tags.failed')}: ${said.join('; ')}`, true)
+    return !said.length
   }
   /** Many files have new names. */
   function renamed(names: S['NewName'][], closed: boolean) {
     const done = names.filter((n) => !n.problem && n.from !== n.to)
     toasts.show(t('names.done', { n: done.length }))
     kept(names)
-    if (done.length)
-      undo = async () => {
-        const body = { names: done }
-        kept(await ok(api.POST('/api/v1/tracks/names/undo', { body })))
+    const back = async () => {
+      try {
+        return kept(await ok(api.POST('/api/v1/tracks/names/undo', { body: { names: done } })))
+      } catch (e) {
+        // For another try, unless there is something newer to take back.
+        undo ??= back
+        throw e
       }
+    }
+    if (done.length) undo = back
     // After closing, the selection is that of whatever is done now.
     if (!closed) chosen.clear()
     reload()
