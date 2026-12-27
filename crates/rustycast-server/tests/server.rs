@@ -1100,6 +1100,43 @@ fn a_file_that_fails_to_be_renamed_keeps_its_name() {
     songs.s.shut_down();
 }
 
+#[test]
+fn title_and_artist_stay_when_the_name_they_came_from_changes() {
+    let songs = Songs::new();
+    let id = &songs.ids[0];
+    let names = || {
+        let track = songs.s.api(&songs.admin, "GET", &format!("/tracks/{id}"), Value::Null).ok();
+        (track["artist"].clone(), track["title"].clone())
+    };
+    let edit = |tags: Value| {
+        let body = json!({ "tracks": [id], "tags": tags });
+        let done = songs.s.api(&songs.admin, "POST", "/tracks/tags", body).ok();
+        assert_eq!(done["changed"], 1, "{done}");
+        names()
+    };
+    // The file has no tags: both were guessed from its name.
+    let both = (json!("Artist 0"), json!("Song 0"));
+    assert_eq!(names(), both);
+    // A title of its own, and no artist, is a complete answer. Without it, both are guessed again.
+    let own = json!({ "title": "Song 0", "artist": "" });
+    assert_eq!(edit(own), (json!(""), json!("Song 0")));
+    assert_eq!(edit(json!({ "title": "" })), both);
+    songs.renamed(&songs.ids[..1]);
+    assert_eq!(edit(json!({ "genre": "Rock" })), both, "after a change of something else");
+    let relative = songs.path(id).as_str().unwrap().to_owned();
+    assert_eq!(relative, "Songs/Song 0.wav");
+    rustycast_server::library::import(&songs.s.app, &relative).unwrap();
+    assert_eq!(names(), both, "after a change on the disk");
+
+    // What somebody empties is guessed again, and nothing else.
+    assert_eq!(edit(json!({ "title": "" })), both);
+    assert_eq!(edit(json!({ "artist": "" })), (json!(""), json!("Song 0")));
+    assert_eq!(edit(json!({ "artist": "Ella" })), (json!("Ella"), json!("Song 0")));
+    assert_eq!(edit(json!({ "title": "Other" })), (json!("Ella"), json!("Other")));
+    assert_eq!(edit(json!({ "title": "" })), (json!("Ella"), json!("Song 0")));
+    songs.s.shut_down();
+}
+
 impl Songs {
     fn undo(&self, names: &Value) -> Value {
         let body = json!({ "names": names });

@@ -512,7 +512,7 @@ pub fn edit_tags(app: &App, id: i64, edit: &TagEdit) -> ApiResult<()> {
     writable(&track)?;
     Tags::write(&app.config.media_dir.join(&track.path), edit)
         .map_err(|e| ApiError::invalid(format!("the tags could not be written: {e}")))?;
-    Ok(refresh_tags(app, id, &track.path)?)
+    Ok(refresh_tags(app, track, edit)?)
 }
 
 pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> {
@@ -523,7 +523,7 @@ pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> 
     Tags::write_artwork(&app.config.media_dir.join(&track.path), image)
         .map_err(|e| ApiError::invalid(format!("the cover could not be written: {e}")))?;
     let _ = std::fs::remove_file(thumbnail_file(app, id));
-    Ok(refresh_tags(app, id, &track.path)?)
+    Ok(refresh_tags(app, track, &TagEdit::default())?)
 }
 
 fn decode_image(data: &[u8]) -> ApiResult<image::DynamicImage> {
