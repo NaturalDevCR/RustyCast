@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { api, ApiError, ok, type S } from '../lib/api'
   import { errorText, serverText, t } from '../lib/i18n.svelte'
+  import { live } from '../lib/live.svelte'
   import { USUAL } from '../lib/names'
   import { attempt } from '../lib/toast.svelte'
   import { leaf } from '../lib/tree'
@@ -16,7 +18,8 @@
     /** In the order of their numbers. */
     tracks: number[]
     onclose: () => void
-    ondone: (names: S['NewName'][]) => void
+    /** `closed` if the dialog was left before the answer came. */
+    ondone: (names: S['NewName'][], closed: boolean) => void
   } = $props()
 
   /** More rows help nobody. */
@@ -28,21 +31,31 @@
   let problem = $state('')
   let sending = $state(false)
   const changed = $derived(names.filter((n) => !n.problem && n.from !== n.to).length)
+  /** Those with a problem first, and never cut off. */
+  const failed = $derived(names.filter((n) => n.problem))
+  const rows = $derived(
+    [...failed, ...names.filter((n) => !n.problem)].slice(0, Math.max(SHOWN, failed.length)),
+  )
   /** What the names depend on, and what the shown ones were made for. */
-  const wanted = $derived(JSON.stringify([tracks, pattern, first]))
+  const wanted = $derived(JSON.stringify([tracks, pattern, first, live.libraryVersion]))
   let shown = $state('')
   /** Nothing is applied that has not been seen. */
   const ready = $derived(shown === wanted && changed > 0 && !sending)
 
+  let closed = false
+  onDestroy(() => (closed = true))
+
   function send(dry_run: boolean) {
-    // Without a number in the names, its field is hidden and nobody could correct it.
-    const number = pattern.includes('{n}') ? (first ?? 1) : 1
+    // The field says what is wrong with a number. The server gets the nearest one that it takes.
+    const number = Math.min(99999, Math.max(0, Math.round(first ?? 1)))
     const body = { tracks, pattern, first: number, dry_run }
     return ok(api.POST('/api/v1/tracks/names', { body }))
   }
 
   let run = 0
   $effect(() => {
+    // While the files are renamed, the library changes because of this dialog.
+    if (sending) return
     const asked = wanted
     const mine = ++run
     const timer = setTimeout(async () => {
@@ -65,8 +78,9 @@
     const worked = await attempt(async () => (done = await send(false)))
     sending = false
     if (!worked) return
-    ondone(done)
-    onclose()
+    ondone(done, closed)
+    // Closing again would close what has been opened since.
+    if (!closed) onclose()
   }
 </script>
 
@@ -79,7 +93,7 @@
       </Field>
     {/if}
     <!-- Always there: screen readers miss what appears together with its text. -->
-    <p class="text-sm text-bad empty:hidden" role="status">{problem}</p>
+    <p class="text-sm text-bad empty:sr-only" role="status">{problem}</p>
     {#if !problem}
       <div class="overflow-x-auto">
         <table class="w-full text-left text-sm">
@@ -90,7 +104,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each names.slice(0, SHOWN) as n (n.track)}
+            {#each rows as n (n.track)}
               <tr class="border-t border-line align-top">
                 <td class="py-1 pr-4 wrap-anywhere text-soft">{leaf(n.from)}</td>
                 <td class="py-1 wrap-anywhere">
@@ -104,8 +118,8 @@
             {/each}
           </tbody>
         </table>
-        {#if names.length > SHOWN}
-          <p class="hint">{t('names.more', { n: names.length - SHOWN })}</p>
+        {#if names.length > rows.length}
+          <p class="hint">{t('names.more', { n: names.length - rows.length })}</p>
         {/if}
       </div>
     {/if}

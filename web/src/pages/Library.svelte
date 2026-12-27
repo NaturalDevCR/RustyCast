@@ -405,21 +405,23 @@
       await work(() => ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } })))
     }
   }
-  /** Many files have new names. */
-  function renamed(names: S['NewName'][]) {
-    const done = names.filter((n) => !n.problem && n.from !== n.to)
+  /** Names those files that could not be renamed. */
+  function kept(names: S['NewName'][]) {
     const failed = names.filter((n) => n.problem).map((n) => leaf(n.from))
-    toasts.show(t('names.done', { n: done.length }))
     if (failed.length) toasts.show(`${t('tags.failed')}: ${failed.slice(0, 5).join(', ')}`, true)
+  }
+  /** Many files have new names. */
+  function renamed(names: S['NewName'][], closed: boolean) {
+    const done = names.filter((n) => !n.problem && n.from !== n.to)
+    toasts.show(t('names.done', { n: done.length }))
+    kept(names)
     if (done.length)
       undo = async () => {
-        // Backwards: some names were only free because of the one before.
-        for (const n of [...done].reverse()) {
-          const [params, body] = [{ path: { track: n.track } }, { name: leaf(n.from) }]
-          await ok(api.PUT('/api/v1/tracks/{track}/name', { params, body }))
-        }
+        const body = { names: done }
+        kept(await ok(api.POST('/api/v1/tracks/names/undo', { body })))
       }
-    chosen.clear()
+    // After closing, the selection is that of whatever is done now.
+    if (!closed) chosen.clear()
     reload()
   }
   async function create() {
