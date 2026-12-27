@@ -324,6 +324,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/modules/downloader": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The download module: what is installed and what is being done. */
+        get: operations["modules_status"];
+        put?: never;
+        /** Install the module, or repair it. The progress arrives as events. */
+        post: operations["modules_install"];
+        /** Remove the module with its tools and cookies. */
+        delete: operations["modules_uninstall"];
+        options?: never;
+        head?: never;
+        /** Change the settings of the module. */
+        patch: operations["modules_settings"];
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look for newer versions of the tools. */
+        post: operations["modules_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/cookies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace the cookies with a file in Netscape format. */
+        put: operations["modules_set_cookies"];
+        post?: never;
+        /** Delete the cookies. */
+        delete: operations["modules_delete_cookies"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/cookies/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask YouTube whether it accepts the cookies. */
+        post: operations["modules_test_cookies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/tools/{tool}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Use the version that is waiting, although YouTube did not work with it. */
+        post: operations["modules_activate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/tools/{tool}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Return to the version that was in use before. */
+        post: operations["modules_rollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/modules/downloader/tools/{tool}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Get the newest version of a tool, and use it if it works. */
+        post: operations["modules_update"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/password": {
         parameters: {
             query?: never;
@@ -1647,6 +1770,8 @@ export interface components {
             tags: components["schemas"]["TagEdit"];
             tracks: number[];
         };
+        /** @enum {string} */
+        Channel: "stable" | "nightly";
         Clockwheel: {
             enabled: boolean;
             /** Format: int64 */
@@ -1694,6 +1819,15 @@ export interface components {
             release_ms: number;
             /** Format: float */
             threshold_db: number;
+        };
+        /** @enum {string} */
+        CookieState: "untested" | "accepted" | "rejected";
+        CookieStatus: {
+            sites: components["schemas"]["SiteCookies"][];
+            /** Format: int64 */
+            uploaded_at?: number | null;
+            /** @description Whether YouTube accepted them at the last test. */
+            youtube: components["schemas"]["CookieState"];
         };
         /** @enum {string} */
         CountryMode: "off" | "allow" | "block";
@@ -2252,6 +2386,10 @@ export interface components {
             station: number;
             /** @enum {string} */
             type: "spectrum";
+        } | {
+            module: components["schemas"]["ModuleStatus"];
+            /** @enum {string} */
+            type: "module";
         };
         Exclude: {
             /** Format: int64 */
@@ -2432,6 +2570,31 @@ export interface components {
             output_peak_db: number;
             /** Format: float */
             short_term_lufs: number;
+        };
+        ModuleSettings: {
+            /** @description Which versions of yt-dlp are offered. */
+            channel: components["schemas"]["Channel"];
+        };
+        /** @enum {string} */
+        ModuleState: "not_installed" | "installing" | "ready" | "broken" | "removing";
+        ModuleStatus: {
+            /** @description Something is being done, so nothing else can be started. */
+            busy: boolean;
+            channel: components["schemas"]["Channel"];
+            /** Format: int64 */
+            checked_at?: number | null;
+            cookies: components["schemas"]["CookieStatus"];
+            problem?: components["schemas"]["Problem"] | null;
+            state: components["schemas"]["ModuleState"];
+            /** @description FFmpeg belongs to the system and is not updated here. */
+            system_ffmpeg: boolean;
+            tools: components["schemas"]["ToolStatus"][];
+            work?: components["schemas"]["Work"] | null;
+            /**
+             * @description Why YouTube did not answer at the last test of the versions in use. This can have to do with
+             *     the address of the server.
+             */
+            youtube?: string | null;
         };
         MoveTracks: {
             folder: string;
@@ -2831,6 +2994,10 @@ export interface components {
             name: string;
             settings: components["schemas"]["DspSettings"];
         };
+        Problem: {
+            code: string;
+            message: string;
+        };
         PublicPage: {
             /** @description Address of the background picture, if there is one. */
             background?: string | null;
@@ -3022,6 +3189,18 @@ export interface components {
             code: string;
             name: string;
             password: string;
+        };
+        /** @enum {string} */
+        Site: "youtube" | "soundcloud";
+        SiteCookies: {
+            /**
+             * Format: int64
+             * @description When the session cookie expires, in seconds since 1970, if it does.
+             */
+            expires_at?: number | null;
+            /** @description There is a session cookie that has not expired. */
+            logged_in: boolean;
+            site: components["schemas"]["Site"];
         };
         SongRequest: {
             artist: string;
@@ -3349,6 +3528,15 @@ export interface components {
          * @example 18:30
          */
         TimeOfDay: string;
+        /** @enum {string} */
+        Tool: "yt_dlp" | "ffmpeg" | "quickjs";
+        ToolStatus: {
+            active: components["schemas"]["Version"];
+            previous?: components["schemas"]["Version"] | null;
+            tool: components["schemas"]["Tool"];
+            update?: components["schemas"]["Version"] | null;
+            waiting?: components["schemas"]["Version"] | null;
+        };
         Track: {
             /** Format: int64 */
             added_at: number;
@@ -3458,6 +3646,11 @@ export interface components {
         };
         /** @enum {string} */
         Verdict: "allowed" | "blocked" | "not_listed" | "country_not_allowed" | "country_unknown";
+        Version: {
+            name: string;
+            /** Format: int64 */
+            published_at: number;
+        };
         Volume: {
             /**
              * Format: float
@@ -3513,6 +3706,16 @@ export interface components {
              */
             last_date?: string | null;
             to: components["schemas"]["TimeOfDay"];
+        };
+        Work: {
+            /**
+             * Format: int64
+             * @description In bytes.
+             */
+            done: number;
+            tool?: components["schemas"]["Tool"] | null;
+            /** Format: int64 */
+            total: number;
         };
     };
     responses: never;
@@ -4003,6 +4206,229 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    modules_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_install: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_uninstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModuleSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_set_cookies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "text/plain": string;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_delete_cookies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_test_cookies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_activate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool: components["schemas"]["Tool"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool: components["schemas"]["Tool"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
+            };
+        };
+    };
+    modules_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool: components["schemas"]["Tool"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModuleStatus"];
+                };
             };
         };
     };

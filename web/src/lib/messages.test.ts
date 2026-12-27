@@ -50,6 +50,7 @@ test('every action in the log has a name', () => {
     ...find(/\baudit\([^"]*?"([a-z_.]+)"/g, server),
     ...find(/\baudit\(a, if [^"]*"[^"]+" \} else \{ "([a-z_.]+)"/g, server),
     ...find(/\bchange(?:_playlist)?\([^"]*?"([a-z_.]+)"/g, server),
+    ...find(/\bbegin\([^"]*?"([a-z_.]+)"/g, server),
   ].map((m) => m[1]!)
   expect(new Set(actions).size).toBeGreaterThan(30)
   expect([...new Set(actions)].filter((a) => !(`action.${a}` in texts))).toEqual([])

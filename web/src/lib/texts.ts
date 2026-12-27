@@ -973,6 +973,17 @@ export const texts = {
   'action.folder.stations': ['Stations of a folder changed', 'Estaciones de una carpeta cambiadas'],
   'action.geoip.install': ['Country database installed', 'Base de datos de países instalada'],
   'action.login': ['Logged in', 'Inicio de sesión'],
+  'action.module.install': ['Downloader installed', 'Descargador instalado'],
+  'action.module.uninstall': ['Downloader removed', 'Descargador desinstalado'],
+  'action.module.settings': ['Downloader settings changed', 'Ajustes del descargador cambiados'],
+  'action.module.update': ['Tool update started', 'Actualización de herramienta iniciada'],
+  'action.module.activate': [
+    'New version of a tool put in use',
+    'Versión nueva de una herramienta puesta en uso',
+  ],
+  'action.module.rollback': ['Returned to the version before', 'Vuelta a la versión anterior'],
+  'action.cookies.set': ['Cookies replaced', 'Cookies reemplazadas'],
+  'action.cookies.delete': ['Cookies deleted', 'Cookies eliminadas'],
   'action.playlist.create': ['Playlist created', 'Lista creada'],
   'action.playlist.update': ['Playlist changed', 'Lista cambiada'],
   'action.playlist.delete': ['Playlist deleted', 'Lista eliminada'],
@@ -1081,6 +1092,20 @@ export const texts = {
   'error.wrong_token': ['The address needs a valid token', 'La dirección necesita un token válido'],
   'error.not_audio': ['This is not an audio file', 'No es un archivo de audio'],
   'error.disk_full': ['The disk is full', 'El disco está lleno'],
+  'error.module_not_installed': ['The module is not installed', 'El módulo no está instalado'],
+  'error.module_busy': [
+    'Something is still being done. Try again in a moment.',
+    'Todavía hay algo en curso. Prueba de nuevo en un momento.',
+  ],
+  'error.cookies_format': [
+    'This is not a cookie file in Netscape format',
+    'No es un archivo de cookies en formato Netscape',
+  ],
+  'error.cookies_empty': [
+    'There are no cookies of YouTube or SoundCloud in this file',
+    'Este archivo no contiene cookies de YouTube ni SoundCloud',
+  ],
+  'error.cookies_too_large': ['The file is larger than 1 MB', 'El archivo ocupa más de 1 MB'],
   'error.download_failed': [
     'The download failed. Check the internet connection of the server.',
     'Falló la descarga. Revisa la conexión a internet del servidor.',
