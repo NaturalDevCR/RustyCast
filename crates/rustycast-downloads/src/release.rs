@@ -349,6 +349,22 @@ mod tests {
     const LONG: Duration = Duration::from_secs(60);
     const SOON: Duration = Duration::from_millis(300);
 
+    /// GitHub leads to other addresses. `ureq` looks at each of them like at the first.
+    #[test]
+    fn https_never_becomes_http() {
+        let plain = || {
+            server(|stream| {
+                headers(stream);
+                stream.write_all(CONTENT).unwrap();
+            })
+            .url
+        };
+        let e = agent("https://github.test/f", 5).get(plain()).call().unwrap_err();
+        assert!(matches!(e, ureq::Error::RequireHttpsOnly(_)), "{e:?}");
+        // Only the fake releases are read without it.
+        agent("http://github.test/f", 5).get(plain()).call().unwrap();
+    }
+
     #[test]
     fn a_stalled_download_can_be_cancelled() {
         for answer in [half, |_: &mut TcpStream| {}] {

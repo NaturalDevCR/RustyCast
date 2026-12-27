@@ -980,6 +980,47 @@ fn toolbox(fake: &Fake, dir: &Path) -> Toolbox {
     t.toolbox(&|x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() })).unwrap()
 }
 
+/// Nothing of the machine or of the Internet changes what yt-dlp does.
+#[test]
+fn yt_dlp_loads_nothing_foreign() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let set = toolbox(&fake, dir.path());
+    let cookies = Cookies::new(dir.path().join("cookies.txt"));
+    cookies.save(".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tv\n").unwrap();
+    script(&set.yt_dlp, "printf '%s\\n' \"$@\" > args; echo opus", 0o755);
+    let args = || {
+        let file = set.home.join("args");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        text
+    };
+    let quickjs = format!("quickjs:{}", set.quickjs.display());
+    // The engine comes after turning off all others.
+    let first = [
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--no-remote-components",
+        "--no-js-runtimes",
+        "--js-runtimes",
+        &quickjs,
+    ];
+    let runs: [(&str, &dyn Fn()); 3] = [
+        ("--version", &|| check::basic(Tool::YtDlp, &set, &|| false).unwrap()),
+        ("youtube.com/watch", &|| check::youtube(&set, None, &|| false).unwrap()),
+        (":ytwatchlater", &|| {
+            let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
+            check::youtube_login(&set, &copy, &|| false).unwrap();
+        }),
+    ];
+    for (what, run) in runs {
+        run();
+        let args = args();
+        assert!(args.contains(what), "{args}");
+        assert_eq!(args.lines().take(first.len()).collect::<Vec<_>>(), first, "{what}");
+    }
+}
+
 #[test]
 fn only_a_failure_of_the_tool_is_damage() {
     let fake = Fake::start("127.0.0.1:0");

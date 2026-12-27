@@ -433,6 +433,24 @@ mod tests {
         assert!(matches!(end("kill -TERM $$", &|| false), ProcessError::Killed));
     }
 
+    #[test]
+    fn programs_step_back() {
+        let mut seen = false;
+        // The first line arrives after `step_back`.
+        run(sh("echo $$; sleep 0.2"), LIMITS, &|| false, &mut |line| {
+            let pid = Pid::from_raw(line.parse().unwrap());
+            assert_eq!(rustix::process::getpriority_process(pid).unwrap(), 19);
+            #[cfg(target_os = "linux")]
+            {
+                let score = std::fs::read_to_string(format!("/proc/{line}/oom_score_adj"));
+                assert_eq!(score.unwrap().trim(), "1000");
+            }
+            seen = true;
+        })
+        .unwrap();
+        assert!(seen);
+    }
+
     /// The script takes the memory away by writing the file that tells how much is left.
     #[test]
     fn a_program_ends_before_it_takes_the_last_memory() {
