@@ -205,7 +205,7 @@ Partes y biblioteca permiten elegir el primer número.
 
 ### Varios archivos de la biblioteca
 
-**Renombrar** con más de un archivo seleccionado abre un diálogo con el formato y una tabla de nombre actual y nuevo. Solo cambia nombres de archivo, no etiquetas. Los que no se pueden cambiar aparecen con su motivo y no detienen a los demás. **Deshacer** devuelve los nombres anteriores.
+**Renombrar** con más de un archivo seleccionado abre un diálogo con el formato y una tabla de nombre actual y nuevo. Solo cambia nombres de archivo, no etiquetas. Los que no se pueden cambiar aparecen con su motivo y no detienen a los demás. **Deshacer** devuelve los nombres anteriores en una sola petición; lo que cambió entretanto se queda como está y aparece con su motivo.
 
 ### Corregir antes de descargar
 
@@ -247,6 +247,7 @@ El diseño de [tempo y tonalidad](2026-12-27-tempo-and-key-design.md) reserva `v
 | Ruta | Función |
 |---|---|
 | `POST /tracks/names` | Renombrar varios. Con `dry_run`, solo la vista previa |
+| `POST /tracks/names/undo` | Devolver los nombres de antes, también los que nadie podría escribir hoy, como `¿Quién?.mp3` con `?` |
 | `POST /tracks/{track}/split` | Crear una división |
 | `GET /splits` | Lista, sin curvas |
 | `GET /splits/{id}` | Una, con partes y nombres finales |
