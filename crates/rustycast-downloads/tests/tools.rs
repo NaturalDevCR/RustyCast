@@ -12,7 +12,7 @@ use rustycast_downloads::check;
 use rustycast_downloads::cookies::{Cookies, Site};
 use rustycast_downloads::fake::Fake;
 use rustycast_downloads::release::{Asset, Release, fetch, latest};
-use rustycast_downloads::tools::{Channel, Tool, Tools};
+use rustycast_downloads::tools::{Channel, Tool, Toolbox, Tools};
 use sha2::{Digest, Sha256};
 
 const YT_DLP: &str = "yt-dlp/yt-dlp/releases/latest";
@@ -297,7 +297,7 @@ fn tools(fake: &Fake, dir: &Path) -> Tools {
 }
 
 fn install(t: &Tools, tool: Tool) -> Release {
-    let release = t.latest(tool, Channel::Stable).unwrap();
+    let release = t.latest(tool, Channel::Stable, &|| false).unwrap();
     t.install(tool, &release, &|| false, &mut |_, _| {}).unwrap();
     release
 }
@@ -411,7 +411,7 @@ fn a_failed_installation_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let t = tools(&fake, dir.path());
     fake.set(|b| b.corrupt = true);
-    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     assert!(t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).is_err());
     assert_eq!(inside(&dir.path().join("tools/yt_dlp")), [""; 0]);
     assert_eq!(inside(&dir.path().join("tools")), ["yt_dlp"]);
@@ -422,7 +422,7 @@ fn a_cancelled_installation_leaves_nothing() {
     let fake = Fake::start("127.0.0.1:0");
     let dir = tempfile::tempdir().unwrap();
     let t = tools(&fake, dir.path());
-    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     // After the download and the unpacking, just before the version would appear.
     let unpacked = dir.path().join("tools/new/out").join(program());
     let e = t.install(Tool::YtDlp, &release, &|| unpacked.exists(), &mut |_, _| {}).unwrap_err();
@@ -460,7 +460,7 @@ fn nothing_is_downloaded_without_space() {
     let fake = Fake::start("127.0.0.1:0");
     let dir = tempfile::tempdir().unwrap();
     let t = tools(&fake, dir.path());
-    let mut release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let mut release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     for asset in &mut release.assets {
         asset.size = u64::MAX;
     }
@@ -476,7 +476,7 @@ fn the_unpacker_tells_why_it_failed() {
     let unpacker = dir.path().join("unpacker");
     let t =
         Tools::new(dir.path().join("tools"), fake.url(), Some("".into()), Some(unpacker.clone()));
-    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     let why = |body: &str| {
         script(&unpacker, body, 0o755);
         t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err()
@@ -540,7 +540,7 @@ fn a_version_that_is_not_a_folder_name_is_refused() {
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join(program()), "").unwrap();
     std::fs::write(outside.join("precious"), "").unwrap();
-    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     for version in ["..", ".", "", "../../outside", outside.to_str().unwrap()] {
         let bad = Release { version: version.into(), ..release.clone() };
         let result = t.install(Tool::YtDlp, &bad, &|| false, &mut |_, _| {});
@@ -566,7 +566,7 @@ fn nothing_outside_the_folder_is_deleted() {
     t.keep(Tool::YtDlp, &[]);
     t.keep(Tool::Quickjs, &[]);
     assert_eq!(inside(&root.join("yt_dlp")), [""; 0]);
-    let release = t.latest(Tool::Quickjs, Channel::Stable).unwrap();
+    let release = t.latest(Tool::Quickjs, Channel::Stable, &|| false).unwrap();
     let release = Release { version: "2026.12.12".into(), ..release };
     assert!(t.install(Tool::Quickjs, &release, &|| false, &mut |_, _| {}).is_err());
     t.remove().unwrap();
@@ -627,7 +627,7 @@ fn an_archive_that_lacks_a_part_is_not_installed() {
     let unpacker = dir.path().join("unpacker");
     script(&unpacker, &format!("mkdir $3 && : > $3/{}", program()), 0o755);
     let t = Tools::new(dir.path().join("tools"), fake.url(), Some("".into()), Some(unpacker));
-    let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+    let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
     let e = t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err();
     assert!(matches!(&e, ToolError::Archive(w) if w.contains("_internal")), "{e}");
     assert_eq!(inside(&dir.path().join("tools/yt_dlp")), [""; 0]);
@@ -719,7 +719,7 @@ fn nothing_is_deleted_while_a_tool_is_installed() {
     let dir = tempfile::tempdir().unwrap();
     let t = &tools(&fake, dir.path());
     for delete in [(|t| t.keep(Tool::Quickjs, &[])) as fn(&Tools), |t| t.remove().unwrap()] {
-        let release = t.latest(Tool::YtDlp, Channel::Stable).unwrap();
+        let release = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
         let (inside_tx, inside_rx) = channel();
         let (go_tx, go_rx) = channel::<()>();
         let (done_tx, done_rx) = channel();
@@ -792,14 +792,119 @@ fn youtube_accepts_only_cookies_with_a_session() {
         let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
         check::youtube_login(&set, &copy, &|| false)
     };
-    check("LOGIN_INFO").unwrap();
-    assert!(matches!(check("PREF"), Err(ToolError::Test(_))));
+    assert!(check("LOGIN_INFO").unwrap());
+    assert!(!check("PREF").unwrap());
     let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
     std::fs::remove_file(copy.path()).unwrap();
-    let e = check::youtube_login(&set, &copy, &|| false).unwrap_err();
-    assert!(matches!(e, ToolError::Test(_)));
+    assert!(!check::youtube_login(&set, &copy, &|| false).unwrap());
     drop(copy);
     assert_eq!(inside(&set.home), [""; 0]);
+}
+
+#[test]
+fn only_a_known_refusal_speaks_against_the_cookies() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let set = toolbox(&fake, dir.path());
+    let cookies = Cookies::new(dir.path().join("cookies.txt"));
+    cookies.save(".youtube.com\tTRUE\t/\tTRUE\t0\tLOGIN_INFO\tv\n").unwrap();
+    let copy = cookies.copy_for(Site::Youtube, &set.home).unwrap().unwrap();
+    let says = |text: &str, status: i32| {
+        script(&set.yt_dlp, &format!("echo '{text}' >&2; echo later >&2; exit {status}"), 0o755);
+        check::youtube_login(&set, &copy, &|| false)
+    };
+    // Whatever comes after them, and even if yt-dlp goes on.
+    for text in ["ERROR: Login details are needed to", "The cookies are no longer VALID. They"] {
+        assert!(!says(text, 1).unwrap(), "{text}");
+        assert!(!says(text, 0).unwrap(), "{text}");
+    }
+    for text in ["ERROR: The playlist does not exist.", "ERROR: login required"] {
+        assert!(!says(text, 1).unwrap(), "{text}");
+        assert!(says(text, 0).unwrap(), "{text}");
+    }
+    let e = says("ERROR: HTTP Error 429: top-secret", 1).unwrap_err();
+    assert!(matches!(&e, ToolError::Test(w) if !w.contains("secret") && !w.contains("later")));
+    let e = says("invalid Netscape format cookies file: top-secret", 1).unwrap_err();
+    assert_eq!(e.to_string(), "the test failed: yt-dlp could not read the cookies");
+    let e = check::youtube_login(&set, &copy, &|| true).unwrap_err();
+    assert!(matches!(e, ToolError::Cancelled));
+}
+
+fn toolbox(fake: &Fake, dir: &Path) -> Toolbox {
+    let system = system_ffmpeg(dir, 0o755);
+    let t = Tools::new(dir.join("tools"), fake.url(), Some(system.into()), None);
+    let yt_dlp = install(&t, Tool::YtDlp).version;
+    let quickjs = install(&t, Tool::Quickjs).version;
+    t.toolbox(&|x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() })).unwrap()
+}
+
+#[test]
+fn only_a_failure_of_the_tool_is_damage() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let set = toolbox(&fake, dir.path());
+    let check = |tool| check::basic(tool, &set, &|| false).unwrap_err();
+    let tools = [(Tool::YtDlp, &set.yt_dlp), (Tool::Quickjs, &set.quickjs)];
+    for (tool, program) in tools.into_iter().chain([(Tool::Ffmpeg, &set.ffmpeg)]) {
+        for text in ["No space left on device", "Disk quota exceeded", "Disc quota exceeded"] {
+            script(program, &format!("echo 'Cannot write: {text}' >&2; exit 1"), 0o755);
+            assert!(matches!(check(tool), ToolError::DiskFull), "{tool:?}: {text}");
+        }
+        script(program, "kill -KILL $$", 0o755);
+        let e = check(tool);
+        assert!(matches!(e, ToolError::Killed) && !e.is_damage(), "{e:?}");
+        script(program, "kill -SEGV $$", 0o755);
+        assert!(check(tool).is_damage());
+        script(program, "exit 1", 0o755);
+        assert!(check(tool).is_damage());
+        script(program, "exit 0", 0o755);
+        assert!(check(tool).is_damage());
+        // In a folder that allows programs, only this file is wrong.
+        script(program, "exit 0", 0o644);
+        assert!(check(tool).is_damage());
+        // Of another platform, for example: its loader is not there.
+        std::fs::write(program, "#!/not/there\n").unwrap();
+        std::fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+        assert!(check(tool).is_damage());
+    }
+    // Where nothing can be written, nothing is said about the tools.
+    std::fs::create_dir(set.home.join("probe")).unwrap();
+    for tool in Tool::ALL {
+        let e = check(tool);
+        assert!(matches!(e, ToolError::Io(_)) && !e.is_damage(), "{e:?}");
+    }
+    assert!(!ToolError::TimedOut.is_damage() && !ToolError::NotExecutable.is_damage());
+}
+
+#[test]
+fn one_version_is_deleted_and_room_is_looked_for() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path());
+    let old = install(&t, Tool::YtDlp);
+    fake.set(|b| b.yt_dlp = "2026.12.20".into());
+    let new = install(&t, Tool::YtDlp);
+    t.room_for(Tool::YtDlp, &new).unwrap();
+    t.delete(Tool::YtDlp, &old.version).unwrap();
+    t.delete(Tool::YtDlp, &old.version).unwrap();
+    assert!(t.delete(Tool::YtDlp, "..").is_err());
+    assert_eq!(inside(&dir.path().join("tools/yt_dlp")), ["2026.12.20"]);
+    fake.set(|b| b.huge = true);
+    let huge = t.latest(Tool::YtDlp, Channel::Stable, &|| false).unwrap();
+    assert!(matches!(t.room_for(Tool::YtDlp, &huge), Err(ToolError::DiskFull)));
+}
+
+#[test]
+fn asking_for_a_release_can_be_cancelled() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    let t = Tools::new("unused".into(), url, Some("".into()), None);
+    let start = Instant::now();
+    let cancelled = || start.elapsed() > Duration::from_millis(300);
+    let e = t.latest(Tool::YtDlp, Channel::Stable, &cancelled).unwrap_err();
+    assert!(matches!(e, ToolError::Cancelled));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(matches!(t.latest(Tool::YtDlp, Channel::Stable, &|| true), Err(ToolError::Cancelled)));
 }
 
 /// What a full disk does to the trash: it cannot be made. A file in its place has the same effect.

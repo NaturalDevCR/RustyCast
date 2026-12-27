@@ -13,7 +13,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -59,7 +59,8 @@ struct StoredTool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Kept {
     version: Version,
-    /// Why YouTube did not answer at its last test.
+    /// Why YouTube did not answer at its last test. Only known for yt-dlp and with the QuickJS in
+    /// use.
     youtube: Option<String>,
 }
 
@@ -191,6 +192,13 @@ impl StoredTool {
         Self { latest: Some(active.clone()), active, previous: None, waiting: None }
     }
 
+    /// Forgets a version that is not in use.
+    fn drop_kept(&mut self, name: &str) {
+        for kept in [&mut self.previous, &mut self.waiting] {
+            kept.take_if(|k| k.version.name == name);
+        }
+    }
+
     /// Everything that has to stay on the disk.
     fn versions(&self) -> impl Iterator<Item = &Version> {
         let kept = self.previous.iter().chain(&self.waiting).map(|k| &k.version);
@@ -204,29 +212,47 @@ impl Stored {
     fn switch(&mut self, tool: Tool, to: Kept) {
         let Some(t) = self.tools.get_mut(&tool) else { return };
         let version = std::mem::replace(&mut t.active, to.version);
-        // YouTube is not tested with another FFmpeg.
-        let youtube = match tool {
-            Tool::Ffmpeg => None,
-            _ => std::mem::replace(&mut self.youtube, to.youtube),
-        };
-        t.previous = Some(Kept { version, youtube });
+        t.previous = Some(Kept { version, youtube: None });
+        match tool {
+            Tool::YtDlp => {
+                let youtube = std::mem::replace(&mut self.youtube, to.youtube);
+                t.previous.iter_mut().for_each(|k| k.youtube.clone_from(&youtube));
+            }
+            Tool::Quickjs => self.forget_youtube(),
+            Tool::Ffmpeg => {}
+        }
+    }
+
+    /// With another QuickJS, the test of YouTube could end differently for every version of yt-dlp.
+    /// FFmpeg has no part in it.
+    fn forget_youtube(&mut self) {
+        self.youtube = None;
+        for t in self.tools.values_mut() {
+            t.previous.iter_mut().chain(&mut t.waiting).for_each(|k| k.youtube = None);
+        }
     }
 }
 
 impl Module {
-    pub fn new(config: &Config, store: &Store) -> Result<Self, StoreError> {
+    pub fn new(config: &Config, store: &Store) -> Self {
         let modules = config.modules_dir();
         let folder = modules.join("downloader");
         let unpacker = config.unpacker.clone();
-        let stored = store.setting(KEY)?.unwrap_or_default();
-        Ok(Self {
+        let stored = store.setting(KEY).map(Option::unwrap_or_default).unwrap_or_else(|e| {
+            tracing::error!("the state of the download module cannot be read: {e}");
+            // As installed, or everything would be deleted; without tools, it has to be repaired.
+            // The entry stays until something is changed: another version of the server may be able
+            // to read it.
+            Stored { installed: true, ..Stored::default() }
+        });
+        Self {
             tools: Tools::new(folder.join("tools"), config.releases.clone(), None, unpacker),
             cookies: Cookies::new(folder.join("cookies.txt")),
             modules,
             folder,
             turn: Mutex::default(),
             state: Mutex::new(State { stored, ..State::default() }),
-        })
+        }
     }
 
     /// Looks on the disk whether the tools and the cookies are there, so not for async workers.
@@ -240,7 +266,11 @@ impl Module {
         if self.condition(&state) != ModuleState::Ready {
             return Err(not_installed());
         }
-        self.toolbox(&state.stored).map_err(|_| not_installed())
+        self.toolbox(&state.stored).map_err(|e| match e {
+            ToolError::Io(e) => e.into(),
+            ToolError::DiskFull => std::io::Error::from(std::io::ErrorKind::StorageFull).into(),
+            _ => not_installed(),
+        })
     }
 
     /// To read them. They are changed with [`set_cookies`] and [`delete_cookies`].
@@ -254,8 +284,9 @@ impl Module {
     pub async fn finish(&self, limit: Duration) {
         let start = Instant::now();
         // Only tried: this is an async worker.
-        let idle =
-            || self.state.try_lock().is_ok_and(|s| s.job.is_none()) && self.turn.try_lock().is_ok();
+        let idle = || {
+            try_lock(&self.state).is_some_and(|s| s.job.is_none()) && try_lock(&self.turn).is_some()
+        };
         while !idle() && start.elapsed() < limit {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -267,8 +298,12 @@ impl Module {
             Some(Job::Uninstall) => ModuleState::Removing,
             _ if !s.stored.installed => ModuleState::NotInstalled,
             // With `state` held, so that nobody deletes the folder that this may create.
-            _ if s.broken || self.toolbox(&s.stored).is_err() => ModuleState::Broken,
-            _ => ModuleState::Ready,
+            _ if s.broken => ModuleState::Broken,
+            _ => match self.toolbox(&s.stored) {
+                // The tools are there, only that folder could not be made.
+                Ok(_) | Err(ToolError::Io(_) | ToolError::DiskFull) => ModuleState::Ready,
+                Err(_) => ModuleState::Broken,
+            },
         }
     }
 
@@ -333,11 +368,11 @@ impl Module {
         Ok(())
     }
 
-    /// Deletes the versions of a tool that are not remembered, and `except`.
-    fn keep_known(&self, tool: Tool, except: Option<&str>) {
+    /// Deletes the versions of a tool that are not remembered.
+    fn keep_known(&self, tool: Tool) {
         let known = lock(&self.state).stored.tools.get(&tool).cloned();
-        let names = known.iter().flat_map(StoredTool::versions).map(|v| v.name.as_str());
-        let names: Vec<&str> = names.filter(|n| Some(*n) != except).collect();
+        let names: Vec<&str> =
+            known.iter().flat_map(StoredTool::versions).map(|v| v.name.as_str()).collect();
         self.tools.keep(tool, &names);
     }
 
@@ -353,6 +388,15 @@ impl Module {
         // Fails if there is something else in it, which is fine.
         let _ = std::fs::remove_dir(&self.modules);
         Ok(())
+    }
+}
+
+/// `None` only while somebody else has it, not after a crash of whoever had it.
+fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -385,7 +429,8 @@ fn not_saved(e: StoreError) -> ToolError {
     ToolError::Io(std::io::Error::other(e))
 }
 
-/// Starts a job, whose progress arrives as events.
+/// Starts a job, whose progress arrives as events. Touches the disk and the database, so not for
+/// async workers.
 pub fn start(app: &Arc<App>, job: Job) -> ApiResult<()> {
     launch(app, job, false)
 }
@@ -395,7 +440,9 @@ pub fn daily(app: &Arc<App>) {
     let due = {
         let state = lock(&app.downloads.state);
         let recent = state.stored.checked_at.is_some_and(|at| (0..DAY).contains(&(now() - at)));
-        state.stored.installed && state.job.is_none() && !recent
+        // Without tools there is no news of them, and an entry that could not be read stays as it
+        // is until somebody decides.
+        !state.stored.tools.is_empty() && state.job.is_none() && !recent
     };
     // It fails if an administrator was faster, and then it is tried again later.
     if due {
@@ -469,7 +516,7 @@ fn perform(app: &App, job: Job) -> Result<(), ToolError> {
         Job::Update(tool) => {
             let result = update(app, tool);
             // Neither a version that does not work nor one that is too old stays.
-            app.downloads.keep_known(tool, None);
+            app.downloads.keep_known(tool);
             result
         }
         Job::Check => look_for_news(app),
@@ -477,9 +524,14 @@ fn perform(app: &App, job: Job) -> Result<(), ToolError> {
     }
 }
 
-/// Whether a tool has failed its check, and not just been stopped.
-fn failed(result: &Result<(), ToolError>) -> bool {
-    matches!(result, Err(e) if !matches!(e, ToolError::Cancelled))
+/// Whether a check has found a tool that does not work.
+fn damaged(result: &Result<(), ToolError>) -> bool {
+    result.as_ref().is_err_and(ToolError::is_damage)
+}
+
+/// Whether to tell the panel about a block: every one would be too much, but not the last.
+fn worth_telling(told: Option<Instant>, done: u64, total: u64) -> bool {
+    done == total || told.is_none_or(|at| at.elapsed() >= Duration::from_millis(500))
 }
 
 fn fetch(app: &App, tool: Tool, release: &Release) -> Result<Version, ToolError> {
@@ -487,8 +539,7 @@ fn fetch(app: &App, tool: Tool, release: &Release) -> Result<Version, ToolError>
     let mut told: Option<Instant> = None;
     let result = module.tools.install(tool, release, &|| app.is_stopping(), &mut |done, total| {
         lock(&module.state).work = Some(Work { tool: Some(tool), done, total });
-        // Every block would be too much for the panel.
-        if told.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+        if worth_telling(told, done, total) {
             told = Some(Instant::now());
             announce(app);
         }
@@ -540,40 +591,63 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
     let toolbox = |versions: &BTreeMap<Tool, Version>| {
         tools.toolbox(&|tool| versions.get(&tool).map(|v| v.name.clone()))
     };
-    let mut new = BTreeSet::new();
+    let cancelled = || app.is_stopping();
+    // Downloaded by this job, so nothing is lost if they are deleted.
+    let mut brought = BTreeSet::new();
     // First all that is missing, because each check needs all tools.
     for &tool in &needed {
         if let Entry::Vacant(entry) = versions.entry(tool) {
-            entry.insert(fetch(app, tool, &tools.latest(tool, channel)?)?);
-            new.insert(tool);
+            let release = tools.latest(tool, channel, &cancelled)?;
+            if !tools.has(tool, &release.version) {
+                brought.insert(tool);
+            }
+            entry.insert(fetch(app, tool, &release)?);
         }
     }
     for tool in Tool::ALL {
-        let mut result = check::basic(tool, &toolbox(&versions)?, &|| app.is_stopping());
-        if failed(&result) && needed.contains(&tool) && !new.contains(&tool) {
+        let mut result = check::basic(tool, &toolbox(&versions)?, &cancelled);
+        if damaged(&result) && needed.contains(&tool) && !brought.contains(&tool) {
             // Asked first: without an answer, nothing is deleted.
-            let release = tools.latest(tool, channel)?;
-            module.keep_known(tool, Some(&versions[&tool].name));
-            versions.insert(tool, fetch(app, tool, &release)?);
-            new.insert(tool);
-            result = check::basic(tool, &toolbox(&versions)?, &|| app.is_stopping());
+            let release = tools.latest(tool, channel, &cancelled)?;
+            // Twice if this release is there already and is damaged too.
+            while damaged(&result) && !brought.contains(&tool) {
+                if versions[&tool].name == release.version {
+                    // It is in the way, but it stays if nothing can take its place.
+                    tools.room_for(tool, &release)?;
+                    tools.delete(tool, &release.version)?;
+                }
+                if !tools.has(tool, &release.version) {
+                    brought.insert(tool);
+                }
+                versions.insert(tool, fetch(app, tool, &release)?);
+                result = check::basic(tool, &toolbox(&versions)?, &cancelled);
+            }
         }
-        if failed(&result) && new.contains(&tool) {
+        if damaged(&result)
+            && brought.contains(&tool)
             // Or the next attempt would take it for complete.
-            module.keep_known(tool, Some(&versions[&tool].name));
+            && let Err(e) = tools.delete(tool, &versions[&tool].name)
+        {
+            tracing::warn!("a version that does not work was not deleted: {e}");
         }
         result?;
     }
     // Not a reason to refuse. If the server stops, what works is kept all the same.
     let youtube = try_youtube(app, &toolbox(&versions)?);
     remember(app, |s| {
-        if !s.installed {
+        if !s.installed || s.tools.is_empty() {
             (s.installed, s.checked_at) = (true, Some(now()));
         }
-        if let Ok(refused) = youtube {
-            s.youtube = refused.as_ref().map(reason);
-        }
-        for (tool, version) in versions.into_iter().filter(|(tool, _)| new.contains(tool)) {
+        for (tool, version) in versions {
+            let same = s.tools.get(&tool).is_some_and(|t| t.active.name == version.name);
+            if same && !brought.contains(&tool) {
+                continue;
+            }
+            match tool {
+                Tool::YtDlp => s.youtube = None,
+                Tool::Quickjs => s.forget_youtube(),
+                Tool::Ffmpeg => {}
+            }
             match s.tools.entry(tool) {
                 Entry::Vacant(entry) => {
                     entry.insert(StoredTool::new(version));
@@ -581,18 +655,19 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
                 // The one that was in use is not worth returning to.
                 Entry::Occupied(mut entry) => {
                     let t = entry.get_mut();
-                    for kept in [&mut t.previous, &mut t.waiting] {
-                        kept.take_if(|k| k.version.name == version.name);
-                    }
+                    t.drop_kept(&version.name);
                     t.latest = Some(version.clone());
                     t.active = version;
                 }
             }
         }
+        if let Ok(refused) = youtube {
+            s.youtube = refused.as_ref().map(reason);
+        }
     })
     .map_err(not_saved)?;
     lock(&module.state).broken = false;
-    needed.into_iter().for_each(|tool| module.keep_known(tool, None));
+    needed.into_iter().for_each(|tool| module.keep_known(tool));
     Ok(())
 }
 
@@ -610,7 +685,7 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     let mut stored = module.stored();
     // If another tool is missing, the new version could not be tested.
     module.toolbox(&stored)?;
-    let release = module.tools.latest(tool, stored.channel)?;
+    let release = module.tools.latest(tool, stored.channel, &|| app.is_stopping())?;
     let new = Version::from(&release);
     let known = |s: &mut Stored, edit: &dyn Fn(&mut StoredTool)| {
         s.tools.get_mut(&tool).into_iter().for_each(edit);
@@ -623,11 +698,9 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     known(&mut stored, &|t| t.active = new.clone());
     let set = module.toolbox(&stored)?;
     let result = check::basic(tool, &set, &|| app.is_stopping());
-    if failed(&result) {
-        let waited = |t: &mut StoredTool| {
-            t.waiting.take_if(|k| k.version.name == new.name);
-        };
-        remember(app, |s| known(s, &waited)).map_err(not_saved)?;
+    if damaged(&result) {
+        // So that it is deleted, and the next attempt downloads it again.
+        remember(app, |s| known(s, &|t| t.drop_kept(&new.name))).map_err(not_saved)?;
     }
     result?;
     let refused = if tool == Tool::Ffmpeg { None } else { try_youtube(app, &set)? };
@@ -638,7 +711,8 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
         })
         .map_err(not_saved);
     };
-    let waiting = Kept { version: new.clone(), youtube: Some(reason(&e)) };
+    let youtube = (tool == Tool::YtDlp).then(|| reason(&e));
+    let waiting = Kept { version: new.clone(), youtube };
     remember(app, |s| {
         known(s, &|t| {
             // It can be the one before, after returning to an older one.
@@ -656,11 +730,9 @@ fn look_for_news(app: &App) -> Result<(), ToolError> {
     let mut result = Ok(());
     let mut found = Vec::new();
     for tool in module.tools.needed() {
-        if app.is_stopping() {
-            return Err(ToolError::Cancelled);
-        }
-        match module.tools.latest(tool, channel) {
+        match module.tools.latest(tool, channel, &|| app.is_stopping()) {
             Ok(release) => found.push((tool, Version::from(&release))),
+            Err(ToolError::Cancelled) => return Err(ToolError::Cancelled),
             // The others may answer.
             Err(e) => result = result.and(Err(e)),
         }
@@ -685,20 +757,14 @@ fn test_cookies(app: &App) -> Result<(), ToolError> {
     let copy = module.cookies.copy_for(Site::Youtube, &set.home)?;
     let copy = copy.ok_or_else(|| ToolError::Test("there are no cookies of YouTube".into()))?;
     let result = check::youtube_login(&set, &copy, &|| app.is_stopping());
-    let youtube = match &result {
-        Ok(()) => CookieState::Accepted,
-        Err(ToolError::Test(_)) => CookieState::Rejected,
-        // Says nothing about the cookies.
-        Err(_) => return result,
-    };
+    // An error says nothing about the cookies.
+    let accepted = result?;
     // Only after a run that ended well. The old ones may still work if this fails.
-    if result.is_ok()
-        && let Err(e) = copy.keep()
-    {
+    if accepted && let Err(e) = copy.keep() {
         tracing::warn!("renewed cookies were not saved: {e}");
     }
-    remember(app, |s| s.cookies.youtube = youtube).map_err(not_saved)?;
-    result
+    let youtube = if accepted { CookieState::Accepted } else { CookieState::Rejected };
+    remember(app, |s| s.cookies.youtube = youtube).map_err(not_saved)
 }
 
 /// The database comes last: until everything is gone, this can be tried again.
@@ -721,24 +787,24 @@ fn change_now(app: &App, work: impl FnOnce(&Module) -> ApiResult<()>) -> ApiResu
         if !state.stored.installed {
             return Err(not_installed());
         }
-        match module.turn.try_lock() {
-            Ok(turn) => turn,
-            Err(TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(busy()),
-        }
+        try_lock(&module.turn).ok_or_else(busy)?
     };
     let result = work(module);
+    if result.is_ok() {
+        lock(&module.state).problem = None;
+    }
     drop(turn);
     announce(app);
     result
 }
 
-/// Returns to the version before.
+/// Returns to the version before. Touches the disk and the database, so not for async workers.
 pub fn rollback(app: &App, tool: Tool) -> ApiResult<()> {
     use_kept(app, tool, |t| &mut t.previous)
 }
 
-/// Uses a version although YouTube did not work with it.
+/// Uses a version although YouTube did not work with it. Touches the disk and the database, so not
+/// for async workers.
 pub fn accept(app: &App, tool: Tool) -> ApiResult<()> {
     use_kept(app, tool, |t| &mut t.waiting)
 }
@@ -757,12 +823,13 @@ fn use_kept(
             take(s);
             s.switch(tool, to);
         })?;
-        module.keep_known(tool, None);
+        module.keep_known(tool);
         Ok(())
     })
 }
 
-/// Which versions of yt-dlp are offered from now on. The one in use stays.
+/// Which versions of yt-dlp are offered from now on. The one in use stays. Touches the disk and the
+/// database, so not for async workers.
 pub fn set_channel(app: &App, channel: Channel) -> ApiResult<()> {
     change_now(app, |_| {
         remember(app, |s| {
@@ -776,7 +843,8 @@ pub fn set_channel(app: &App, channel: Channel) -> ApiResult<()> {
     })
 }
 
-/// Replaces the cookies with those of a file in Netscape format.
+/// Replaces the cookies with those of a file in Netscape format. Touches the disk and the database,
+/// so not for async workers.
 pub fn set_cookies(app: &App, text: &str) -> ApiResult<()> {
     change_now(app, |module| {
         module.cookies.save(text).map_err(|e| match e {
@@ -799,6 +867,7 @@ pub fn set_cookies(app: &App, text: &str) -> ApiResult<()> {
     })
 }
 
+/// Touches the disk and the database, so not for async workers.
 pub fn delete_cookies(app: &App) -> ApiResult<()> {
     change_now(app, |module| {
         module.cookies.remove()?;
@@ -841,16 +910,24 @@ fn put_in_order(app: &App) {
     module.tools.tidy();
     cookies::tidy(&module.tools.home());
     // An update was interrupted before its version was remembered.
-    stored.tools.keys().for_each(|tool| module.keep_known(*tool, None));
-    let result = module.toolbox(&stored).and_then(|set| {
-        Tool::ALL.into_iter().try_for_each(|tool| check::basic(tool, &set, &|| app.is_stopping()))
-    });
-    if failed(&result) {
-        if let Err(e) = result {
-            tracing::warn!("the download module has to be repaired: {e}");
+    stored.tools.keys().for_each(|tool| module.keep_known(*tool));
+    let set = match module.toolbox(&stored) {
+        Ok(set) => set,
+        // If something is missing, every look at the state finds that out.
+        Err(e) => return tracing::warn!("the download module was not checked: {e}"),
+    };
+    for tool in Tool::ALL {
+        match check::basic(tool, &set, &|| app.is_stopping()) {
+            Ok(()) => {}
+            Err(ToolError::Cancelled) => return,
+            Err(e) if e.is_damage() => {
+                tracing::warn!("{} has to be repaired: {e}", tool.name());
+                lock(&module.state).broken = true;
+                announce(app);
+            }
+            // The machine has a problem, which says nothing about the tool.
+            Err(e) => tracing::warn!("{} could not be checked: {e}", tool.name()),
         }
-        lock(&module.state).broken = true;
-        announce(app);
     }
 }
 
@@ -899,7 +976,42 @@ mod tests {
         assert_eq!((&t.active.name[..], &before.version.name[..]), ("2", "1"));
         s.switch(Tool::YtDlp, before);
         assert_eq!(s.youtube.as_deref(), Some("old"));
+        // It has no part in the test.
         s.switch(Tool::Ffmpeg, Kept { version: version("2", 1), youtube: None });
         assert_eq!(s.youtube.as_deref(), Some("old"));
+        // Another QuickJS could give another result, with every version of yt-dlp.
+        s.tools.insert(Tool::Quickjs, StoredTool::new(version("1", 0)));
+        s.tools.get_mut(&Tool::YtDlp).unwrap().previous.as_mut().unwrap().youtube =
+            Some("other".into());
+        s.switch(Tool::Quickjs, Kept { version: version("2", 1), youtube: Some("x".into()) });
+        assert_eq!(s.youtube, None);
+        assert_eq!(s.tools[&Tool::YtDlp].previous.as_ref().unwrap().youtube, None);
+        assert_eq!(s.tools[&Tool::Quickjs].previous.as_ref().unwrap().youtube, None);
+    }
+
+    #[test]
+    fn the_end_of_a_download_is_always_told() {
+        let just_now = Some(Instant::now());
+        assert!(worth_telling(None, 1, 10));
+        assert!(!worth_telling(just_now, 5, 10));
+        assert!(worth_telling(just_now, 10, 10));
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_count_as_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(Config::load(dir.path(), |_| None).unwrap()).unwrap();
+        for poison in [true, false] {
+            let crash = catch_unwind(AssertUnwindSafe(|| {
+                let _state = poison.then(|| lock(&app.downloads.state));
+                let _turn = (!poison).then(|| lock(&app.downloads.turn));
+                panic!("on purpose");
+            }));
+            assert!(crash.is_err());
+        }
+        let start = Instant::now();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(app.downloads.finish(Duration::from_secs(5)));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

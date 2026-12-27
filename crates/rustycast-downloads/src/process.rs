@@ -3,7 +3,7 @@
 //! is not followed, and nothing here runs if the server itself is killed.
 
 use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -40,6 +40,9 @@ pub enum ProcessError {
     Failed { code: Option<i32>, stderr: String },
     #[error("it took too long")]
     TimedOut,
+    /// With SIGKILL, usually by the kernel when there is not enough memory.
+    #[error("the system stopped it, perhaps because there is not enough memory")]
+    Killed,
     #[error("cancelled")]
     Cancelled,
     #[error("it wrote too much")]
@@ -264,6 +267,8 @@ pub fn run(
                 let stderr = text(stderr);
                 return if status.success() {
                     Ok(Output { stdout, stderr })
+                } else if status.signal() == Some(Signal::KILL.as_raw()) {
+                    Err(ProcessError::Killed)
                 } else {
                     Err(ProcessError::Failed { code: status.code(), stderr })
                 };
@@ -344,6 +349,16 @@ mod tests {
         assert!(
             matches!(e, ProcessError::Failed { code: Some(3), ref stderr } if stderr == "broken\n")
         );
+    }
+
+    #[test]
+    fn a_program_that_was_killed_is_told_from_one_that_crashed() {
+        let end = |signal| {
+            let script = format!("echo why >&2; kill -{signal} $$");
+            run(sh(&script), LIMITS, &|| false, &mut |_| {}).unwrap_err()
+        };
+        assert!(matches!(end("KILL"), ProcessError::Killed));
+        assert!(matches!(end("SEGV"), ProcessError::Failed { code: None, .. }));
     }
 
     #[test]

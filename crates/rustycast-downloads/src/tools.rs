@@ -183,7 +183,7 @@ fn delete_tool(tool: Tool, folder: &Path) -> std::io::Result<()> {
     clear(folder)
 }
 
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
@@ -207,14 +207,21 @@ fn unpacking_failed(e: ProcessError) -> ToolError {
                 ToolError::Io(std::io::Error::other(line))
             }
         }
-        // A signal ended it. Which one is not known here.
-        ProcessError::Failed { code: None, .. } => ToolError::Archive(
+        // A signal ended it. A library can also react to a lack of memory with one of its own.
+        ProcessError::Killed | ProcessError::Failed { code: None, .. } => ToolError::Archive(
             "unpacking was stopped, perhaps because there is not enough memory".into(),
         ),
         ProcessError::Failed { .. } => ToolError::Archive(format!("the unpacker failed: {e}")),
         ProcessError::Start(_) | ProcessError::Wait(_) | ProcessError::Cancelled => e.into(),
         e => ToolError::Archive(e.to_string()),
     }
+}
+
+/// The file of a release for this platform.
+fn find_asset(tool: Tool, release: &Release) -> Result<&Asset, ToolError> {
+    let (name, _) = tool.asset().ok_or(ToolError::Unsupported)?;
+    let asset = release.assets.iter().find(|a| a.name == name);
+    asset.ok_or_else(|| ToolError::Download(format!("{name} is missing")))
 }
 
 /// FFmpeg and ffprobe in the same folder of the search path.
@@ -264,8 +271,8 @@ impl Tools {
     ///
     /// A version that is there and complete is left as it is: all its programs, and for yt-dlp a
     /// folder `_internal` with something in it. Damage deeper inside that folder is not seen here.
-    /// Whoever finds that the check of a version fails has to delete it, with `keep` with the
-    /// versions that still work, before installing it again.
+    /// Whoever finds that the check of a version fails has to [`delete`](Self::delete) it before
+    /// installing it again.
     pub fn install(
         &self,
         tool: Tool,
@@ -273,12 +280,8 @@ impl Tools {
         cancelled: Cancelled,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), ToolError> {
-        let (name, program) = tool.asset().ok_or(ToolError::Unsupported)?;
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| a.name == name)
-            .ok_or_else(|| ToolError::Download(format!("{name} is missing")))?;
+        let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
+        let asset = find_asset(tool, release)?;
         let target = self.folder(tool, &release.version)?;
         let _one = self.lock();
         // What an interrupted installation or deletion left goes first.
@@ -302,6 +305,21 @@ impl Tools {
         result
     }
 
+    /// Whether there is enough space to install a release. What could be deleted for it does not
+    /// count.
+    pub fn room_for(&self, tool: Tool, release: &Release) -> Result<(), ToolError> {
+        self.room(find_asset(tool, release)?)
+    }
+
+    fn room(&self, asset: &Asset) -> Result<(), ToolError> {
+        let stat = rustix::fs::statvfs(&self.root).map_err(std::io::Error::from)?;
+        let needed = asset.size.saturating_mul(GROWTH).saturating_add(RESERVE);
+        if stat.f_bavail.saturating_mul(stat.f_frsize) < needed {
+            return Err(ToolError::DiskFull);
+        }
+        Ok(())
+    }
+
     fn build(
         &self,
         tool: Tool,
@@ -311,11 +329,7 @@ impl Tools {
         cancelled: Cancelled,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), ToolError> {
-        let stat = rustix::fs::statvfs(work).map_err(std::io::Error::from)?;
-        let needed = asset.size.saturating_mul(GROWTH).saturating_add(RESERVE);
-        if stat.f_bavail.saturating_mul(stat.f_frsize) < needed {
-            return Err(ToolError::DiskFull);
-        }
+        self.room(asset)?;
         let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
         let file = work.join(&asset.name);
         fetch(asset, &file, cancelled, progress)?;
@@ -436,8 +450,30 @@ impl Tools {
         Tool::ALL.into_iter().filter(|t| *t != Tool::Ffmpeg || self.system.is_none()).collect()
     }
 
-    pub fn latest(&self, tool: Tool, channel: Channel) -> Result<Release, ToolError> {
-        release::latest(&self.origin, tool.release(channel))
+    pub fn latest(
+        &self,
+        tool: Tool,
+        channel: Channel,
+        cancelled: Cancelled,
+    ) -> Result<Release, ToolError> {
+        release::latest_unless(cancelled, &self.origin, tool.release(channel))
+    }
+
+    /// Deletes one version. It may be gone already.
+    ///
+    /// Waits for a running installation, which can take many minutes: cancel it first, and do not
+    /// call this on an async worker.
+    pub fn delete(&self, tool: Tool, version: &str) -> Result<(), ToolError> {
+        let version = self.folder(tool, version)?;
+        let _one = self.lock();
+        if self.is_link(tool) {
+            return Err(std::io::Error::other("the folder of the tool is a link").into());
+        }
+        if version.symlink_metadata().is_ok() {
+            self.take_away(tool, &version)?;
+            let _ = clear(&self.root.join("trash"));
+        }
+        Ok(())
     }
 
     /// Deletes all versions of a tool except these. What cannot be deleted may stay, but may no

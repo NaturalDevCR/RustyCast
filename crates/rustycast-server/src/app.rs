@@ -244,7 +244,7 @@ impl App {
         let settings = store.setting("server")?.unwrap_or_default();
         let active = Active::new(settings)?;
         let geo = GeoIp::new(config.data_dir.join("country.mmdb"));
-        let downloads = Module::new(&config, &store)?;
+        let downloads = Module::new(&config, &store);
         Ok(Arc::new(Self {
             store,
             server_id,

@@ -34,7 +34,10 @@ struct Server {
 }
 
 fn open(dir: &Path, fake: &Fake) -> Arc<App> {
-    let url = fake.url();
+    open_at(dir, fake.url())
+}
+
+fn open_at(dir: &Path, url: String) -> Arc<App> {
     let env = |name: &str| (name == "RUSTYCAST_RELEASES_URL").then(|| url.clone());
     App::new(Config::load(dir, env).unwrap()).unwrap()
 }
@@ -223,8 +226,11 @@ fn everybody_is_told_what_happens() {
         seen.last().is_some_and(|m| !m.busy)
     });
     assert!(seen[0].busy && seen[0].state == ModuleState::Installing);
-    let loading = |t| seen.iter().filter_map(|m| m.work.as_ref()).any(|w| w.tool == Some(t));
-    assert!(loading(Tool::YtDlp) && loading(Tool::Quickjs));
+    let complete = |t| {
+        let mut work = seen.iter().filter_map(|m| m.work.as_ref());
+        work.any(|w| w.tool == Some(t) && w.done == w.total)
+    };
+    assert!(complete(Tool::YtDlp) && complete(Tool::Quickjs));
     let last = seen.last().unwrap();
     assert!(last.state == ModuleState::Ready && last.work.is_none());
 }
@@ -282,12 +288,14 @@ fn a_broken_update_deletes_only_itself() {
     assert_eq!(s.versions(), [NEW, "2026.12.22"]);
     assert_eq!(s.problem(), None);
 
-    // The version before is newer now. It is damaged, but only the newer one could replace it.
+    // The version before is newer now, and damaged. It goes, so that it can be downloaded again.
     rollback(&s.app, Tool::YtDlp).unwrap();
     s.damage("2026.12.22");
     let status = s.run(Job::Update(Tool::YtDlp));
-    assert_eq!(three(&status), [Some(NEW), Some("2026.12.22"), None]);
-    assert_eq!((s.versions().len(), s.problem()), (2, Some("test")));
+    assert_eq!(three(&status), [Some(NEW), None, None]);
+    assert_eq!((s.versions(), s.problem()), (vec![NEW.to_owned()], Some("test")));
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!(three(&status), [Some("2026.12.22"), Some(NEW), None]);
 }
 
 #[test]
@@ -369,14 +377,14 @@ fn the_daily_check_is_quiet() {
     let requests = s.fake.requests();
     daily(&s.app);
     assert!(!s.status().busy, "it was checked during the installation");
-    s.fake.set(|b| (b.yt_dlp, b.starts) = (NEW.into(), false));
-    s.run(Job::Update(Tool::YtDlp));
-    assert_eq!(s.problem(), Some("test"));
 
     // What is known about another channel does not count, so it is due at once.
     set_channel(&s.app, Channel::Nightly).unwrap();
     set_channel(&s.app, Channel::Stable).unwrap();
     assert_eq!((yt_dlp(&s.status()).update.as_ref(), s.status().checked_at), (None, None));
+    s.fake.set(|b| (b.yt_dlp, b.starts) = (NEW.into(), false));
+    s.run(Job::Update(Tool::YtDlp));
+    assert_eq!(s.problem(), Some("test"));
     // A release that cannot be read.
     s.fake.set(|b| b.yt_dlp = "2026.12.99".into());
     let before = s.fake.requests();
@@ -502,7 +510,22 @@ fn cookies_are_tested_and_never_shown() {
     set_cookies(&s.app, &COOKIES.replace("LOGIN_INFO", "PREF")).unwrap();
     assert_eq!(s.status().cookies.youtube, CookieState::Untested);
     let status = s.run(Job::TestCookies);
+    assert_eq!((status.cookies.youtube, s.problem()), (CookieState::Rejected, None));
+
+    // Another failure says nothing about them. Nothing that yt-dlp writes is shown.
+    s.replace(OLD, "echo 'ERROR: Unable to download, top-secret' >&2; exit 1");
+    let status = s.run(Job::TestCookies);
     assert_eq!((status.cookies.youtube, s.problem()), (CookieState::Rejected, Some("test")));
+    assert!(!serde_json::to_string(&status).unwrap().contains("top-secret"));
+    set_cookies(&s.app, &COOKIES.replace("LOGIN_INFO", "PREF")).unwrap();
+    // A successful change also clears an old problem.
+    assert_eq!(s.problem(), None);
+    let status = s.run(Job::TestCookies);
+    assert_eq!((status.cookies.youtube, s.problem()), (CookieState::Untested, Some("test")));
+    // yt-dlp can go on after a refusal.
+    s.replace(OLD, "echo 'WARNING: the cookies are no longer VALID.' >&2; echo later >&2");
+    let status = s.run(Job::TestCookies);
+    assert_eq!((status.cookies.youtube, s.problem()), (CookieState::Rejected, None));
 
     // What the database says does not matter without the file.
     let text = std::fs::read(&file).unwrap();
@@ -538,6 +561,95 @@ fn a_backup_brings_no_tools_and_no_cookies() {
     assert!(status.cookies.sites.is_empty() && status.cookies.youtube == CookieState::Untested);
     let status = other.run(Job::Install);
     assert_eq!((status.state, other.problem()), (ModuleState::Ready, None));
+}
+
+#[test]
+fn problems_of_the_machine_are_not_damage() {
+    let s = Server::installed();
+    let broken = "echo 'Could not write: No space left on device' >&2; exit 1";
+    for (script, code) in [(broken, "disk_full"), ("kill -KILL $$", "killed")] {
+        s.replace(OLD, script);
+        s.recover();
+        assert_eq!(s.status().state, ModuleState::Ready, "{code}");
+        assert!(s.app.downloads.ready().is_ok());
+        let requests = s.fake.requests();
+        let status = s.run(Job::Install);
+        assert_eq!((status.state, s.problem()), (ModuleState::Ready, Some(code)));
+        assert_eq!((s.versions(), s.fake.requests()), (vec![OLD.to_owned()], requests));
+    }
+
+    // It is damaged, but where nothing can be written, nothing can be judged.
+    s.damage(OLD);
+    let blocked = s.home().join("probe");
+    std::fs::create_dir_all(&blocked).unwrap();
+    s.recover();
+    assert_eq!(s.status().state, ModuleState::Ready);
+    assert_eq!((s.run(Job::Install).state, s.problem()), (ModuleState::Ready, Some("io")));
+    assert_eq!(s.versions(), [OLD]);
+    std::fs::remove_dir(&blocked).unwrap();
+    s.recover();
+    assert_eq!(s.status().state, ModuleState::Broken);
+
+    // Without room for another one, the damaged one stays.
+    s.fake.set(|b| b.huge = true);
+    assert_eq!((s.run(Job::Install).state, s.problem()), (ModuleState::Broken, Some("disk_full")));
+    assert_eq!(s.versions(), [OLD]);
+    s.fake.set(|b| b.huge = false);
+    assert_eq!((s.run(Job::Install).state, s.problem()), (ModuleState::Ready, None));
+}
+
+#[test]
+fn a_waiting_version_stays_if_the_machine_has_a_problem() {
+    let s = Server::installed();
+    s.fake.set(|b| (b.yt_dlp, b.youtube) = (NEW.into(), false));
+    s.run(Job::Update(Tool::YtDlp));
+    s.replace(NEW, "kill -KILL $$");
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(OLD), None, Some(NEW)], Some("killed")));
+}
+
+#[test]
+fn a_repair_replaces_a_damaged_version_that_was_waiting() {
+    let s = Server::installed();
+    s.fake.set(|b| (b.yt_dlp, b.youtube) = (NEW.into(), false));
+    s.run(Job::Update(Tool::YtDlp));
+    s.damage(OLD);
+    s.damage(NEW);
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
+    assert_eq!((three(&status), s.versions()), ([Some(NEW), None, None], vec![NEW.to_owned()]));
+}
+
+#[test]
+fn an_unreadable_entry_deletes_nothing() {
+    let s = Server::installed();
+    set_cookies(&s.app, COOKIES).unwrap();
+    s.fake.set(|b| b.yt_dlp = NEW.into());
+    s.run(Job::Update(Tool::YtDlp));
+    s.app.store.set_setting("downloader", &"from another version").unwrap();
+    let s = s.restart();
+    let requests = s.fake.requests();
+    s.recover();
+    daily(&s.app);
+    assert_eq!((s.idle().state, s.fake.requests()), (ModuleState::Broken, requests));
+    assert_eq!(s.versions(), [OLD, NEW]);
+    let kept: Option<String> = s.app.store.setting("downloader").unwrap();
+    assert_eq!(kept.unwrap(), "from another version", "another version may still read it");
+
+    // A repair that fails deletes only what it has brought.
+    s.fake.set(|b| (b.yt_dlp, b.starts) = ("2026.12.21".into(), false));
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Broken, Some("test")));
+    assert_eq!(s.versions(), [OLD, NEW]);
+
+    // What is there is not taken for new: it can be replaced at once if it is damaged.
+    s.damage(NEW);
+    s.fake.set(|b| (b.yt_dlp, b.starts) = (NEW.into(), true));
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
+    assert_eq!(three(&status), [Some(NEW), None, None]);
+    assert!(status.cookies.sites[0].logged_in);
+    assert_eq!(s.restart().status().state, ModuleState::Ready);
 }
 
 /// The processes of a group that are running. One that has ended may still wait to be collected.
@@ -579,6 +691,22 @@ fn stopping_the_server_ends_a_job_and_its_programs() {
     let s = s.restart();
     s.recover();
     assert_eq!(s.status().state, ModuleState::Ready);
+}
+
+#[test]
+fn an_answer_that_does_not_come_does_not_hold_up_the_end() {
+    // Accepts connections and says nothing.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = open_at(dir.path(), format!("http://{}", silent.local_addr().unwrap()));
+    start(&app, Job::Install).unwrap();
+    let _connection = silent.accept().unwrap();
+    let begin = Instant::now();
+    app.stopping.store(true, Ordering::Release);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(app.downloads.finish(Duration::from_secs(5)));
+    assert!(!app.downloads.status().busy);
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
 }
 
 #[test]

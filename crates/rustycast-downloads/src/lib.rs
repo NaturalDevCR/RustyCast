@@ -26,6 +26,10 @@ pub enum ToolError {
     NotExecutable,
     #[error("the test failed: {0}")]
     Test(String),
+    #[error("a program took too long")]
+    TimedOut,
+    #[error("the system stopped a program, perhaps because there is not enough memory")]
+    Killed,
     #[error("this platform is not supported")]
     Unsupported,
     #[error("cancelled")]
@@ -44,10 +48,18 @@ impl ToolError {
             Self::DiskFull => "disk_full",
             Self::NotExecutable => "not_executable",
             Self::Test(_) => "test",
+            Self::TimedOut => "timeout",
+            Self::Killed => "killed",
             Self::Unsupported => "unsupported",
             Self::Cancelled => "cancelled",
             Self::Io(_) => "io",
         }
+    }
+
+    /// Whether a check that ended like this found a tool that does not work. Everything else has to
+    /// do with the machine or the moment, and is no reason to replace the tool.
+    pub fn is_damage(&self) -> bool {
+        matches!(self, Self::Test(_))
     }
 }
 
@@ -69,6 +81,8 @@ impl From<process::ProcessError> for ToolError {
             P::Start(e) => Self::Io(e),
             P::Wait(e) => Self::Io(e),
             P::Cancelled => Self::Cancelled,
+            P::TimedOut => Self::TimedOut,
+            P::Killed => Self::Killed,
             e => Self::Test(e.to_string()),
         }
     }

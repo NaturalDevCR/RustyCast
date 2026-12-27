@@ -14,7 +14,7 @@ use crate::process::Cancelled;
 const MAX_SIZE: u64 = 400 << 20;
 /// Longest time without data.
 const SILENCE: Duration = Duration::from_secs(60);
-/// How often a download asks whether it is cancelled.
+/// How often a request asks whether it is cancelled.
 const STEP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug)]
@@ -108,6 +108,33 @@ pub fn latest(origin: &str, release: &str) -> Result<Release, ToolError> {
     let body = response.body_mut().with_config().limit(8 << 20);
     let text = body.read_to_string().map_err(|e| refused(&url, None, e))?;
     parse(origin, &text)
+}
+
+/// [`latest`] that can be given up: a server that does not answer must not hold up the caller. The
+/// request ends on a thread of its own, at the latest with its time limit.
+pub(crate) fn latest_unless(
+    cancelled: Cancelled,
+    origin: &str,
+    release: &'static str,
+) -> Result<Release, ToolError> {
+    if cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let (to, answer) = sync_channel(1);
+    let origin = origin.to_owned();
+    std::thread::Builder::new().spawn(move || {
+        let _ = to.send(latest(&origin, release));
+    })?;
+    loop {
+        match answer.recv_timeout(STEP) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) if cancelled() => return Err(ToolError::Cancelled),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(failed("the request stopped unexpectedly"));
+            }
+        }
+    }
 }
 
 fn parse(origin: &str, text: &str) -> Result<Release, ToolError> {

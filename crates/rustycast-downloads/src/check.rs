@@ -1,18 +1,31 @@
 //! Finds out whether tools work before they are used.
 
+use std::io::{ErrorKind, Write};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
+
+use rustix::io::Errno;
 
 use crate::ToolError;
 use crate::cookies::CookieCopy;
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
-use crate::tools::{Tool, Toolbox};
+use crate::tools::{Tool, Toolbox, is_program};
 
 /// The first video of YouTube, which has always been there.
 const VIDEO: &str = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
 const QUICK: Limits = Limits { total: Duration::from_secs(60), silence: Duration::from_secs(60) };
 const ONLINE: Limits =
     Limits { total: Duration::from_secs(180), silence: Duration::from_secs(120) };
+/// What yt-dlp writes, in lower case, when YouTube does not accept the cookies, and whether that
+/// counts even if it goes on and succeeds.
+const REFUSED: [(&str, bool); 4] = [
+    ("login details are needed", true),
+    ("cookies are no longer valid", true),
+    // YouTube says this about the private list of somebody who is not logged in.
+    ("the playlist does not exist", false),
+    ("login required", false),
+];
 
 /// Whether yt-dlp says in this line that it went on without QuickJS. These are only warnings for
 /// it. See also `deploy/linux/check-tools.sh`.
@@ -41,25 +54,60 @@ pub fn yt_dlp(tools: &Toolbox) -> Command {
     c
 }
 
+/// Fails if nothing can be written where the tools run. They would fail too, and not always say why.
+fn writable(home: &Path) -> std::io::Result<()> {
+    let probe = home.join("probe");
+    let mut file = std::fs::File::create(&probe)?;
+    let done = file.write_all(&[1; 64 << 10]).and_then(|()| file.sync_all());
+    done.and(std::fs::remove_file(&probe))
+}
+
+/// What the failure of a program in a check means, once it is known that its folder can be written.
+fn verdict(program: &Path, e: ProcessError) -> ToolError {
+    let damaged = match &e {
+        ProcessError::Failed { stderr, .. } => {
+            let full = ["No space left on device", "Disk quota exceeded", "Disc quota exceeded"];
+            if full.iter().any(|text| stderr.contains(text)) {
+                return ToolError::DiskFull;
+            }
+            true
+        }
+        // Not a program for this platform, or not a whole one.
+        ProcessError::Start(why) => match why.kind() {
+            ErrorKind::NotFound => true,
+            // Otherwise the folder does not allow programs.
+            ErrorKind::PermissionDenied => !is_program(program),
+            _ => why.raw_os_error() == Some(Errno::NOEXEC.raw_os_error()),
+        },
+        _ => false,
+    };
+    if damaged { ToolError::Test(e.to_string()) } else { e.into() }
+}
+
+/// Whether a tool works at all. Only an error that [is damage](ToolError::is_damage) speaks against
+/// the tool.
 pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
-    let quick = |c: Command| run(c, QUICK, cancelled, &mut |_| {});
+    writable(&tools.home)?;
+    let quick = |program: &Path, c: Command| {
+        run(c, QUICK, cancelled, &mut |_| {}).map_err(|e| verdict(program, e))
+    };
     match tool {
         Tool::YtDlp => {
             let mut c = yt_dlp(tools);
             c.arg("--version");
-            if quick(c)?.stdout.trim().is_empty() {
+            if quick(&tools.yt_dlp, c)?.stdout.trim().is_empty() {
                 return Err(ToolError::Test("yt-dlp does not tell its version".into()));
             }
         }
         Tool::Ffmpeg => {
             let mut c = command(&tools.ffprobe, &tools.home);
             c.arg("-version");
-            quick(c)?;
+            quick(&tools.ffprobe, c)?;
             let out = tools.home.join("tone.opus");
             let mut c = command(&tools.ffmpeg, &tools.home);
             c.args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"]);
             c.args(["-c:a", "libopus"]).arg(&out);
-            let done = quick(c);
+            let done = quick(&tools.ffmpeg, c);
             let size = std::fs::metadata(&out).map_or(0, |m| m.len());
             let _ = std::fs::remove_file(&out);
             done?;
@@ -72,7 +120,7 @@ pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), To
             std::fs::write(&script, "console.log(6 * 7)")?;
             let mut c = command(&tools.quickjs, &tools.home);
             c.arg(&script);
-            let done = quick(c);
+            let done = quick(&tools.quickjs, c);
             let _ = std::fs::remove_file(&script);
             if done?.stdout.trim() != "42" {
                 return Err(ToolError::Test("QuickJS does not calculate correctly".into()));
@@ -80,6 +128,15 @@ pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), To
         }
     }
     Ok(())
+}
+
+/// Whether yt-dlp says that it cannot read the cookies. It quotes them then.
+fn unreadable(message: &str) -> bool {
+    message.contains("cookies file") || message.contains("cookie file entry")
+}
+
+fn cookies_not_read() -> ToolError {
+    ToolError::Test("yt-dlp could not read the cookies".into())
 }
 
 /// The error of a run of yt-dlp with `--cookies`, safe to show and to log. When yt-dlp cannot read
@@ -91,8 +148,8 @@ pub fn failed_with_cookies(error: ProcessError) -> ToolError {
     const LONGEST: usize = 2000;
     if matches!(error, ProcessError::Failed { .. }) {
         let line = error.to_string().to_ascii_lowercase();
-        if line.contains("cookies file") || line.contains("cookie file entry") {
-            return ToolError::Test("yt-dlp could not read the cookies".into());
+        if unreadable(&line) {
+            return cookies_not_read();
         }
         if line.len() > LONGEST {
             let message = "yt-dlp failed with a message that is too long to show";
@@ -102,17 +159,32 @@ pub fn failed_with_cookies(error: ProcessError) -> ToolError {
     error.into()
 }
 
-/// Whether YouTube accepts the cookies: only somebody who is logged in has this list.
+/// Whether YouTube accepts the cookies: only somebody who is logged in has this list. An error says
+/// nothing about them, and never quotes yt-dlp.
 pub fn youtube_login(
     tools: &Toolbox,
     cookies: &CookieCopy,
     cancelled: Cancelled,
-) -> Result<(), ToolError> {
+) -> Result<bool, ToolError> {
     let mut c = yt_dlp(tools);
     c.arg("--cookies").arg(cookies.path());
     c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
-    run(c, ONLINE, cancelled, &mut |_| {}).map_err(failed_with_cookies)?;
-    Ok(())
+    let (succeeded, stderr) = match run(c, ONLINE, cancelled, &mut |_| {}) {
+        Ok(out) => (true, out.stderr),
+        Err(ProcessError::Failed { stderr, .. }) => (false, stderr),
+        Err(e) => return Err(e.into()),
+    };
+    // All of it: more can follow after the reason.
+    let stderr = stderr.to_ascii_lowercase();
+    if REFUSED.iter().any(|(text, always)| (*always || !succeeded) && stderr.contains(text)) {
+        Ok(false)
+    } else if succeeded {
+        Ok(true)
+    } else if unreadable(&stderr) {
+        Err(cookies_not_read())
+    } else {
+        Err(ToolError::Test("yt-dlp failed, but not because YouTube refused the cookies".into()))
+    }
 }
 
 /// Reads the formats of a video. Can also fail because of the address of this server.

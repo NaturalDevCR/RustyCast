@@ -27,6 +27,8 @@ pub struct Behavior {
     pub youtube: bool,
     /// Files differ in their last byte from what their checksums say.
     pub corrupt: bool,
+    /// Releases say that their files are larger than any disk.
+    pub huge: bool,
     /// yt-dlp warns like this about YouTube, and goes on all the same.
     pub warning: Option<String>,
 }
@@ -34,7 +36,7 @@ pub struct Behavior {
 impl Default for Behavior {
     fn default() -> Self {
         let (yt_dlp, starts, youtube) = (STABLE.into(), true, true);
-        Self { yt_dlp, starts, youtube, corrupt: false, warning: None }
+        Self { yt_dlp, starts, youtube, corrupt: false, huge: false, warning: None }
     }
 }
 
@@ -141,7 +143,7 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
                         Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect();
                     serde_json::json!({
                         "name": name,
-                        "size": content.len(),
+                        "size": if behavior.huge { u64::MAX } else { content.len() as u64 },
                         "digest": format!("sha256:{sum}"),
                         "browser_download_url": format!("{origin}/files/{repo}/{version}/{name}"),
                     })
