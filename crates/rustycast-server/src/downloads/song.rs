@@ -188,8 +188,12 @@ fn add_known(app: &App, batch: &Batch, song: &Song, track: i64) -> Result<(), St
     let Some(playlist) = batch.options.playlist else { return Ok(()) };
     let mut tracks = vec![track];
     // A song can be there twice as well, but not in pieces.
-    let whole = song.duration.zip(app.store.track(track)?.duration);
-    if whole.is_some_and(|(whole, part)| part < whole - 5.0) {
+    let in_pieces = match (song.duration, app.store.track(track)?.duration) {
+        (Some(whole), Some(part)) => part < whole - 5.0,
+        // It has not been analyzed yet.
+        _ => app.store.is_part(track)?,
+    };
+    if in_pieces {
         let limit = app.store.folder_rules()?.stations(&batch.folder).unwrap_or_default();
         let parts = app.store.tracks_from(song.source, &song.id, Some(&limit))?;
         if parts.contains(&track) {

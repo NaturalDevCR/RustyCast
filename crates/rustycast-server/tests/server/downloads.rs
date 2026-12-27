@@ -1173,6 +1173,9 @@ fn a_long_recording_arrives_as_songs() {
         watch: None,
     };
     let new = rustycast_store::NewSong { song: song.clone(), again: false, names: None };
+    // Also while nothing has been analyzed yet.
+    let c = rusqlite::Connection::open(s.dir.path().join("rustycast.db")).unwrap();
+    c.execute("UPDATE track SET duration = NULL", []).unwrap();
     s.app.store.add_downloads(&batch, &[new]).unwrap();
     s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
     s.wait("the known one", || s.list(&admin, "history")["downloads"][0]["state"] == "skipped");

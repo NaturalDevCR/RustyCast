@@ -294,6 +294,18 @@ impl Store {
         })
     }
 
+    /// Whether a track was cut out of a recording, as far as the history goes back.
+    pub fn is_part(&self, track: i64) -> Result<bool> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM split s, json_each(s.parts) p
+                 WHERE json_extract(p.value, '$.track') = ?1)",
+                [track],
+                |r| r.get(0),
+            )?)
+        })
+    }
+
     /// The one of a file of the library that is not over yet.
     pub fn split_of_track(&self, track: i64) -> Result<Option<Split>> {
         self.one_split(&format!("t.track = ?1 AND t.state NOT IN {OVER} LIMIT 1"), track)
