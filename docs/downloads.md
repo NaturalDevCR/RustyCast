@@ -73,6 +73,7 @@ What happens after a failure:
 | --- | --- |
 | The site does not answer, the file is damaged, or there is too little memory | Tries again after 1 and after 5 minutes, after the songs that were not tried yet. If this happens to three songs in a row, the queue rests for 5 minutes at a time, and no song loses its attempts for a day |
 | The site wants no more requests from this server | Leaves that site alone for 30 minutes and goes on with others. **Try now** does not wait |
+| The site has reached the [limit for an hour](#not-asking-too-much-of-youtube), which is no failure | Leaves that site alone until there is room, and goes on with others |
 | There is too little disk space | Pauses until you choose **Continue** |
 | The song is private, deleted or needs an account | Goes on with the next one |
 | Nothing on YouTube is certainly the song of Spotify or Deezer | Goes on with the next one. See [above](#spotify-and-deezer) |
@@ -111,8 +112,18 @@ They are under Administration > Modules, and only for administrators.
 | Setting | Meaning |
 | --- | --- |
 | Downloads at the same time | 1 to 4. Each needs up to 350 MB of memory for a moment |
-| Seconds between downloads | 0 to 300. A break of some seconds keeps sites from refusing the server |
+| Seconds between downloads | 0 to 300, at first 10. See below |
+| Songs per hour from each site | 0 to 2000, at first 150. 0 is without a limit. See below |
 | Allow other sites | See below |
+
+#### Not asking too much of YouTube
+
+YouTube refuses servers that ask for too much. The developers of yt-dlp [say](https://github.com/yt-dlp/yt-dlp/wiki/Extractors) that this happens after about 300 videos in an hour without an account, or about 2000 with one, and advise a break of 5 to 10 seconds between downloads. The settings at first stay below that. If YouTube refuses all the same, use longer breaks, fewer songs per hour and only one download at a time. No setting can promise that it does not happen, because the address of your server counts too.
+
+- **The break** is also made between looking for a song of Spotify or Deezer on YouTube and downloading it, but there it is never longer than 10 seconds.
+- **The limit for an hour** counts for each site on its own. Songs of Spotify and Deezer count for YouTube, because they come from there. When it is reached, the page says when the downloads of that site go on, and other sites do not wait. Attempts that failed count too, but not songs that were in the library already. Searches on the page, and reading a link or a watched playlist, neither count nor wait. **Try now** does not get around the limit, and a restart of the server begins a new hour.
+
+If the module was installed with version 0.5.0, it keeps its break, which was 3 seconds unless you changed it. The limit of 150 songs applies after the update.
 
 ### Other sites
 
@@ -253,7 +264,7 @@ What a failed download means is in [The queue](#the-queue). **Details** shows th
 | The downloaded file is damaged, or the file could not be unpacked | Try again. |
 | The files could not be written | Check that the user of the service can write in the data folder. |
 | A program took too long | Try again when the server has less to do. If it was the test of YouTube, check the connection. |
-| The site wants no more requests from this server | Wait half an hour. If it happens often, set more seconds between downloads, or save [cookies](#cookies). |
+| The site wants no more requests from this server | Wait half an hour. If it happens often, [ask less of it](#not-asking-too-much-of-youtube), or save [cookies](#cookies). |
 | The site has changed | Look for a new version of yt-dlp, or try Nightly. |
 | Spotify or Deezer has changed | Look for a new version of RustyCast. Another version of yt-dlp does not help. |
 | Some tools are missing or do not work | Choose **Repair**. This also happens after removing the FFmpeg of the system. |

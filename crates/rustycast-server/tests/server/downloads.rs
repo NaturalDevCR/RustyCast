@@ -305,6 +305,74 @@ fn a_site_that_has_had_enough_is_left_alone() {
 }
 
 #[test]
+fn a_site_gives_only_so_many_songs_in_an_hour() {
+    let (s, _fake, admin) = installed();
+    let set = |settings: Value| {
+        s.api(&admin, "PATCH", MODULE, json!({ "settings": settings })).ok();
+    };
+    let get = |link: &str| s.get(&admin, link, &[0], options("")).ok();
+    let history = |n: usize| {
+        s.wait("the downloads", || s.list(&admin, "history")["total"] == n);
+        s.list(&admin, "history")
+    };
+    set(json!({ "hourly": 2 }));
+    get(&video("song0000001"));
+    // This one is there already, so nobody is asked for it.
+    add(&s, "", "song0000001");
+    get(&video("song0000002"));
+    assert_eq!(all(&history(3), "state"), ["done", "skipped", "done"]);
+
+    // The songs of catalogues come from YouTube too. Other sites go on.
+    get(&video("song0000003"));
+    get("https://www.deezer.com/track/5");
+    get("https://soundcloud.com/band/song0000006");
+    assert_eq!(history(4)["downloads"][0]["song"]["source"], "soundcloud");
+    let list = s.list(&admin, "queue");
+    assert_eq!(all(&list, "state"), ["queued", "queued"]);
+    assert_eq!((&list["blocked"], &list["limited"][0]["source"]), (&json!([]), &json!("youtube")));
+    let left = list["limited"][0]["until"].as_i64().unwrap() - now();
+    assert!((3500..=3601).contains(&left), "{left}");
+    // Nobody gets around it by trying again.
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.list(&admin, "queue")["queued"], 2);
+
+    set(json!({ "hourly": 3 }));
+    history(5);
+    assert_eq!(s.list(&admin, "queue")["queued"], 1);
+    set(json!({ "hourly": 0 }));
+    s.wait("the last one", || s.list(&admin, "queue")["queued"] == 0);
+    assert_eq!(s.list(&admin, "queue")["limited"], json!([]));
+    s.shut_down();
+}
+
+#[test]
+fn there_is_a_break_between_looking_for_a_song_and_downloading_it() {
+    let (s, _fake, admin) = installed();
+    let wait = |seconds: u32| {
+        s.api(&admin, "PATCH", MODULE, json!({ "settings": { "wait": seconds } })).ok();
+    };
+    // It keeps nobody from cancelling.
+    wait(300);
+    s.get(&admin, "https://www.deezer.com/track/2", &[0], options("")).ok();
+    s.wait("the search", || all(&s.list(&admin, "queue"), "state") == ["matching"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let id = s.list(&admin, "queue")["downloads"][0]["id"].clone();
+    let cancelled = std::time::Instant::now();
+    s.api(&admin, "POST", &format!("{D}/{id}/cancel"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["cancelled"]);
+    assert!(cancelled.elapsed() < Duration::from_secs(4), "{:?}", cancelled.elapsed());
+
+    // One before the search for videos, and one before the download.
+    wait(1);
+    let began = std::time::Instant::now();
+    s.api(&admin, "POST", &format!("{D}/{id}/retry"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["done"]);
+    assert!(began.elapsed() >= Duration::from_secs(2), "{:?}", began.elapsed());
+    s.shut_down();
+}
+
+#[test]
 fn an_outage_costs_no_song_its_attempts() {
     let (s, _fake, admin) = installed();
     for i in 1..=5 {
@@ -466,12 +534,14 @@ fn managers_download_into_their_folders() {
     assert_eq!(s.preview(&mia, site).code(), (403, "other_sites_admin".into()));
     let private = s.preview(&admin, "http://127.0.0.1:1/song0000003");
     assert_eq!(private.code(), (422, "link_private".into()));
-    let wrong = json!({ "channel": "nightly", "settings": { "parallel": 5 } });
-    assert_eq!(s.api(&admin, "PATCH", MODULE, wrong).status, 422);
+    for wrong in [json!({ "parallel": 5 }), json!({ "wait": 301 }), json!({ "hourly": 2001 })] {
+        let wrong = json!({ "channel": "nightly", "settings": wrong });
+        assert_eq!(s.api(&admin, "PATCH", MODULE, wrong).status, 422);
+    }
     assert_eq!(s.api(&admin, "GET", MODULE, Value::Null).ok()["channel"], "stable");
     // What is left out stays as it is.
     let one = s.api(&admin, "PATCH", MODULE, json!({ "settings": { "parallel": 1 } })).ok();
-    let expected = json!({ "parallel": 1, "wait": 0, "other_sites": true });
+    let expected = json!({ "parallel": 1, "wait": 0, "hourly": 150, "other_sites": true });
     assert_eq!(one["settings"], expected);
     // Trying again contacts the site too.
     let batch = other_site(&s, "Lobby");

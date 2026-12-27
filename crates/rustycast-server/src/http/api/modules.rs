@@ -160,10 +160,11 @@ async fn settings(
             auth.audit(a, "module.settings", channel);
         }
         if let Some(settings) = body.settings {
-            let DownloadSettings { parallel, wait, other_sites } =
+            let DownloadSettings { parallel, wait, hourly, other_sites } =
                 downloads::set_settings(a, settings)?;
             let sites = if other_sites { ", other sites" } else { "" };
-            auth.audit(a, "module.settings", format!("{parallel} at once, {wait} s{sites}"));
+            let text = format!("{parallel} at once, {wait} s, {hourly} per hour{sites}");
+            auth.audit(a, "module.settings", text);
         }
         ApiResult::Ok(Json(a.downloads.status()))
     })

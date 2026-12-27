@@ -2,7 +2,7 @@
 //!
 //! Its threads only exist while there is something to do. [`wake`] starts them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{self, Kind, Link, Source, Target};
+use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::Song;
 use rustycast_store::{
     Batch, Download, DownloadOptions, DownloadPage, DownloadState, DownloadView, Next, Store,
@@ -49,6 +50,10 @@ const TELL: Duration = Duration::from_millis(500);
 /// An account that was needed once is used from the start for this long.
 const ACCOUNT: Duration = Duration::from_secs(6 * 3600);
 
+const HOUR: Duration = Duration::from_secs(3600);
+/// The longest break between looking for a song and downloading it.
+const BREATH: Duration = Duration::from_secs(10);
+
 /// Why nothing is downloaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -70,6 +75,39 @@ struct Running {
     progress: f64,
 }
 
+/// When the downloads of the last hour began, by site. A restart of the server forgets them.
+#[derive(Default)]
+struct Hour(HashMap<Source, VecDeque<Instant>>);
+
+impl Hour {
+    fn began(&mut self, site: Source, now: Instant) {
+        let times = self.0.entry(site).or_default();
+        times.retain(|at| now.duration_since(*at) < HOUR);
+        times.push_back(now);
+    }
+
+    /// The last one did not contact its site after all.
+    fn forget_one(&mut self, site: Source) {
+        if let Some(times) = self.0.get_mut(&site) {
+            times.pop_back();
+        }
+    }
+
+    /// The sites that have given as much as they may, and how long that lasts.
+    fn full(&self, most: u32, now: Instant) -> Vec<(Source, Duration)> {
+        let most = most as usize;
+        if most == 0 {
+            return Vec::new();
+        }
+        let left = |times: &VecDeque<Instant>| {
+            // As soon as this one is over, there is room for another.
+            let at = times.get(times.len().checked_sub(most)?)?;
+            HOUR.checked_sub(now.duration_since(*at)).filter(|left| !left.is_zero())
+        };
+        self.0.iter().filter_map(|(site, times)| Some((*site, left(times)?))).collect()
+    }
+}
+
 #[derive(Default)]
 struct State {
     paused: Option<Pause>,
@@ -79,6 +117,7 @@ struct State {
     running: BTreeMap<i64, Running>,
     /// Until when a site is left alone.
     blocked: HashMap<Source, i64>,
+    hour: Hour,
     /// Since when a site only answers with an account.
     account: HashMap<Source, Instant>,
     /// The songs that found no connection or too little memory, one after the other.
@@ -96,6 +135,16 @@ struct State {
 pub(super) struct Queue {
     state: Mutex<State>,
     changed: Condvar,
+}
+
+impl State {
+    /// The sites that have reached the limit for an hour, and until when.
+    fn limited(&self, most: u32) -> Vec<(Source, i64)> {
+        let now = now();
+        let until = |left: Duration| now + left.as_secs().cast_signed() + 1;
+        let full = self.hour.full(most, Instant::now());
+        full.into_iter().map(|(site, left)| (site, until(left))).collect()
+    }
 }
 
 impl Queue {
@@ -226,7 +275,9 @@ fn next(app: &App) -> Result<Task, StoreError> {
         return Ok(Task::Sleep(state.news, seconds(until - now)));
     }
     state.blocked.retain(|_, until| *until > now);
-    let mut held: Vec<Source> = state.blocked.keys().copied().collect();
+    let limited = state.limited(settings.hourly);
+    let resting = limited.iter().map(|(site, _)| *site);
+    let mut held: Vec<Source> = state.blocked.keys().copied().chain(resting).collect();
     if held.contains(&Source::Youtube) {
         // Their songs come from there.
         held.extend([Source::Spotify, Source::Deezer]);
@@ -237,10 +288,12 @@ fn next(app: &App) -> Result<Task, StoreError> {
             let running = Running { cancel: cancel.clone(), progress: 0.0 };
             state.running.insert(download.id, running);
             state.last = Some(Instant::now());
+            state.hour.began(site(&download), Instant::now());
             Task::Download(download, cancel)
         }
         Ok(Next::Wait(retry_at)) => {
-            let until = state.blocked.values().copied().chain(retry_at).min();
+            let limited = limited.iter().map(|(_, until)| *until);
+            let until = state.blocked.values().copied().chain(limited).chain(retry_at).min();
             Task::Sleep(state.news, seconds(until.map_or(60, |at| at - now)))
         }
         Ok(Next::Nothing) => {
@@ -294,6 +347,9 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         state.running.remove(&id);
         let asked = !matches!(result, Ok(Outcome::Skipped { asked: false, .. }));
         state.last = asked.then(Instant::now);
+        if !asked || matches!(result, Ok(Outcome::Later)) {
+            state.hour.forget_one(site);
+        }
         if matches!(result, Ok(Outcome::Done(_))) {
             (state.blocks, state.misreads) = (0, 0);
         }
@@ -318,6 +374,19 @@ fn got_answer(result: &Result<Outcome, Failure>) -> bool {
             matches!(e.kind, Blocked | Extractor | NeedsLogin | NoMatch | TooLong | Unavailable)
         }
     }
+}
+
+/// A break between two requests for the same song, like that between downloads but never long.
+pub(super) fn breathe(app: &App, cancelled: Cancelled) -> Result<(), Failure> {
+    let wait = Duration::from_secs(app.downloads.settings().wait.into()).min(BREATH);
+    let began = Instant::now();
+    while let Some(left) = wait.checked_sub(began.elapsed()).filter(|left| !left.is_zero()) {
+        if cancelled() {
+            return Err(Failure::new(FailureKind::Cancelled, "cancelled"));
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+    Ok(())
 }
 
 /// Where a song is downloaded from in the end.
@@ -582,7 +651,7 @@ pub struct Progress {
     pub done: f64,
 }
 
-/// A site that is left alone because it wants no more requests.
+/// A site that is left alone for a while.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct Blocked {
     pub source: Source,
@@ -596,7 +665,10 @@ pub struct DownloadList {
     /// How far those of this page are that are being downloaded.
     pub progress: Vec<Progress>,
     pub paused: Option<Pause>,
+    /// The sites that want no more requests.
     pub blocked: Vec<Blocked>,
+    /// The sites that have reached the limit for an hour.
+    pub limited: Vec<Blocked>,
     /// The last options of whoever asks.
     pub options: DownloadOptions,
     /// Whoever asks may use other sites than the known ones.
@@ -616,18 +688,21 @@ pub fn list(
         Some(user) => app.store.download_preference(user)?,
         None => None,
     };
-    let other_sites =
-        auth.role == rustycast_store::Role::Admin && app.downloads.settings().other_sites;
+    let settings = app.downloads.settings();
+    let other_sites = auth.role == rustycast_store::Role::Admin && settings.other_sites;
     let state = lock(&app.downloads.queue.state);
     let running = page.downloads.iter().filter_map(|d| Some((d.id, state.running.get(&d.id)?)));
     let progress = running.map(|(id, r)| Progress { id, done: r.progress }).collect();
     let blocked =
         state.blocked.iter().map(|(source, until)| Blocked { source: *source, until: *until });
+    let limited = state.limited(settings.hourly).into_iter();
+    let limited = limited.map(|(source, until)| Blocked { source, until }).collect();
     let now = now();
     Ok(DownloadList {
         progress,
         paused: state.paused,
         blocked: blocked.filter(|b| b.until > now).collect(),
+        limited,
         options: options.unwrap_or_default(),
         other_sites,
         page,
@@ -638,4 +713,31 @@ pub fn list(
 pub(super) fn changed(app: &Arc<App>) {
     tell(app, true);
     wake(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_hour_has_room_for_so_many_downloads_of_each_site() {
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(60 * minutes);
+        let mut hour = Hour::default();
+        for minute in [0, 10, 20] {
+            hour.began(Source::Youtube, at(minute));
+        }
+        hour.began(Source::Soundcloud, at(20));
+        assert_eq!(hour.full(4, at(20)), []);
+        assert_eq!(hour.full(0, at(20)), [], "no limit");
+        let left = |minutes: u64| [(Source::Youtube, Duration::from_secs(60 * minutes))];
+        assert_eq!(hour.full(3, at(20)), left(40), "until the first is an hour ago");
+        assert_eq!(hour.full(2, at(20)), left(50), "after a lower limit, the second counts");
+        assert_eq!(hour.full(3, at(60)), []);
+
+        hour.began(Source::Youtube, at(60));
+        assert_eq!(hour.full(3, at(60)), left(10));
+        hour.forget_one(Source::Youtube);
+        assert_eq!(hour.full(3, at(60)), []);
+    }
 }

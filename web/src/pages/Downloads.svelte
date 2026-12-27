@@ -85,6 +85,10 @@
 
   const batches = $derived(new Map(list?.batches.map((b) => [b.id, b])))
   const progress = $derived(new Map(list?.progress.map((p) => [p.id, p.done])))
+  /** Whatever refuses this server says so already. */
+  const limited = $derived(
+    list?.limited.filter((l) => !list?.blocked.some((b) => b.source === l.source)) ?? [],
+  )
   /** The downloads of the same batch that follow each other. */
   const groups = $derived.by(() => {
     const found: { key: string; batch: S['Batch']; downloads: S['Download'][] }[] = []
@@ -193,17 +197,24 @@
   <p class="rounded-lg bg-warn-soft px-4 py-2 text-sm" role="status">
     {t(`downloads.paused.${list.paused}`)}
   </p>
-{:else if list?.blocked.length && list.queued}
-  <div class="flex flex-wrap items-center gap-3 rounded-lg bg-warn-soft px-4 py-2 text-sm">
-    {#each list.blocked as b (b.source)}
-      <p>
-        {t('downloads.blocked', { site: t(`downloads.site.${b.source}`), time: time(b.until) })}
-      </p>
-    {/each}
-    <button class="underline" onclick={() => act('/api/v1/downloads/resume')}>
-      {t('downloads.now')}
-    </button>
-  </div>
+{:else if list?.queued}
+  {#if list.blocked.length}
+    <div class="flex flex-wrap items-center gap-3 rounded-lg bg-warn-soft px-4 py-2 text-sm">
+      {#each list.blocked as b (b.source)}
+        <p>
+          {t('downloads.blocked', { site: t(`downloads.site.${b.source}`), time: time(b.until) })}
+        </p>
+      {/each}
+      <button class="underline" onclick={() => act('/api/v1/downloads/resume')}>
+        {t('downloads.now')}
+      </button>
+    </div>
+  {/if}
+  {#each limited as l (l.source)}
+    <p class="panel px-4 py-2 text-sm">
+      {t('downloads.limited', { site: t(`downloads.site.${l.source}`), time: time(l.until) })}
+    </p>
+  {/each}
 {/if}
 
 <nav class="tabs" aria-label={t('nav.downloads')}>
