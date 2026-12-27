@@ -130,9 +130,10 @@ impl Tags {
                 date.get(..4)?.parse().ok()
             });
             tags.bpm = tags.bpm.or_else(|| {
-                // MP3 only knows whole numbers.
-                let text = text(ItemKey::Bpm).or_else(|| text(ItemKey::IntegerBpm))?;
-                tempo(text.replace(',', ".").parse().ok()?)
+                // MP3 only knows whole numbers. A field with nonsense does not hide the other one.
+                [ItemKey::Bpm, ItemKey::IntegerBpm]
+                    .into_iter()
+                    .find_map(|key| tempo(text(key)?.replace(',', ".").parse().ok()?))
             });
             tags.key = tags.key.or_else(|| MusicalKey::parse(&text(ItemKey::InitialKey)?));
             tags.has_artwork |= tag.pictures().iter().any(|p| image_type(p.data()).is_some());

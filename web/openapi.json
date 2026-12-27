@@ -9140,7 +9140,8 @@
             ],
             "description": "Camelot code, for example `8A`. `null` returns to the value of the file or the analysis."
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Role": {
         "type": "string",

@@ -64,6 +64,9 @@ async fn tracks(
     if let Some(key) = &q.key {
         parse_key(key)?;
     }
+    if [q.bpm_min, q.bpm_max].into_iter().flatten().any(|bpm| !bpm.is_finite()) {
+        return Err(ApiError::invalid("the tempo must be between 20 and 300"));
+    }
     if let (Some(min), Some(max)) = (q.bpm_min, q.bpm_max)
         && min > max
     {
@@ -219,6 +222,7 @@ fn parse_key(text: &str) -> ApiResult<MusicalKey> {
 }
 
 #[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 struct RhythmEdit {
     /// Beats per minute. `null` returns to the value of the file or the analysis.
     #[schema(minimum = 20, maximum = 300)]

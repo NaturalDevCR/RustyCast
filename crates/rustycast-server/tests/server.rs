@@ -1012,6 +1012,20 @@ fn tempo_and_key_are_corrected_and_filtered() {
     assert_eq!(list("sort=tempo&descending=true").ok()["tracks"][0]["id"], track);
     assert_eq!((list("key=H").status, list("bpm_min=130&bpm_max=120").status), (422, 422));
 
+    for wrong in ["bpm_min=NaN", "bpm_max=NaN", "bpm_min=inf", "bpm_max=-inf", "bpm_max=1e999"] {
+        let answer = list(wrong);
+        assert_eq!(answer.status, 422, "{wrong}");
+        let body: Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(body["message"], "the tempo must be between 20 and 300", "{wrong}");
+    }
+
+    // A misspelled field must not clear the corrections.
+    assert_eq!(put(json!({ "bmp": 124 })).status, 422);
+    assert_eq!(list("key=8A&bpm_min=123&bpm_max=124").ok()["total"], 1);
+    // With one field only, the other one becomes automatic again.
+    let one = put(json!({ "bpm": 124 })).ok();
+    assert_eq!((&one["tempo"]["value"], &one["key"]["source"]), (&json!(124.0), &Value::Null));
+
     let back = put(json!({ "bpm": null, "key": null })).ok();
     assert_eq!((&back["tempo"]["value"], &back["key"]["source"]), (&Value::Null, &Value::Null));
 
