@@ -95,6 +95,8 @@ fn describe(media: &Path, relative: &str) -> std::io::Result<FileInfo> {
         genre: tags.genre.unwrap_or_default(),
         year: tags.year,
         has_artwork: tags.has_artwork,
+        bpm: tags.bpm,
+        key: tags.key,
     })
 }
 

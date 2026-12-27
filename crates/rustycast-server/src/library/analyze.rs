@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use rustycast_media::{AnalysisError, FingerprintIndex, analyze, content_hash, similarity};
+use rustycast_media::{AnalysisError, FingerprintIndex, Tags, analyze, content_hash, similarity};
 use rustycast_store::{AnalysisResult, CuePoints, StoreError};
 
 use crate::app::{App, lock};
@@ -81,6 +81,7 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
     if a.duration < 0.1 {
         return app.store.mark_failed(id, "the file contains no audio");
     }
+    let tags = Tags::read(&file).unwrap_or_default();
     let result = AnalysisResult {
         duration: a.duration,
         lufs: a.lufs,
@@ -89,6 +90,9 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
         waveform: a.waveform,
         content_hash: content_hash(&file)?.to_vec(),
         fingerprint: a.fingerprint,
+        rhythm: a.rhythm,
+        tag_bpm: tags.bpm,
+        tag_key: tags.key,
     };
     match app.store.save_analysis(id, &result) {
         // Deleted in the meantime.

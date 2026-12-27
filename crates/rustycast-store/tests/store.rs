@@ -1,3 +1,4 @@
+use rustycast_media::{Anchor, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};
 use rustycast_scheduler::{Relaxed, Source};
 use rustycast_store::*;
 
@@ -26,6 +27,9 @@ fn analysis(hash: u8) -> AnalysisResult {
         waveform: vec![1, 2, 3],
         fingerprint: vec![7, u32::MAX],
         content_hash: vec![hash; 32],
+        rhythm: Rhythm::default(),
+        tag_bpm: None,
+        tag_key: None,
     }
 }
 
@@ -626,4 +630,168 @@ mod downloads {
         let all = s.create_watch(&new, &songs("abc"), true).unwrap();
         assert_eq!(read(all, "acd", true), 1);
     }
+}
+
+fn key(text: &str) -> Option<MusicalKey> {
+    Some(MusicalKey::parse(text).unwrap())
+}
+
+fn rhythm(bpm: f64, code: &str) -> Rhythm {
+    Rhythm {
+        bpm: Some(bpm),
+        bpm_confidence: 1.0,
+        key: key(code),
+        key_confidence: 0.01,
+        grid: Grid::new(vec![Anchor { time: 0.5, bpm: bpm as f32 }]),
+        bar_confidence: 0.9,
+    }
+}
+
+#[test]
+fn corrections_win_over_tags_and_tags_over_the_analysis() {
+    let (_dir, s) = store();
+    let mut f = file("a.mp3", "A", "a");
+    let id = s.save_file(&f).unwrap();
+    let values = || {
+        let t = s.track(id).unwrap();
+        (t.tempo.value, t.tempo.source, t.key.value, t.key.source)
+    };
+    assert_eq!(values(), (None, None, None, None));
+    let result = AnalysisResult { rhythm: rhythm(123.97, "8A"), ..analysis(1) };
+    s.save_analysis(id, &result).unwrap();
+    let found = Some(ValueSource::Analysis);
+    assert_eq!(values(), (Some(123.97), found, key("8A"), found));
+    let t = s.track(id).unwrap();
+    assert_eq!((t.tempo.doubtful, t.key.doubtful), (false, true));
+
+    // Tags that change without the audio
+    (f.bpm, f.key) = (Some(124.0), key("9A"));
+    s.save_tags(id, &f, &[1]).unwrap();
+    let tag = Some(ValueSource::Tag);
+    assert_eq!(values(), (Some(124.0), tag, key("9A"), tag));
+    assert!(!s.track(id).unwrap().key.doubtful, "only what was detected can be doubtful");
+
+    // Each value on its own
+    s.set_rhythm(id, Some(62.0), None).unwrap();
+    let manual = Some(ValueSource::Manual);
+    assert_eq!(values(), (Some(62.0), manual, key("9A"), tag));
+
+    // A new analysis, a changed file and a move keep the correction.
+    let again = AnalysisResult { tag_bpm: f.bpm, tag_key: f.key, ..result.clone() };
+    s.save_analysis(id, &again).unwrap();
+    f.bpm = None;
+    s.save_file(&f).unwrap();
+    s.move_track(id, "b.mp3").unwrap();
+    assert_eq!(values().0, Some(62.0));
+    s.set_rhythm(id, None, None).unwrap();
+    assert_eq!(values(), (Some(123.97), found, key("9A"), tag));
+}
+
+#[test]
+fn songs_from_before_get_their_tempo_later() {
+    let (_dir, s) = store();
+    let old = s.save_file(&file("old.mp3", "A", "old")).unwrap();
+    s.save_analysis(old, &analysis(1)).unwrap();
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), None);
+    s.save_file(&file("old.mp3", "A", "old")).unwrap();
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), None, "the whole analysis comes first");
+    s.save_analysis(old, &analysis(1)).unwrap();
+
+    // As version 5 left it.
+    let path = s.path().to_owned();
+    drop(s);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute("UPDATE track SET rhythm = 0", []).unwrap();
+    drop(c);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.library_stats().unwrap().rhythm_pending, 1);
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), Some((old, "old.mp3".into())));
+    assert_eq!(s.next_without_rhythm(&[old]).unwrap(), None);
+    // Without a result it is not tried again.
+    s.save_rhythm(old, Some(100.0), None, &Rhythm::default()).unwrap();
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), None);
+    assert_eq!(s.library_stats().unwrap().rhythm_pending, 0);
+    let t = s.track(old).unwrap();
+    assert_eq!((t.tempo.value, t.analysis), (Some(100.0), AnalysisState::Done));
+    assert!(matches!(
+        s.save_rhythm(999, None, None, &Rhythm::default()),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn an_analysis_also_keeps_what_the_file_says() {
+    let (_dir, s) = store();
+    let id = s.save_file(&file("old.mp3", "A", "old")).unwrap();
+    s.save_analysis(id, &analysis(1)).unwrap();
+
+    // As version 5 left it, and somebody asks for a new analysis before its tempo was looked for.
+    let path = s.path().to_owned();
+    drop(s);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute("UPDATE track SET rhythm = 0", []).unwrap();
+    drop(c);
+    let s = Store::open(&path).unwrap();
+    s.reanalyze(&[id]).unwrap();
+    let result = AnalysisResult { tag_bpm: Some(124.0), tag_key: key("9A"), ..analysis(1) };
+    s.save_analysis(id, &result).unwrap();
+
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), None);
+    let t = s.track(id).unwrap();
+    let tag = Some(ValueSource::Tag);
+    assert_eq!((t.tempo.value, t.tempo.source), (Some(124.0), tag));
+    assert_eq!((t.key.value, t.key.source), (key("9A"), tag));
+}
+
+#[test]
+fn a_database_of_version_5_keeps_its_songs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../src/schema.sql"),
+        include_str!("../src/v2.sql"),
+        include_str!("../src/v3.sql"),
+        include_str!("../src/v4.sql"),
+        include_str!("../src/v5.sql"),
+    ] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch(
+        "INSERT INTO track (path, folder, size, mtime, title, added_at, analysis, cue_in)
+         VALUES ('a.mp3', '', 1, 1, 'a', 1, 'done', 3.0);
+         PRAGMA user_version = 5;",
+    )
+    .unwrap();
+    drop(c);
+    let s = Store::open(&path).unwrap();
+    let (id, _) = s.next_without_rhythm(&[]).unwrap().unwrap();
+    let t = s.track(id).unwrap();
+    assert_eq!((t.manual.cue_in, t.tempo.value, t.key.value), (Some(3.0), None, None));
+    assert_eq!(RHYTHM_VERSION, 1);
+}
+
+#[test]
+fn songs_are_found_by_tempo_and_key() {
+    let (_dir, s) = store();
+    for (name, bpm, code) in
+        [("a", 119.0, "8A"), ("b", 120.0, "9A"), ("c", 126.0, "8B"), ("d", 123.0, "2A")]
+    {
+        let id = s.save_file(&file(name, "A", name)).unwrap();
+        let result = AnalysisResult { rhythm: rhythm(bpm, code), ..analysis(1) };
+        s.save_analysis(id, &result).unwrap();
+    }
+    s.save_file(&file("e", "A", "e")).unwrap();
+    let titles =
+        |q: TrackQuery| s.tracks(&q).unwrap().0.into_iter().map(|t| t.title).collect::<String>();
+    let all = TrackQuery::default;
+    assert_eq!(titles(TrackQuery { bpm_min: Some(120.0), bpm_max: Some(126.0), ..all() }), "bcd");
+    let eight = || TrackQuery { key: Some("8A".into()), ..all() };
+    assert_eq!(titles(eight()), "a");
+    assert_eq!(titles(TrackQuery { compatible: true, ..eight() }), "abc");
+    assert_eq!(titles(TrackQuery { key: Some("nonsense".into()), ..all() }), "");
+    let sorted = |sort, descending| titles(TrackQuery { sort, descending, ..all() });
+    assert_eq!(sorted(TrackSort::Tempo, false), "abdce", "without a value comes last");
+    assert_eq!(sorted(TrackSort::Tempo, true), "cdbae");
+    assert_eq!(sorted(TrackSort::Key, false), "dacbe");
 }

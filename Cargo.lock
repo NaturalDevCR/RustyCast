@@ -2220,6 +2220,7 @@ dependencies = [
  "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",
+ "rustycast-media",
  "rustycast-scheduler",
  "serde",
  "serde_json",
