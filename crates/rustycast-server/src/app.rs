@@ -131,6 +131,8 @@ pub enum Event {
     Hello {
         version: &'static str,
         server: String,
+        /// Name of the server.
+        name: String,
         stations: Vec<StationStatus>,
         alerts: Vec<Alert>,
     },
@@ -144,6 +146,16 @@ pub enum Event {
     /// The queue or the program has changed.
     Queue {
         station: i64,
+    },
+    /// The playlists of a station may have changed.
+    Playlists {
+        station: i64,
+    },
+    /// A sound preset was saved or deleted.
+    Presets,
+    /// The settings of the server have changed.
+    Server {
+        name: String,
     },
     /// A request was received or decided.
     Requests {

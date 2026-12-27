@@ -50,11 +50,17 @@
       .catch(() => {})
   })
   $effect(() => {
+    void live.presetsVersion
     ok(api.GET('/api/v1/presets')).then((x) => (presets = x), console.error)
+  })
+  $effect(() => {
+    void live.playlists.get(id)
     ok(api.GET('/api/v1/stations/{station}/playlists', { params })).then(
       (x) => (playlists = x),
       console.error,
     )
+  })
+  $effect(() => {
     ok(api.GET('/api/v1/stations/{station}/settings', { params })).then(
       (x) => (zone = x.settings.timezone ?? ''),
       console.error,
@@ -86,6 +92,15 @@
               body: { playlist, minutes: minutes || null },
             })
           : api.DELETE('/api/v1/stations/{station}/manual', { params }),
+      ),
+    )
+
+  const setMood = (mood: string) =>
+    attempt(() =>
+      ok(
+        mood
+          ? api.PUT('/api/v1/stations/{station}/mood', { params, body: { mood } })
+          : api.DELETE('/api/v1/stations/{station}/mood', { params }),
       ),
     )
 
@@ -272,6 +287,20 @@
           {#each presets as p (p.id)}<option value={p.id}>{presetName(p.name)}</option>{/each}
         </select>
       </label>
+      {#if s.moods.length}
+        <label class="grid gap-1">
+          <span class="label">{t('mood')}</span>
+          <select
+            class="input"
+            disabled={!operator}
+            value={s.mood ?? ''}
+            onchange={(e) => setMood(e.currentTarget.value)}
+          >
+            <option value="">{t('mood.all')}</option>
+            {#each s.moods as mood (mood)}<option value={mood}>{mood}</option>{/each}
+          </select>
+        </label>
+      {/if}
       <div class="grid gap-1">
         <label class="label" for="manual">{t('manual')}</label>
         <select

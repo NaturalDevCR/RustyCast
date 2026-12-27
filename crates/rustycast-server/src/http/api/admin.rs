@@ -14,7 +14,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::access::{GeoIpInfo, Verdict};
-use crate::app::{Active, Alert, App, ServerSettings, random_token};
+use crate::app::{Active, Alert, App, Event, ServerSettings, random_token};
 use crate::backup::{self, BackupInfo};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::{Auth, hash_password, new_api_key, valid_name};
@@ -350,6 +350,7 @@ async fn update_settings(
         auth.audit(a, "settings.update", "");
         // Addresses may have changed.
         a.lives().iter().for_each(|l| l.announce());
+        a.emit(Event::Server { name: stored.name });
         Ok(())
     })
     .await?;

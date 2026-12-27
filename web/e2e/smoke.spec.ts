@@ -136,6 +136,42 @@ test('bands of the equalizer can be dynamic, and a playlist has its own sound', 
   await expect(page.getByText('“Day” is playing with its own preset: Evening')).toBeVisible()
 })
 
+test('a mood is chosen for the station', async () => {
+  const dialog = page.getByRole('dialog')
+  const playlists = page.getByRole('navigation').getByRole('link', { name: 'Playlists' })
+  await playlists.click()
+  await page.getByRole('link', { name: /^Day/ }).click()
+  await button('Settings').click()
+  await dialog.getByLabel('Moods').fill('Calm, calm, Morning')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  await playlists.click()
+  await expect(page.getByRole('link', { name: /^Day.*Calm, Morning/ })).toBeVisible()
+  await button('New playlist').click()
+  await dialog.getByLabel('Name').fill('Loud')
+  await button('Add mood: Calm').click()
+  await expect(dialog.getByLabel('Moods')).toHaveValue('Calm')
+  await dialog.getByLabel('Moods').fill('Party')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  await go('On air')
+  const mood = page.getByRole('combobox', { name: 'Mood' })
+  await expect(mood.getByRole('option')).toHaveText(['All moods', 'Calm', 'Morning', 'Party'])
+  await mood.selectOption('Morning')
+  await page.reload()
+  await expect(mood).toHaveValue('Morning')
+  await mood.selectOption({ label: 'All moods' })
+  await expect(mood).toHaveValue('')
+  // The other tests expect one playlist.
+  await playlists.click()
+  await page.getByRole('link', { name: /^Loud/ }).click()
+  await button('Settings').click()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  await page.getByRole('dialog').last().getByRole('button', { name: 'Delete' }).last().click()
+  await playlists.click()
+  await expect(page.getByRole('link', { name: /^Loud/ })).toHaveCount(0)
+})
+
 test('files are managed like on a computer', async () => {
   await go('Music library')
   const row = (name: RegExp) => page.getByRole('row', { name })
@@ -245,7 +281,8 @@ test('programs and clockwheels are moved in the week with the mouse', async () =
   }
   // The wheel lies on top of the other program. One hour is 46 pixels high.
   const wheel = blocks(/^Evening/).first()
-  await wheel.scrollIntoViewIfNeeded()
+  // The calendar opens at the present hour, and scrolls while something is dragged at its edge.
+  await wheel.evaluate((e) => e.scrollIntoView({ block: 'center' }))
   const place = await middle(wheel)
   await drag(wheel, { x: place.x, y: place.y + 46 })
   await page.getByRole('menuitem', { name: 'On all its days' }).click()

@@ -46,16 +46,31 @@ curl -H "Authorization: Bearer rc_…" http://192.168.1.20:8000/api/v1/stations
 | `PUT /api/v1/stations/{id}/volume` | `{"volume": 0.8}` |
 | `PUT /api/v1/stations/{id}/manual` | `{"playlist": 3, "minutes": 60}` plays this playlist instead of the program |
 | `DELETE /api/v1/stations/{id}/manual` | Returns to the program |
+| `PUT /api/v1/stations/{id}/mood` | `{"mood": "Calm"}` leaves out the playlists of other moods, see below |
+| `DELETE /api/v1/stations/{id}/mood` | Uses the playlists of all moods |
+| `PUT /api/v1/stations/{id}/playlists/{playlist}/enabled` | `{"enabled": false}` turns a playlist off |
 | `POST /api/v1/stations/{id}/dsp/preset` | `{"preset": "…"}` with an `id` from `GET /api/v1/presets` |
 | `GET /api/v1/public/{name}` | Current track without a key, for your own website or a screen |
 
+### Moods
+
+A playlist can have one or more moods, which are set in its settings. A station offers all moods of its playlists. With a mood, it uses the playlists of that mood and those without any. Their hours, weights and switches stay as they are, so the mood continues when the next playlist of the day takes over.
+
+- The change is heard from the next track on. Call `skip` afterwards to hear it at once.
+- The queue, requests and a playlist started by hand play in any mood.
+- If a mood leaves nothing to play, the station ignores it until there is something again.
+
+All of these requests need the role `operator`.
+
 ### Live events
 
-The WebSocket `/api/v1/events`, with the same key, first sends the complete state (`hello`), and then every change: `station`, `station_removed`, `queue`, `requests`, `library`, `alerts`. With `?meters={id}` it also sends the levels of a station ten times per second.
+The WebSocket `/api/v1/events`, with the same key, first sends the complete state (`hello`), and then every change: `station`, `station_removed`, `queue`, `playlists`, `presets`, `requests`, `library`, `alerts`, `server`. Ignore types that you do not know. After `queue`, `playlists` or `presets`, load again what you need of them. With `?meters={id}` it also sends the levels of a station ten times per second.
 
 ### Home Assistant
 
-An integration is planned as a project of its own. RustyCast is prepared for it: it announces itself on the network as `_rustycast._tcp.local.`, its identifiers never change, and events make polling unnecessary. Until then, a media player can play the address of a stream, and `rest_command` can use the requests above.
+The [integration for Home Assistant](https://github.com/NaturalDevCR/ha-rustycast) adds a media player for every station, with its moods, playlists and sound presets, sensors, and actions for automations. Any media player in Home Assistant can play the stations. It is installed with HACS and needs RustyCast 0.4.0 or later.
+
+Home Assistant finds the server by itself, because RustyCast announces itself on the network as `_rustycast._tcp.local.`. Create an API key with the role `operator` for it.
 
 ## Webhooks
 

@@ -59,11 +59,16 @@ fn visible(auth: &Auth, event: &Event) -> bool {
         Event::Station { station } => auth.sees(station.id),
         Event::StationRemoved { station }
         | Event::Queue { station }
+        | Event::Playlists { station }
         | Event::Requests { station }
         | Event::Meters { station, .. }
         | Event::Spectrum { station, .. } => auth.sees(*station),
         Event::Module { .. } => auth.role == Role::Admin,
-        Event::Hello { .. } | Event::Library { .. } | Event::Alerts { .. } => true,
+        Event::Hello { .. }
+        | Event::Library { .. }
+        | Event::Alerts { .. }
+        | Event::Presets
+        | Event::Server { .. } => true,
     }
 }
 
@@ -75,6 +80,7 @@ fn hello(app: &App, auth: &Auth) -> Event {
     Event::Hello {
         version: env!("CARGO_PKG_VERSION"),
         server: app.server_id.clone(),
+        name: app.active().settings.name.clone(),
         stations: app.lives().iter().filter(|l| auth.sees(l.id)).map(|l| l.status()).collect(),
         alerts: visible_alerts(auth, app.alerts()),
     }

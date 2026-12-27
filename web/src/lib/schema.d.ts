@@ -905,6 +905,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stations/{station}/mood": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Leave out the playlists of other moods. Heard from the next track on. */
+        put: operations["control_set_mood"];
+        post?: never;
+        /** Use the playlists of all moods. */
+        delete: operations["control_end_mood"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stations/{station}/page": {
         parameters: {
             query?: never;
@@ -988,6 +1006,23 @@ export interface paths {
          *     keep a copy.
          */
         delete: operations["playlists_delete_playlist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/playlists/{playlist}/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Turn a playlist on or off, and leave everything else as it is. */
+        put: operations["playlists_set_enabled"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2151,6 +2186,9 @@ export interface components {
             /** @description The suggested one to keep comes first. */
             tracks: components["schemas"]["Track"][];
         };
+        Enabled: {
+            enabled: boolean;
+        };
         Enqueue: {
             /** @description Play it next instead of after the other queued tracks. */
             first?: boolean;
@@ -2359,6 +2397,8 @@ export interface components {
         /** @description Messages of the WebSocket at `/api/v1/events`. */
         Event: {
             alerts: components["schemas"]["Alert"][];
+            /** @description Name of the server. */
+            name: string;
             server: string;
             stations: components["schemas"]["StationStatus"][];
             /** @enum {string} */
@@ -2378,6 +2418,18 @@ export interface components {
             station: number;
             /** @enum {string} */
             type: "queue";
+        } | {
+            /** Format: int64 */
+            station: number;
+            /** @enum {string} */
+            type: "playlists";
+        } | {
+            /** @enum {string} */
+            type: "presets";
+        } | {
+            name: string;
+            /** @enum {string} */
+            type: "server";
         } | {
             /** Format: int64 */
             station: number;
@@ -2617,6 +2669,10 @@ export interface components {
              *     the address of the server.
              */
             youtube?: string | null;
+        };
+        Mood: {
+            /** @description One of the `moods` of the station. */
+            mood: string;
         };
         MoveTracks: {
             folder: string;
@@ -2974,6 +3030,12 @@ export interface components {
              *     }
              */
             kind: components["schemas"]["PlaylistKind"];
+            /**
+             * @description While the station is in another mood, the playlist is left out. Empty means that it fits
+             *     all moods.
+             * @default []
+             */
+            moods: string[];
             /** @default shuffled */
             order: components["schemas"]["Order"];
             /**
@@ -3440,6 +3502,10 @@ export interface components {
             /** Format: int32 */
             listeners: number;
             manual?: components["schemas"]["ManualPlaylist"] | null;
+            /** @description Only playlists of this mood, and those without any, are used. `null` means all. */
+            mood?: string | null;
+            /** @description Moods that can be chosen, from the playlists of the station. */
+            moods: string[];
             name: string;
             now?: components["schemas"]["NowPlaying"] | null;
             /** @description Address of the public player. */
@@ -5305,6 +5371,52 @@ export interface operations {
             };
         };
     };
+    control_set_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Mood"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationStatus"];
+                };
+            };
+        };
+    };
+    control_end_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StationStatus"];
+                };
+            };
+        };
+    };
     "public page_page": {
         parameters: {
             query?: never;
@@ -5531,6 +5643,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    playlists_set_enabled: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Enabled"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
             };
         };
     };

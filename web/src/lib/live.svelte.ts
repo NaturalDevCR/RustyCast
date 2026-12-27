@@ -29,6 +29,8 @@ class Live {
   /** Counts up when something has to be loaded again. */
   queues = new SvelteMap<number, number>()
   requests = new SvelteMap<number, number>()
+  playlists = new SvelteMap<number, number>()
+  presetsVersion = $state(0)
   libraryVersion = $state(0)
   /** Milliseconds, updated four times per second. */
   now = $state(Date.now())
@@ -144,9 +146,12 @@ class Live {
           this.update(s)
           count(this.queues, s.id)
           count(this.requests, s.id)
+          count(this.playlists, s.id)
         }
         this.alerts = e.alerts
         this.libraryVersion++
+        this.presetsVersion++
+        if (this.status) this.status.name = e.name
         break
       }
       case 'station':
@@ -157,6 +162,15 @@ class Live {
         break
       case 'queue':
         count(this.queues, e.station)
+        break
+      case 'playlists':
+        count(this.playlists, e.station)
+        break
+      case 'presets':
+        this.presetsVersion++
+        break
+      case 'server':
+        if (this.status) this.status.name = e.name
         break
       case 'requests':
         count(this.requests, e.station)

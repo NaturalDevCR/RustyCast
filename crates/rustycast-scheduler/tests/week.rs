@@ -28,8 +28,18 @@ fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playl
         priority: 0,
         interrupt: false,
         jingle: false,
+        moods: vec![],
         tracks,
     }
+}
+
+fn in_mood(mut p: Playlist, moods: &[&str]) -> Playlist {
+    p.moods = moods.iter().map(|m| m.to_string()).collect();
+    p
+}
+
+fn heard(log: &[(DateTime, Decision)]) -> HashSet<i64> {
+    log.iter().filter_map(|(_, d)| d.source.playlist()).collect()
 }
 
 fn rules(playlists: Vec<Playlist>) -> Rules {
@@ -364,4 +374,86 @@ fn requests_are_checked_against_repetition() {
         sim.planner.conflict(&sim.rules, &facts(99, "x", "y"), sim.now),
         Some(Relaxed::Everything)
     );
+}
+
+#[test]
+fn a_mood_leaves_out_the_playlists_of_other_moods() {
+    let rotation = PlaylistKind::Rotation { weight: 5 };
+    let evening = |id, mood| {
+        let mut p = in_mood(playlist(id, PlaylistKind::Scheduled, 40, 20), &[mood]);
+        p.windows = vec![window(&[], "18:00", "00:00")];
+        p
+    };
+    let mut jingles = in_mood(playlist(6, PlaylistKind::EverySongs { songs: 3 }, 4, 1), &["Party"]);
+    jingles.jingle = true;
+    let mut sim = Sim::new(
+        rules(vec![
+            playlist(1, rotation, 40, 20),
+            in_mood(playlist(2, rotation, 40, 20), &["Calm"]),
+            in_mood(playlist(3, rotation, 40, 20), &["Party", "Lounge"]),
+            evening(4, "Calm"),
+            evening(5, "Party"),
+            jingles,
+        ]),
+        monday(),
+    );
+    assert_eq!(heard(sim.run(18)), HashSet::from([1, 2, 3, 6]), "without a mood, all play");
+    sim.run(6);
+    // Upper and lower case make no difference.
+    sim.planner.state.mood = Some("calm".into());
+    assert_eq!(heard(sim.run(17)), HashSet::from([1, 2]));
+    sim.run(2);
+    assert_eq!(heard(sim.run(4)), HashSet::from([4]), "the mood continues in the next window");
+    sim.planner.state.mood = Some("Party".into());
+    sim.run(1);
+    assert_eq!(heard(sim.run(16)), HashSet::from([1, 3, 6]));
+}
+
+#[test]
+fn a_mood_never_causes_silence_and_yields_to_what_is_chosen_by_hand() {
+    let rotation = PlaylistKind::Rotation { weight: 5 };
+    let mut party = in_mood(playlist(2, rotation, 40, 20), &["Party"]);
+    party.windows = vec![window(&[], "12:00", "00:00")];
+    let mut sim =
+        Sim::new(rules(vec![in_mood(playlist(1, rotation, 40, 20), &["Calm"]), party]), monday());
+    sim.planner.state.mood = Some("Party".into());
+    assert_eq!(heard(sim.run(11)), HashSet::from([1]), "nothing else could play");
+    assert_eq!(sim.planner.state.mood.as_deref(), Some("Party"));
+    sim.run(2);
+    assert_eq!(heard(sim.run(4)), HashSet::from([2]));
+
+    let until = sim.now + 2.hours();
+    sim.planner.state.manual = Some((1, Some(until)));
+    sim.inputs.queue.push_back(pick(1, 1005));
+    let first = sim.run(1)[0].1;
+    assert_eq!(first.source, Source::Queue { item: 1 });
+    assert_eq!(heard(&sim.log[sim.log.len() - 5..]), HashSet::from([1]));
+    sim.run(2);
+    assert_eq!(heard(sim.run(2)), HashSet::from([2]), "back to the mood");
+}
+
+#[test]
+fn clockwheels_follow_the_mood() {
+    let wheel = |id, lists: &[i64]| Clockwheel {
+        id,
+        windows: vec![],
+        priority: id as i32,
+        interrupt: false,
+        steps: lists
+            .iter()
+            .map(|p| ClockwheelStep { content: StepContent::Playlist { playlist: *p }, count: 1 })
+            .collect(),
+    };
+    let mut r = rules(vec![
+        in_mood(playlist(1, PlaylistKind::Manual, 40, 20), &["Calm"]),
+        in_mood(playlist(2, PlaylistKind::Manual, 40, 20), &["Party"]),
+        playlist(3, PlaylistKind::Manual, 40, 20),
+    ]);
+    r.clockwheels = vec![wheel(1, &[1, 3]), wheel(2, &[2])];
+    let mut sim = Sim::new(r, monday());
+    assert_eq!(heard(sim.run(3)), HashSet::from([2]), "the higher priority");
+    sim.planner.state.mood = Some("Calm".into());
+    assert_eq!(heard(sim.run(3)), HashSet::from([1, 3]), "a wheel of another mood is left out");
+    sim.rules.clockwheels = vec![wheel(1, &[1, 2, 3])];
+    assert_eq!(heard(sim.run(3)), HashSet::from([1, 3]), "and so is a step");
 }
