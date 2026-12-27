@@ -923,10 +923,25 @@ fn files_are_named_as_somebody_wants() {
 
     // Songs that are added later have no place.
     let list = "https://www.deezer.com/playlist/1";
-    assert_eq!(s.watch(&admin, list, false, named("{n} {title}")).status, 422);
-    let w = s.watch(&admin, list, false, named("{title}")).ok();
+    // Spaces make a format too long only until they are cut off.
+    let padded = format!("{{n}} {{title}}{}", " ".repeat(200));
+    for numbered in ["{n} {title}", &padded] {
+        assert_eq!(s.watch(&admin, list, false, named(numbered)).status, 422, "{numbered}");
+    }
+    let mut options = named("{title}");
+    options["folder"] = json!("Watched");
+    let w = s.watch(&admin, list, false, options).ok();
     assert_eq!(w["options"]["name"], "{title}");
-    let change = json!({ "options": named("{title} ({n})") });
-    assert_eq!(s.api(&admin, "PATCH", &format!("{W}/{}", w["id"]), change).status, 422);
+    for numbered in ["{title} ({n})", &padded] {
+        let change = json!({ "options": named(numbered) });
+        let path = format!("{W}/{}", w["id"]);
+        assert_eq!(s.api(&admin, "PATCH", &path, change).status, 422, "{numbered}");
+    }
+    // The numbers for downloads are not lost to a list that cannot have them.
+    let last = s.list(&admin, "queue")["options"].clone();
+    assert_eq!(
+        (&last["name"], &last["folder"]),
+        (&json!("{n} {title} [{album}]"), &json!("Watched"))
+    );
     s.shut_down();
 }
