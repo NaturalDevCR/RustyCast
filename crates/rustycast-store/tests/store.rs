@@ -401,7 +401,7 @@ mod downloads {
 
         s.save_file(&file("c.mp3", "C", "3")).unwrap();
         s.finish_download(c.id, 1, false).unwrap();
-        assert_eq!(s.cancel_downloads(Which::Batch(first)).unwrap(), [b.id]);
+        assert_eq!(s.cancel_downloads(Which::Batch(first), None).unwrap(), [b.id]);
         s.fail_download(b.id, &Failure::new(FailureKind::Cancelled, "cancelled")).unwrap();
         let page = s.downloads(DownloadView::History, None, 2, 0).unwrap();
         assert_eq!((page.downloads.len(), page.total, page.queued), (2, 3, 0));
@@ -414,7 +414,7 @@ mod downloads {
         assert_eq!(s.retry_downloads(Which::One(c.id)).unwrap(), 0, "it went well");
         let again = s.download(a.id).unwrap();
         assert_eq!((again.attempts, again.error, again.finished_at), (0, None, None));
-        assert_eq!(s.cancel_downloads(Which::All).unwrap(), Vec::<i64>::new());
+        assert_eq!(s.cancel_downloads(Which::All, None).unwrap(), Vec::<i64>::new());
         assert_eq!(ids(&s, DownloadView::Queue, None), Vec::<i64>::new());
     }
 
@@ -454,7 +454,10 @@ mod downloads {
         // A download that waits makes its folder again, which must not be open to all then.
         s.forget_folder("Metal").unwrap();
         assert_eq!(seen(Some(&[two])), 1);
-        s.cancel_downloads(Which::All).unwrap();
+        s.cancel_downloads(Which::All, None).unwrap();
+        s.forget_folder("Metal").unwrap();
+        assert_eq!(s.folder_rules().unwrap().0.len(), 1, "somebody can try them again");
+        s.prune(-1).unwrap();
         s.forget_folder("Metal").unwrap();
         assert!(s.folder_rules().unwrap().0.is_empty());
     }
@@ -469,7 +472,7 @@ mod downloads {
         let duration = s.track(id).unwrap().duration.unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();
         s.add_track_source(id, Youtube, "abc").unwrap();
-        let mut same = song(Soundcloud, "1", "daft punk feat. Pharrell", "Get Lucky (Remastered)");
+        let mut same = song(Soundcloud, "1", "Pharrell, daft punk", "Get Lucky (Remastered)");
         same.duration = Some(duration + 4.0);
         let mut longer = same.clone();
         longer.duration = Some(duration + 6.0);
@@ -492,7 +495,7 @@ mod downloads {
         let (_dir, s) = store();
         add(&s, "", &[song(link::Source::Youtube, "a", "A", "1")]);
         let batch = add(&s, "", &[song(link::Source::Youtube, "b", "A", "1")]);
-        s.cancel_downloads(Which::Batch(batch)).unwrap();
+        s.cancel_downloads(Which::Batch(batch), None).unwrap();
         s.prune(1).unwrap();
         assert!(s.download_batch(batch).is_ok());
         s.prune(-1).unwrap();
@@ -565,7 +568,7 @@ mod downloads {
         s.move_folder("Top", "Up").unwrap();
         assert_eq!(s.watch(quiet).unwrap().options.folder, "Up/New");
         s.forget_waiting().unwrap();
-        s.cancel_downloads(Which::All).unwrap();
+        s.cancel_downloads(Which::All, None).unwrap();
         assert_eq!((s.watch(quiet).unwrap().songs, s.watch(busy).unwrap().songs), (2, 0));
         s.forget_folder("Up").unwrap();
         assert_eq!(s.folder_rules().unwrap().0.len(), 1);
@@ -576,6 +579,7 @@ mod downloads {
         s.delete_watch(quiet).unwrap();
         s.delete_watch(busy).unwrap();
         assert!(s.watch(quiet).is_err() && s.download_batch(batch.id).unwrap().watch.is_none());
+        s.prune(-1).unwrap();
         s.forget_folder("Up").unwrap();
         assert!(s.folder_rules().unwrap().0.is_empty());
     }

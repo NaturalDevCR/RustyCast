@@ -210,7 +210,8 @@ fn read(app: &App, watch: &Watch) -> Result<(Songs, bool), Refusal> {
         // Whoever empties a playlist and whoever gets no answer look the same.
         return Err(Failure::new(FailureKind::Unavailable, "there are no songs").into());
     }
-    let incomplete = found.total.is_some_and(|t| t > found.songs.len() + found.left_out);
+    let read = found.songs.len() + found.left_out;
+    let incomplete = found.cut || found.total.is_some_and(|total| total > read);
     Ok((found.songs, incomplete))
 }
 
@@ -292,7 +293,7 @@ pub fn create(app: &Arc<App>, auth: &Auth, new: NewWatchedPlaylist) -> ApiResult
         options: &DownloadOptions { folder, subfolder: false, ..options },
         every,
         owner,
-        incomplete: preview.total.is_some(),
+        incomplete: preview.incomplete,
     };
     let songs: Songs = preview.songs.into_iter().map(|s| s.song).collect();
     let id = app.store.create_watch(&watch, &songs, new.all)?;

@@ -12,6 +12,8 @@ use crate::song::{LONGEST, Listing, MOST, Song};
 use crate::web::{Sites, get_text};
 
 const NAME: &str = "Spotify";
+/// How many songs of a list its page shows.
+const SHOWN: usize = 100;
 
 pub fn read(sites: &Sites, link: &Link, cancelled: Cancelled) -> Result<Listing, Failure> {
     let (kind, id) = (link.kind.path(), &link.id);
@@ -26,10 +28,12 @@ pub fn read(sites: &Sites, link: &Link, cancelled: Cancelled) -> Result<Listing,
     if listing.songs.len() + listing.left_out >= 50 {
         let page = get_text(NAME, format!("{}/{kind}/{id}", sites.spotify), cancelled);
         match page {
-            Ok(html) => listing.total = count(&html).or(listing.total),
+            Ok(html) => listing.total = count(&html),
             Err(e) if e.kind == FailureKind::Cancelled => return Err(e),
-            Err(_) => {}
+            Err(_) => listing.total = None,
         }
+        let read = listing.songs.len() + listing.left_out;
+        listing.cut = listing.total.map_or(read >= SHOWN, |total| total > read);
     }
     listing.songs.truncate(MOST);
     Ok(listing)
@@ -50,14 +54,14 @@ fn entity(html: &str) -> Result<Value, Failure> {
         .and_then(|(_, rest)| rest.split_once('>'))
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .ok_or_else(changed)?;
-    let mut data: Value = serde_json::from_str(data.0).map_err(|_| changed())?;
-    let page = &mut data["props"]["pageProps"];
+    let data: Value = serde_json::from_str(data.0).map_err(|_| changed())?;
+    let page = &data["props"]["pageProps"];
     if page["status"].as_u64().is_some_and(|status| status >= 400) {
         return Err(missing());
     }
-    match page["state"]["data"]["entity"].take() {
+    match &page["state"]["data"]["entity"] {
         Value::Null => Err(changed()),
-        entity => Ok(entity),
+        entity => Ok(entity.clone()),
     }
 }
 
@@ -162,6 +166,14 @@ mod tests {
         format!(
             "<html><script id=\"__NEXT_DATA__\" type=\"application/json\">{data}</script></html>"
         )
+    }
+
+    #[test]
+    fn odd_pages_are_told_apart_from_songs() {
+        for data in ["[]", "\"x\"", r#"{"props":{"pageProps":{"state":"x"}}}"#] {
+            let html = format!("<script id=\"__NEXT_DATA__\" type=\"x\">{data}</script>");
+            assert_eq!(entity(&html).unwrap_err().kind, FailureKind::Outdated, "{data}");
+        }
     }
 
     #[test]

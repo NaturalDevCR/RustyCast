@@ -29,7 +29,7 @@
 <div class="grid basis-full gap-2 pb-2">
   {#if d.candidates.length}
     <ul class="grid gap-1">
-      {#each d.candidates as c, i (c.id)}
+      {#each d.candidates as c, i (i)}
         <li class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-line/40 px-3 py-2">
           <div class="min-w-0 grow basis-40">
             <p class="break-words">{c.title}</p>

@@ -17,7 +17,7 @@ use rustycast_store::{Batch, Download, DownloadState, StoreError};
 
 use super::find::{Found, complete, find};
 use super::import::{add_to_playlist, import, square};
-use super::queue::{progress, tell};
+use super::queue::{ATTEMPTS, progress, tell};
 use crate::app::App;
 use crate::library::free_space;
 
@@ -237,13 +237,25 @@ pub(super) fn download(
     room(&folder.0)?;
     room(&app.config.media_dir)?;
 
-    if target.source.is_catalogue() {
+    if download.song.source.is_catalogue() {
         download.song = complete(app, download.song, &cancelled)?;
-        target = match find(app, tools, &download.song, &cancelled)? {
-            Found::Song(song) => *song,
-            Found::Several(songs) => return Ok(Outcome::Several(songs)),
-        };
-        download.choice = Some(target.clone());
+        if target.source.is_catalogue() {
+            let last = download.attempts >= ATTEMPTS;
+            target = match find(app, tools, &download.song, last, &cancelled)? {
+                Found::Song(song) => *song,
+                Found::Several(songs) => return Ok(Outcome::Several(songs)),
+            };
+            download.choice = Some(target.clone());
+        }
+        if !download.again
+            && let Some(track) = known(app, &target, &batch).map_err(not_stored)?
+        {
+            // Only its name there is a little different.
+            let source = download.song.source;
+            app.store.add_track_source(track, source, &download.song.id).map_err(not_stored)?;
+            add_to_playlist(app, options.playlist, track);
+            return Ok(Outcome::Skipped(track));
+        }
     }
 
     state(DownloadState::Downloading)?;

@@ -3425,6 +3425,8 @@ export interface components {
         Preview: {
             /** @description To download some of these songs. Can be used for an hour. */
             id: string;
+            /** @description There are more, or could be, than those that could be read. */
+            incomplete: boolean;
             kind?: components["schemas"]["Kind"] | null;
             /** @description Live streams, and what is longer than 4 hours. They cannot be downloaded. */
             left_out: number;
@@ -4465,7 +4467,10 @@ export interface operations {
     };
     downloads_cancel_batch: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only what is in the queue, or only what waits for a choice. Otherwise both. */
+                view?: "queue" | "choice" | "history";
+            };
             header?: never;
             path: {
                 batch: number;

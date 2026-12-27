@@ -70,7 +70,7 @@
       {#if found.source === 'spotify' || found.source === 'deezer'}
         <p class="hint">
           {t('downloads.by_name')}
-          {#if found.source === 'spotify' && found.total}{t('downloads.spotify_part')}{/if}
+          {#if found.source === 'spotify' && found.incomplete}{t('downloads.spotify_part')}{/if}
         </p>
       {/if}
     </div>

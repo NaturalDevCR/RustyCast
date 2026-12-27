@@ -34,12 +34,16 @@ const ALERT: &str = "downloads";
 const BLOCKED: i64 = 30 * 60;
 /// How long to wait before the second and the third attempt, in seconds.
 const RETRY: [i64; 2] = [60, 300];
+/// How many attempts can have failed before the last one.
+pub(super) const ATTEMPTS: i64 = RETRY.len() as i64;
 /// So many failures of the same kind, one after the other, are no coincidence.
 const TOO_MANY: u32 = 3;
 /// How long the queue rests if song after song finds no connection or memory, in seconds.
 const REST: i64 = 300;
 /// How long it goes on like that before the songs themselves count as failed.
 const OUTAGE: Duration = Duration::from_secs(24 * 3600);
+/// Without another failure for this long, it was over.
+const CALM: Duration = Duration::from_secs(3600);
 /// How often progress is told.
 const TELL: Duration = Duration::from_millis(500);
 /// An account that was needed once is used from the start for this long.
@@ -52,6 +56,12 @@ pub enum Pause {
     /// Somebody wanted it.
     Person,
     DiskFull,
+}
+
+struct Outage {
+    since: Instant,
+    last: Instant,
+    songs: HashSet<i64>,
 }
 
 struct Running {
@@ -71,8 +81,8 @@ struct State {
     blocked: HashMap<Source, i64>,
     /// Since when a site only answers with an account.
     account: HashMap<Source, Instant>,
-    /// The songs that found no connection or too little memory since the last success, and since when.
-    outage: Option<(Instant, HashSet<i64>)>,
+    /// The songs that found no connection or too little memory, one after the other.
+    outage: Option<Outage>,
     /// Until when nothing is tried because of that.
     rest: Option<i64>,
     /// How often in a row a site refused, and how often yt-dlp did not understand it.
@@ -278,6 +288,8 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         state.last = (!matches!(result, Ok(Outcome::Skipped(_)))).then(Instant::now);
         if matches!(result, Ok(Outcome::Done(_))) {
             (state.blocks, state.misreads) = (0, 0);
+        }
+        if got_answer(&result) {
             (state.outage, state.rest) = (None, None);
         }
     }
@@ -285,6 +297,18 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         app.clear_alert(ALERT);
     }
     tell(app, true);
+}
+
+/// Whether a site answered, whatever it said.
+fn got_answer(result: &Result<Outcome, Failure>) -> bool {
+    use FailureKind::{Blocked, Extractor, NeedsLogin, NoMatch, TooLong, Unavailable};
+    match result {
+        Ok(Outcome::Done(_) | Outcome::Several(_)) => true,
+        Ok(Outcome::Skipped(_) | Outcome::Later) => false,
+        Err(e) => {
+            matches!(e.kind, Blocked | Extractor | NeedsLogin | NoMatch | TooLong | Unavailable)
+        }
+    }
 }
 
 /// Where a song is downloaded from in the end.
@@ -372,11 +396,15 @@ fn failed(
 /// do with them. The queue rests then.
 fn is_outage(queue: &Queue, id: i64) -> bool {
     let mut state = lock(&queue.state);
-    let (since, songs) = state.outage.get_or_insert_with(|| (Instant::now(), HashSet::new()));
-    songs.insert(id);
-    let outage = songs.len() >= TOO_MANY as usize && since.elapsed() < OUTAGE;
+    let now = Instant::now();
+    let before = state.outage.take().filter(|o| o.last.elapsed() < CALM);
+    let mut o = before.unwrap_or(Outage { since: now, last: now, songs: HashSet::new() });
+    o.last = now;
+    o.songs.insert(id);
+    let outage = o.songs.len() >= TOO_MANY as usize && o.since.elapsed() < OUTAGE;
+    state.outage = Some(o);
     if outage {
-        state.rest = Some(now() + REST);
+        state.rest = Some(rustycast_store::now() + REST);
     }
     outage
 }
@@ -428,17 +456,18 @@ pub(super) fn check(app: &App, auth: &Auth, which: Which) -> ApiResult<Batch> {
 }
 
 /// Cancels what waits or runs. What is over stays as it is.
-pub fn cancel(app: &App, auth: &Auth, which: Which) -> ApiResult<()> {
+/// `view`: only what is there.
+pub fn cancel(app: &App, auth: &Auth, which: Which, view: Option<DownloadView>) -> ApiResult<()> {
     check(app, auth, which)?;
-    stop(app, which)?;
+    stop(app, which, view)?;
     tell(app, true);
     Ok(())
 }
 
-fn stop(app: &App, which: Which) -> Result<(), StoreError> {
+fn stop(app: &App, which: Which, view: Option<DownloadView>) -> Result<(), StoreError> {
     // Held, so that none can begin between the two.
     let state = lock(&app.downloads.queue.state);
-    for id in app.store.cancel_downloads(which)? {
+    for id in app.store.cancel_downloads(which, view)? {
         if let Some(running) = state.running.get(&id) {
             running.cancel.store(true, Ordering::Release);
         }
@@ -449,12 +478,13 @@ fn stop(app: &App, which: Which) -> Result<(), StoreError> {
 /// For the removal of the module. Nothing of the queue stays but its history.
 pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
     app.store.forget_waiting()?;
-    stop(app, Which::All)?;
+    stop(app, Which::All, None)?;
     set_pause(app, None)?;
     {
         let mut state = lock(&app.downloads.queue.state);
         state.blocked.clear();
         state.account.clear();
+        (state.outage, state.rest) = (None, None);
     }
     app.downloads.queue.hurry();
     app.clear_alert(ALERT);
