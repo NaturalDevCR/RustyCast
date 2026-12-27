@@ -4,12 +4,15 @@
 pub mod archive;
 pub mod check;
 pub mod cookies;
+pub mod failure;
 #[cfg(feature = "fake")]
 #[doc(hidden)]
 pub mod fake;
+pub mod link;
 pub mod memory;
 pub mod process;
 pub mod release;
+pub mod song;
 pub mod tools;
 
 /// Why a tool could not be installed or used.
