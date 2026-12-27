@@ -234,6 +234,14 @@ test('the library shows how far the analysis is', async () => {
     waiting: false,
   }
   await page.route('**/api/v1/library/analysis', (route) => route.fulfill({ json: progress }))
+  // The server still tells of its own progress up to a second after its work.
+  let real = false
+  await page.routeWebSocket(/\/api\/v1\/events/, (ws) => {
+    const server = ws.connectToServer()
+    server.onMessage((message) => {
+      if (real || JSON.parse(String(message)).type !== 'analysis') ws.send(message)
+    })
+  })
   await page.reload()
   await expect(card).toContainText('Analyzing songs: 30 of 100')
   await expect(card).toContainText('30 % · about 25 min left')
@@ -241,6 +249,7 @@ test('the library shows how far the analysis is', async () => {
   await expect(card).toContainText('can be played already: 60')
   await expect(card).toContainText('Now: One.mp3')
   await expect(card.getByRole('progressbar')).toHaveAttribute('value', '30')
+  real = true
   await page.unroute('**/api/v1/library/analysis')
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Music library' })).toBeVisible()
