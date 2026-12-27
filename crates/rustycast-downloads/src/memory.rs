@@ -62,28 +62,35 @@ impl Memory {
         groups.chain(read(&self.machine).as_deref().and_then(of_machine)).min()
     }
 
-    /// What is left, if that is too little to go on.
+    /// What is left, if that is too little to go on. For a program that runs: what it takes is not
+    /// told late. See [`wait_for`](Self::wait_for) for the start.
     pub(crate) fn short(&self) -> Option<u64> {
         self.available().filter(|left| *left < KEEP)
     }
 
-    /// Whether something can start that takes this much at its peak. Looks for a while before it
-    /// says no.
-    pub(crate) fn need(&self, peak: u64, cancelled: Cancelled) -> Result<(), ToolError> {
-        let needed = peak + KEEP;
+    /// Looks for a while whether this much is left. Otherwise, or if it is cancelled, it gives what
+    /// there is.
+    pub(crate) fn wait_for(&self, needed: u64, cancelled: Cancelled) -> Result<(), u64> {
         let start = Instant::now();
         while let Some(left) = self.available().filter(|left| *left < needed) {
-            if cancelled() {
-                return Err(ToolError::Cancelled);
-            }
-            if start.elapsed() >= self.patience {
-                let (needed, left) = (needed / MB, left / MB);
-                let why = format!("{needed} MB have to be free, and there are {left} MB");
-                return Err(ToolError::Memory(why));
+            if cancelled() || start.elapsed() >= self.patience {
+                return Err(left);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    /// Whether something can start that takes this much at its peak.
+    pub(crate) fn need(&self, peak: u64, cancelled: Cancelled) -> Result<(), ToolError> {
+        let needed = peak + KEEP;
+        self.wait_for(needed, cancelled).map_err(|left| {
+            if cancelled() {
+                return ToolError::Cancelled;
+            }
+            let (needed, left) = (needed / MB, left / MB);
+            ToolError::Memory(format!("{needed} MB have to be free, and there are {left} MB"))
+        })
     }
 }
 
@@ -150,6 +157,8 @@ fn above(own: &str) -> impl Iterator<Item = &Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::set_memory;
+    use crate::process::{Limits, ProcessError, command, run};
 
     const MEMINFO: &str = "MemTotal:        8124256 kB\nMemFree:          301508 kB\n\
         MemAvailable:    6291456 kB\nBuffers:          112640 kB\n";
@@ -295,6 +304,36 @@ mod tests {
             (Memory::system().patience, Memory::at(dir.path()).patience),
             (LATE, Duration::ZERO)
         );
+    }
+
+    #[test]
+    fn only_the_start_of_a_program_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        set_memory(dir.path(), 10);
+        let memory = Memory { patience: Duration::from_secs(60), ..Memory::at(dir.path()) };
+        let total = Duration::from_secs(20);
+        let run = |script: &str, cancelled: Cancelled| {
+            let mut c = command(Path::new("/bin/sh"), dir.path());
+            c.args(["-c", script]);
+            run(c, Limits { total, silence: total }, &memory, cancelled, &mut |_| {})
+        };
+        let start = Instant::now();
+        let soon = || start.elapsed() > Duration::from_millis(200);
+        let e = run("echo > ran", &soon).unwrap_err();
+        assert!(matches!(e, ProcessError::Cancelled), "{e:?}");
+        assert!(!dir.path().join("ran").exists());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                set_memory(dir.path(), 1000);
+            });
+            run("echo > ran", &|| false).unwrap();
+        });
+        assert!(dir.path().join("ran").exists());
+        // What a program takes is not late.
+        let e = run("echo 'MemAvailable: 40960 kB' > proc/meminfo; sleep 60", &|| false);
+        assert!(matches!(e, Err(ProcessError::Memory(_))), "{e:?}");
+        assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
     }
 
     /// On the machine that the tests run on. Fails if the kernel names things in another way.

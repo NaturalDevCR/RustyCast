@@ -11,11 +11,9 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group, setpriority_pgrp};
 
-use crate::memory::{Memory, ended_with};
+use crate::memory::{KEEP, Memory, ended_with};
 
 /// How often to look at the program and at the memory that is left. See [`KEEP`].
-///
-/// [`KEEP`]: crate::memory::KEEP
 const STEP: Duration = Duration::from_millis(50);
 /// How much later than the program the server may notice that both have to end. systemd sends the
 /// signal to all at the same moment.
@@ -237,8 +235,8 @@ pub(crate) fn stopping(cancelled: Cancelled) -> bool {
 /// Waits for the end. `on_line` receives each line of the standard output without its end. Nobody
 /// looks at the memory while it works, so it must not take long.
 ///
-/// Nothing is started if `cancelled` says so already, or if there is too little memory. The program
-/// ends when there is too little left.
+/// Nothing is started if `cancelled` says so already, or if there is too little memory for a while.
+/// The program ends as soon as there is too little left.
 pub fn run(
     mut command: Command,
     limits: Limits,
@@ -246,12 +244,11 @@ pub fn run(
     cancelled: Cancelled,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Output, ProcessError> {
+    let enough = memory.wait_for(KEEP, cancelled);
     if cancelled() {
         return Err(ProcessError::Cancelled);
     }
-    if let Some(left) = memory.short() {
-        return Err(ProcessError::Memory(left));
-    }
+    enough.map_err(ProcessError::Memory)?;
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut group = Group { child: spawn(&mut command)?, reaped: false };
     group.step_back();
