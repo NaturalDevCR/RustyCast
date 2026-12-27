@@ -2040,7 +2040,7 @@ export interface components {
             station?: number | null;
         };
         /** @enum {string} */
-        AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "disk_low" | "backup_failed" | "downloads_failing";
+        AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "raw_audio_refused" | "disk_low" | "backup_failed" | "downloads_failing";
         /** @enum {string} */
         AnalysisState: "pending" | "done" | "failed";
         /** @description Which song it is. */
