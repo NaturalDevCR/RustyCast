@@ -634,6 +634,32 @@ fn youtube_is_tested_with_the_cookies() {
     assert_eq!((three(&status), s.problem()), ([Some(NEW), Some(OLD), None], None));
 }
 
+#[test]
+fn bad_cookies_do_not_hold_back_a_good_version() {
+    // YouTube works from this address, only not with these cookies.
+    let s = Server::installed();
+    set_cookies(&s.app, COOKIES).unwrap();
+    let bad = "'; [ \"$cookies\" != 1 ] || { echo 'ERROR: old session' >&2; exit 1; }; echo '";
+    s.fake.set(|b| (b.yt_dlp, b.warning) = (NEW.into(), Some(bad.into())));
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(NEW), Some(OLD), None], None));
+    assert_eq!(status.youtube, None);
+}
+
+#[test]
+fn cookies_that_cannot_be_read_do_not_matter_for_the_tools() {
+    let s = Server::installed();
+    set_cookies(&s.app, COOKIES).unwrap();
+    std::fs::write(s.folder().join("cookies.txt"), ".youtube.com\tTRUE\t/\tTR").unwrap();
+    s.answer(OLD, "echo 'ERROR: Sign in to confirm you are not a bot' >&2; exit 1");
+    let status = s.run(Job::Test);
+    assert!(status.youtube.unwrap().contains("not a bot"));
+    assert_eq!(s.problem(), None);
+    s.fake.set(|b| b.yt_dlp = NEW.into());
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(NEW), Some(OLD), None], None));
+}
+
 /// What all tests of this file have logged so far.
 fn logged() -> String {
     static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());

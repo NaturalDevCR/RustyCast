@@ -405,7 +405,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Ask YouTube again with the versions in use, and with its cookies if there are some. */
+        /** Ask YouTube again with the versions in use, and after a refusal also with its cookies. */
         post: operations["modules_test"];
         delete?: never;
         options?: never;

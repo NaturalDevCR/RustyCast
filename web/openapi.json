@@ -756,7 +756,7 @@
         "tags": [
           "modules"
         ],
-        "summary": "Ask YouTube again with the versions in use, and with its cookies if there are some.",
+        "summary": "Ask YouTube again with the versions in use, and after a refusal also with its cookies.",
         "operationId": "modules_test",
         "responses": {
           "202": {

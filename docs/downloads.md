@@ -68,7 +68,7 @@ Open Administration > Modules and choose **Install**. In our tests with a fast c
 
 At the end the module asks YouTube about one video, without downloading it. If YouTube does not answer, the module is installed all the same, and the page shows a hint.
 
-**Test YouTube** repeats this at any time. YouTube can also refuse because of the address of your server. The test uses the [cookies](#cookies) of YouTube if you have saved some, so they can solve this: save them and choose **Test YouTube** again.
+**Test YouTube** repeats this at any time. YouTube can also refuse because of the address of your server. If you have saved [cookies](#cookies) of YouTube, the test tries again with them after a refusal. So they can solve this: save them and choose **Test YouTube** again.
 
 ## Updates
 
@@ -90,7 +90,7 @@ If a tool is missing or does not work, the page says so and offers **Repair**. I
 
 ## Cookies
 
-Some videos need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account. This version stores them, tests them, and uses those of YouTube for the test of YouTube, also in updates.
+Some videos need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account. This version stores and tests them. It also uses those of YouTube when YouTube refuses the test of the tools without them, for example in an update or a repair.
 
 > **Whoever has this file is signed in as the account.** YouTube can also block an account that is used this way, temporarily or forever. Use a secondary account, not your own.
 

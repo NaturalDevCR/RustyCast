@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustycast_downloads::cookies::{self, Site};
+use rustycast_downloads::cookies::{self, CookieCopy, Site};
 use rustycast_downloads::release::Release;
 use rustycast_downloads::tools::{Tool, Toolbox};
 use rustycast_downloads::{ToolError, check};
@@ -184,9 +184,21 @@ fn fetch(app: &App, tool: Tool, release: &Release) -> Result<Version, ToolError>
 /// Why YouTube does not answer, or was not asked for lack of memory, if so. Fails if the server
 /// stops, or if the machine has a problem that has nothing to do with YouTube.
 fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError> {
-    // Only a copy, which goes away here: what yt-dlp writes into it is not kept.
-    let cookies = app.downloads.cookies.copy_for(Site::Youtube, &set.home)?;
-    match noticed(app, check::youtube(set, cookies.as_ref(), &|| app.is_stopping())) {
+    let ask = |cookies: Option<&CookieCopy>| {
+        noticed(app, check::youtube(set, cookies, &|| app.is_stopping()))
+    };
+    // Without cookies first: old ones can make a good version look bad, and the account is only
+    // used when it is needed.
+    let mut result = ask(None);
+    if let Err(ToolError::Test(_)) = result {
+        // Only a copy, which goes away here: what yt-dlp writes into it is not kept.
+        match app.downloads.cookies.copy_for(Site::Youtube, &set.home) {
+            Ok(None) => {}
+            Ok(Some(copy)) => result = ask(Some(&copy)),
+            Err(e) => tracing::warn!("cannot read the cookies: {e}"),
+        }
+    }
+    match result {
         Ok(()) => Ok(None),
         Err(e @ (ToolError::Cancelled | ToolError::NotExecutable | ToolError::Io(_))) => Err(e),
         Err(e) => {
