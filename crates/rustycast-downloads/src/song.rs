@@ -43,8 +43,10 @@ pub struct Listing {
     pub songs: Vec<Song>,
     /// Live streams and what is too long.
     pub left_out: usize,
-    /// How many there are, if not all of them could be read.
+    /// How many there are, if that is known.
     pub total: Option<usize>,
+    /// There are more, or could be, than those that were read.
+    pub cut: bool,
 }
 
 /// Words that say something about a video and nothing about the song.

@@ -57,6 +57,8 @@ pub struct Preview {
     pub left_out: usize,
     /// How many there are, if not all of them could be read.
     pub total: Option<usize>,
+    /// There are more, or could be, than those that could be read.
+    pub incomplete: bool,
 }
 
 struct Found {
@@ -140,7 +142,7 @@ fn search(
         Err(e) if music.is_err() => return Err(e),
         Err(e) => tracing::warn!("YouTube: {e}"),
     }
-    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total: None })
+    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total: None, cut: false })
 }
 
 /// Fails if somebody may not use other sites than the known ones.
@@ -245,6 +247,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
         left_out: listing.left_out,
         total: listing.total.filter(|total| *total > read),
+        incomplete: listing.cut || listing.total.is_some_and(|total| total > read),
     };
     let mut found = lock(&module.previews.found);
     found.retain(|f| f.at.elapsed() < EXPIRES);

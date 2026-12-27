@@ -123,7 +123,7 @@ async fn cancel(
     auth: Auth,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    change(app, auth, move |a, auth| downloads::cancel(a, auth, Which::One(id))).await
+    change(app, auth, move |a, auth| downloads::cancel(a, auth, Which::One(id), None)).await
 }
 
 /// Try again what failed or was cancelled.
@@ -150,15 +150,24 @@ async fn choose(
     change(app, auth, move |a, auth| downloads::choose(a, auth, id, body)).await
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct Part {
+    /// Only what is in the queue, or only what waits for a choice. Otherwise both.
+    #[param(inline)]
+    view: Option<DownloadView>,
+}
+
 /// Cancel all of a group that is not over.
 #[utoipa::path(post, path = "/downloads/batches/{batch}/cancel", tag = "downloads",
-    params(("batch" = i64, Path)), responses((status = NO_CONTENT)))]
+    params(("batch" = i64, Path), Part), responses((status = NO_CONTENT)))]
 async fn cancel_batch(
     State(app): State<Arc<App>>,
     auth: Auth,
     Path(id): Path<i64>,
+    Query(part): Query<Part>,
 ) -> ApiResult<StatusCode> {
-    change(app, auth, move |a, auth| downloads::cancel(a, auth, Which::Batch(id))).await
+    change(app, auth, move |a, auth| downloads::cancel(a, auth, Which::Batch(id), part.view)).await
 }
 
 /// Try again all of a group that failed.

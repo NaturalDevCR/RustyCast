@@ -541,6 +541,20 @@ fn songs_of_catalogues_are_found_on_youtube() {
     }
     assert_eq!(choose(&admin, &good["id"], json!({ "link": video("song0000001") })).status, 409);
 
+    // Under another name, the same video is found again.
+    let found = |id: &str, title: &str| Found {
+        id: id.into(),
+        title: title.into(),
+        artist: "Band 1".into(),
+        album: "Hits".into(),
+        duration: "0:03".into(),
+    };
+    fake.set(|b| b.music = vec![found("song0000002", "Song 1")]);
+    s.get(&admin, "https://www.deezer.com/track/1", &[0], mp3.clone()).ok();
+    let again = s.downloaded(&admin)["downloads"][0].clone();
+    assert_eq!((&again["state"], &again["track"]), (&json!("skipped"), &good["track"]));
+    fake.set(|b| b.music.clear());
+
     // Somebody knows better where it is.
     let id = &lost["id"];
     for link in ["Song 4", "https://www.youtube.com/playlist?list=PLfake3", "https://example.com/x"]
@@ -549,7 +563,7 @@ fn songs_of_catalogues_are_found_on_youtube() {
         assert_eq!(answer.code(), (422, "choice_link".into()), "{link}");
     }
     choose(&admin, id, json!({ "link": "https://youtu.be/song0000005" })).ok();
-    assert_eq!(s.downloaded(&admin)["downloads"][0]["state"], "done");
+    assert!(all(&s.downloaded(&admin), "state").iter().all(|state| state != "failed"));
     assert!(s.dir.path().join("media/New/Band 4 - Song 4.mp3").exists());
 
     // Only another recording was found.
@@ -559,6 +573,9 @@ fn songs_of_catalogues_are_found_on_youtube() {
     let asks = &list["downloads"][0];
     assert_eq!((&asks["state"], &list["queued"]), (&json!("needs_choice"), &json!(0)));
     assert_eq!(asks["candidates"][0]["title"], "Song 1");
+    assert_eq!(asks["retry_at"], Value::Null);
+    let other_tab = format!("{D}/batches/{}/cancel?view=queue", asks["batch"]);
+    s.api(&admin, "POST", &other_tab, Value::Null).ok();
     let id = &asks["id"];
     assert_eq!(choose(&admin, id, json!({ "candidate": 7 })).status, 404);
     assert_eq!(choose(&Client::default(), id, json!({ "candidate": 0 })).status, 401);

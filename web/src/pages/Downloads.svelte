@@ -118,12 +118,15 @@
 
   const act = (path: '/api/v1/downloads/pause' | '/api/v1/downloads/resume') =>
     attempt(() => ok(api.POST(path)))
-  const batch = (id: number, what: 'cancel' | 'retry') =>
-    attempt(() =>
-      ok(
-        api.POST(`/api/v1/downloads/batches/{batch}/${what}`, { params: { path: { batch: id } } }),
-      ),
-    )
+  /** Only of this tab: the others of the group are not seen here. */
+  const cancel = (batch: number) => {
+    const params = { path: { batch }, query: { view } }
+    return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/cancel', { params })))
+  }
+  const retry = (batch: number) => {
+    const params = { path: { batch } }
+    return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/retry', { params })))
+  }
 </script>
 
 <header class="flex flex-wrap items-center justify-between gap-3">
@@ -213,7 +216,7 @@
           <button
             class="btn"
             aria-label="{t('downloads.cancel_all')}: {g.batch.title}"
-            onclick={() => batch(g.batch.id, 'cancel')}
+            onclick={() => cancel(g.batch.id)}
           >
             {t('downloads.cancel_all')}
           </button>
@@ -221,7 +224,7 @@
           <button
             class="btn"
             aria-label="{t('downloads.retry_all')}: {g.batch.title}"
-            onclick={() => batch(g.batch.id, 'retry')}
+            onclick={() => retry(g.batch.id)}
           >
             {t('downloads.retry_all')}
           </button>

@@ -435,7 +435,8 @@ async function download() {
   await button(/^This one: Band 1/).click()
   await expect(page.getByText('Nothing to choose.')).toBeVisible()
   await page.getByRole('main').getByRole('link', { name: 'History' }).click()
-  await expect(rows.filter({ hasText: 'Song 1 (Live)' })).toContainText('Done')
+  // That video was downloaded before.
+  await expect(rows.filter({ hasText: 'Song 1 (Live)' })).toContainText('Already in the library')
 
   await box.fill('https://www.youtube.com/watch?v=blocked0001')
   await box.press('Enter')

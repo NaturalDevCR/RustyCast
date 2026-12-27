@@ -35,7 +35,7 @@ A search looks in YouTube Music first and then in YouTube. Songs from YouTube Mu
 
 They only tell which songs there are. RustyCast looks for each on YouTube Music, and among the videos of YouTube if it is not there. Title, artist, album and cover are those of Spotify or Deezer.
 
-A song is only taken without asking if the title is the same, an artist is the same, the length differs by no more than 10 seconds, and both or none are live, a remix, acoustic, instrumental, karaoke, a cover, sped up or slowed down. If YouTube only has something similar, the song waits under **To choose**, with up to 5 candidates. There you can also paste a link of YouTube. The menu shows how many songs wait.
+A song is only taken without asking if the title is the same, an artist is the same, the length differs by no more than 10 seconds, both or none are live, a remix, acoustic, instrumental, karaoke, a cover, recorded again, sped up or slowed down, and nobody is named with "with" in only one of them. If YouTube only has something similar, the song waits under **To choose**, with up to 5 candidates. There you can also paste a link of YouTube. The menu shows how many songs wait.
 
 If nothing similar is found, the download fails. **Say where it is** in the history takes a link of YouTube for it.
 

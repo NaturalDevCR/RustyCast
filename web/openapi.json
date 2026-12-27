@@ -366,6 +366,20 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "Only what is in the queue, or only what waits for a choice. Otherwise both.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queue",
+                "choice",
+                "history"
+              ]
+            }
           }
         ],
         "responses": {
@@ -8455,12 +8469,17 @@
           "title",
           "source",
           "songs",
-          "left_out"
+          "left_out",
+          "incomplete"
         ],
         "properties": {
           "id": {
             "type": "string",
             "description": "To download some of these songs. Can be used for an hour."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "There are more, or could be, than those that could be read."
           },
           "kind": {
             "oneOf": [

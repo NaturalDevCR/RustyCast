@@ -1,5 +1,7 @@
 //! Finds the songs of catalogues without sound, like Spotify, on YouTube.
 
+use std::collections::HashSet;
+
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
 use rustycast_downloads::matching::{Match, choose};
@@ -40,11 +42,13 @@ pub(super) fn complete(app: &App, song: Song, cancelled: Cancelled) -> Result<So
     }
 }
 
-/// Looks among the songs of YouTube Music, and among videos if none of them is certain.
+/// Looks among the songs of YouTube Music, and among videos if none of them is certain. `last`: there
+/// is no other attempt after this one.
 pub(super) fn find(
     app: &App,
     tools: &Toolbox,
     wanted: &Song,
+    last: bool,
     cancelled: Cancelled,
 ) -> Result<Found, Failure> {
     // More names than the first find less.
@@ -64,18 +68,22 @@ pub(super) fn find(
         Err(e) if e.kind == FailureKind::Cancelled => return Err(e),
         Err(e) => {
             tracing::warn!("YouTube Music: {e}");
-            Some(e)
+            // YouTube itself may go on answering.
+            let kind = if e.kind == FailureKind::Blocked { FailureKind::Network } else { e.kind };
+            Some(Failure::new(kind, e.message))
         }
     };
     let videos = with_account(app, Source::Youtube, tools, cancelled, &mut |session| {
         ytdlp::search(session, words, VIDEOS)
     })?;
-    all.extend(videos.songs);
+    let known: HashSet<String> = all.iter().map(|s: &Song| s.id.clone()).collect();
+    all.extend(videos.songs.into_iter().filter(|v| !known.contains(&v.id)));
     let Match { safe, possible } = choose(wanted, &all);
     match (safe, problem) {
         (Some(song), _) => Ok(Found::Song(Box::new(song))),
+        // It could have been certain there, so nobody is asked yet.
+        (None, Some(e)) if e.kind == FailureKind::Network && !last => Err(e),
         (None, _) if !possible.is_empty() => Ok(Found::Several(possible)),
-        // It could have been there.
         (None, Some(e)) => Err(e),
         (None, None) => {
             Err(Failure::new(FailureKind::NoMatch, "nothing on YouTube is certainly this song"))
