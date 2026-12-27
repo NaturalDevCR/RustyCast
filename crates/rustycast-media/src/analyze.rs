@@ -54,14 +54,14 @@ pub enum AnalysisError {
     Cancelled,
 }
 
-/// Analyzes a file. `cancelled` is polled regularly.
-pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, AnalysisError> {
+/// Decodes a whole file block by block and returns its number of frames. `cancelled` is polled
+/// regularly.
+pub(crate) fn read_all(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+    mut each: impl FnMut(&[f32]) -> Result<(), AnalysisError>,
+) -> Result<u64, AnalysisError> {
     let mut decoder = Decoder::open(path)?;
-    let mut meter = EbuR128::new(2, SAMPLE_RATE_HZ, Mode::I | Mode::TRUE_PEAK)?;
-    let mut weighting = KWeighting::new();
-    let mut fingerprint = FingerprintBuilder::new();
-    let mut hops: Vec<(f32, f32)> = Vec::new();
-    let (mut energy, mut peak, mut frames) = (0.0f64, 0.0f32, 0usize);
     let mut audio = Vec::new();
     loop {
         if cancelled() {
@@ -77,8 +77,23 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
             }
             Err(e) => return Err(e.into()),
         };
-        meter.add_frames_f32(&audio)?;
-        fingerprint.add(&audio);
+        each(&audio)?;
+        if !more {
+            return Ok(decoder.frames());
+        }
+    }
+}
+
+/// Analyzes a file. `cancelled` is polled regularly.
+pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, AnalysisError> {
+    let mut meter = EbuR128::new(2, SAMPLE_RATE_HZ, Mode::I | Mode::TRUE_PEAK)?;
+    let mut weighting = KWeighting::new();
+    let mut fingerprint = FingerprintBuilder::new();
+    let mut hops: Vec<(f32, f32)> = Vec::new();
+    let (mut energy, mut peak, mut frames) = (0.0f64, 0.0f32, 0usize);
+    let length = read_all(path, cancelled, |audio| {
+        meter.add_frames_f32(audio)?;
+        fingerprint.add(audio);
         for frame in audio.chunks_exact(2) {
             energy += weighting.energy([frame[0], frame[1]]);
             peak = peak.max(frame[0].abs()).max(frame[1].abs());
@@ -88,15 +103,13 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
                 (energy, peak, frames) = (0.0, 0.0, 0);
             }
         }
-        if !more {
-            break;
-        }
-    }
+        Ok(())
+    })?;
     if frames > 0 {
         hops.push((energy_to_lufs(energy / frames as f64), peak));
     }
 
-    let duration = decoder.frames() as f64 / SAMPLE_RATE_HZ as f64;
+    let duration = length as f64 / SAMPLE_RATE_HZ as f64;
     let integrated = meter.loudness_global()? as f32;
     let lufs = (integrated.is_finite() && integrated > -65.0).then_some(integrated);
     let true_peak = meter.true_peak(0)?.max(meter.true_peak(1)?) as f32;

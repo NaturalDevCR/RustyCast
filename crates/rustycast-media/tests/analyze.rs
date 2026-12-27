@@ -154,3 +154,81 @@ fn the_same_recording_is_found_in_other_formats() {
     }
     assert_ne!(content_hash(&original).unwrap(), content_hash(&shifted).unwrap());
 }
+
+/// A drum on every beat, after `lead` seconds of silence.
+fn drums(bpm: f32, lead: f32, secs: f32) -> Vec<f32> {
+    let period = 60.0 / bpm;
+    let beat = |i: usize| {
+        let t = (i as f32 / RATE as f32) % period;
+        0.8 * (-30.0 * t).exp() * (2.0 * PI * 60.0 * t).sin()
+            + 0.3 * (-200.0 * t).exp() * (2.0 * PI * 3000.0 * t).sin()
+    };
+    [silence(lead), (0..(secs * RATE as f32) as usize).map(beat).collect()].concat()
+}
+
+/// Chords of two seconds with some overtones. Notes are semitones from the A at 220 Hz.
+fn chords(progression: &[[i32; 3]], secs: f32) -> Vec<f32> {
+    (0..(secs * RATE as f32) as usize)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let chord = progression[(t / 2.0) as usize % progression.len()];
+            let tone = |note: i32| {
+                let hz = 220.0 * 2f32.powf(note as f32 / 12.0);
+                (1..4).map(|n| (2.0 * PI * hz * n as f32 * t).sin() / (n * n) as f32).sum::<f32>()
+            };
+            // The lowest note is the root and is also heard an octave below.
+            0.1 * (chord.iter().map(|n| tone(*n)).sum::<f32>() + tone(chord[0] - 12))
+        })
+        .collect()
+}
+
+fn rhythm(path: &Path) -> Rhythm {
+    detect_rhythm(path, || false).unwrap()
+}
+
+#[test]
+fn the_tempo_of_a_drum_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    for bpm in [90.0, 120.0, 174.0] {
+        let found = rhythm(&write(dir.path(), "a.wav", &drums(bpm, 0.0, 40.0))).bpm.unwrap();
+        let right = [0.5, 1.0, 2.0].iter().any(|n| (found / (bpm as f64 * n) - 1.0).abs() < 0.02);
+        assert!(right, "{found} instead of {bpm}");
+    }
+}
+
+#[test]
+fn beats_are_counted_from_the_start_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // The drum falls 0.2 s after every half second. Cutting off the silence would move it.
+    let found = rhythm(&write(dir.path(), "a.wav", &drums(120.0, 3.2, 40.0)));
+    let beats = found.grid.beats(43.2).into_iter().map(|b| b.time);
+    let beats: Vec<f32> = beats.filter(|b| (5.0..40.0).contains(b)).collect();
+    assert!(beats.len() > 20, "{}", beats.len());
+    let on_time = beats.iter().filter(|b| ((*b - 0.2 + 0.25) % 0.5 - 0.25).abs() < 0.06).count();
+    assert!(on_time * 10 >= beats.len() * 9, "{on_time} of {}", beats.len());
+}
+
+#[test]
+fn the_key_of_simple_chords_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let minor = chords(&[[0, 3, 7], [5, 8, 12], [7, 11, 14], [0, 3, 7]], 40.0);
+    let major = chords(&[[3, 7, 10], [8, 12, 15], [10, 14, 17], [3, 7, 10]], 40.0);
+    for (audio, name) in [(minor, "8A"), (major, "8B")] {
+        let found = rhythm(&write(dir.path(), "a.wav", &audio)).key.unwrap();
+        let expected = MusicalKey::parse(name).unwrap();
+        assert!(expected.compatible().contains(&found), "{found} instead of {name}");
+    }
+}
+
+#[test]
+fn what_has_no_tempo_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let jingle = write(dir.path(), "a.wav", &drums(120.0, 0.0, 20.0));
+    assert_eq!(rhythm(&jingle), Rhythm::default());
+    let set = write(dir.path(), "b.wav", &drums(120.0, 0.0, 601.0));
+    assert_eq!(rhythm(&set), Rhythm::default());
+    let nothing = rhythm(&write(dir.path(), "c.wav", &silence(40.0)));
+    assert_eq!((nothing.bpm, nothing.key, nothing.grid.anchors().len()), (None, None, 0));
+    let song = write(dir.path(), "d.wav", &drums(120.0, 0.0, 40.0));
+    assert!(matches!(detect_rhythm(&song, || true), Err(AnalysisError::Cancelled)));
+}

@@ -2145,6 +2145,7 @@ dependencies = [
  "ebur128",
  "lofty",
  "rubato 5.1.1",
+ "rustfft",
  "rusty-chromaprint",
  "rustycast-dsp",
  "serde",

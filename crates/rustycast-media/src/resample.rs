@@ -1,10 +1,9 @@
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler as _};
-use rustycast_dsp::SAMPLE_RATE_HZ;
 
 const CHUNK_FRAMES: usize = 1024;
 
-/// Converts interleaved stereo audio of any rate to 48 kHz, without adding delay.
+/// Converts the rate of interleaved stereo audio without adding delay.
 pub(crate) struct Resampler {
     inner: Fft<f32>,
     pending: Vec<f32>,
@@ -18,25 +17,19 @@ pub(crate) struct Resampler {
 
 impl Resampler {
     /// Returns `None` when no conversion is necessary.
-    pub fn new(rate: u32) -> Result<Option<Self>, String> {
-        if rate == SAMPLE_RATE_HZ {
+    pub fn new(from: u32, to: u32) -> Result<Option<Self>, String> {
+        if from == to {
             return Ok(None);
         }
-        let inner = Fft::<f32>::new(
-            rate as usize,
-            SAMPLE_RATE_HZ as usize,
-            CHUNK_FRAMES,
-            2,
-            FixedSync::Input,
-        )
-        .map_err(|e| e.to_string())?;
+        let inner = Fft::<f32>::new(from as usize, to as usize, CHUNK_FRAMES, 2, FixedSync::Input)
+            .map_err(|e| e.to_string())?;
         Ok(Some(Self {
             skip: inner.output_delay(),
             output: vec![0.0; inner.output_frames_max() * 2],
             pending: Vec::with_capacity(CHUNK_FRAMES * 8),
             frames_in: 0,
             frames_out: 0,
-            ratio: SAMPLE_RATE_HZ as f64 / rate as f64,
+            ratio: to as f64 / from as f64,
             inner,
         }))
     }
