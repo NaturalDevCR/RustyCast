@@ -280,7 +280,8 @@ test('programs and clockwheels are moved in the week with the mouse', async () =
   }
   // The wheel lies on top of the other program. One hour is 46 pixels high.
   const wheel = blocks(/^Evening/).first()
-  await wheel.scrollIntoViewIfNeeded()
+  // The calendar opens at the present hour, and scrolls while something is dragged at its edge.
+  await wheel.evaluate((e) => e.scrollIntoView({ block: 'center' }))
   const place = await middle(wheel)
   await drag(wheel, { x: place.x, y: place.y + 46 })
   await page.getByRole('menuitem', { name: 'On all its days' }).click()
