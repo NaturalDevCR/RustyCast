@@ -236,9 +236,15 @@ fn identity(path: &Path) -> Option<((u64, u64), u64)> {
 /// accents are written. A file with more links has names of their own, so only the same path counts.
 fn same_file(a: &Path, b: &Path) -> bool {
     match (identity(a), identity(b)) {
-        (Some((x, links)), Some((y, _))) => x == y && (a == b || links == 1),
+        (Some(x), Some(y)) => a == b || one_file(x, y),
         _ => false,
     }
+}
+
+/// Whether what two different paths lead to is one file with a single name.
+fn one_file((a, links): ((u64, u64), u64), (b, _): ((u64, u64), u64)) -> bool {
+    // Some file systems number no files, and say 0 for each.
+    a == b && a.1 != 0 && links == 1
 }
 
 /// Gives a track another path. Never replaces another file. Call it with the files locked.
@@ -381,15 +387,22 @@ pub struct Renamed {
     pub to: String,
 }
 
-/// Gives files back the names they had before. One that cannot have it stops no others.
-pub fn undo_names(app: &App, done: &[Renamed]) -> Vec<NewName> {
+/// Gives files back the names they had before. One that cannot have it stops no others. Those in
+/// `hidden` belong to somebody else and look as if they did not exist.
+pub fn undo_names(app: &App, done: &[Renamed], hidden: &HashSet<i64>) -> Vec<NewName> {
     let _files = lock(&app.files);
     // The last first: some names were only free thanks to the one before.
     let mut names: Vec<NewName> = done
         .iter()
         .rev()
         .map(|one| {
-            let undone = if one.from == one.to { Ok(()) } else { undo_name(app, one) };
+            let undone = if one.from == one.to {
+                Ok(())
+            } else if hidden.contains(&one.track) {
+                Err(ApiError::not_found())
+            } else {
+                undo_name(app, one)
+            };
             let problem = undone.err().map(|e| e.message);
             let to = if problem.is_some() { &one.to } else { &one.from };
             NewName { track: one.track, from: one.to.clone(), to: to.clone(), problem }
@@ -665,5 +678,12 @@ mod tests {
         assert!(!same_file(&p("a.mp3"), &p("B.mp3")));
         std::fs::remove_file(p("b.mp3")).unwrap();
         assert_eq!(same_file(&p("a.mp3"), &p("A.mp3")), p("A.mp3").exists());
+    }
+
+    #[test]
+    fn files_without_a_number_are_not_the_same() {
+        assert!(one_file(((1, 7), 1), ((1, 7), 1)));
+        assert!(!one_file(((1, 7), 1), ((2, 7), 1)));
+        assert!(!one_file(((1, 0), 1), ((1, 0), 1)));
     }
 }

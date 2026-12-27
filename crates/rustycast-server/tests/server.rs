@@ -938,6 +938,11 @@ fn many_files_are_renamed_at_once() {
         "the tags stay"
     );
 
+    // Only what is between the spaces has a limited length.
+    rename(&ids[..1], &format!("{}{{n}}. {{title}}  ", " ".repeat(300)), false).ok();
+    let log = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
+    assert!(log.contains("\"1 tracks: {n}. {title}\""), "{log}");
+
     // Three with the same name, and characters that no name may have.
     let same = &ids[..3];
     let tags = json!({ "title": "Same", "artist": "AC/DC" });
@@ -1233,6 +1238,48 @@ fn what_has_changed_since_is_not_undone() {
 }
 
 #[test]
+fn a_limited_manager_undoes_only_what_is_theirs() {
+    let songs = Songs::new();
+    let ok =
+        |method: &str, path: &str, body: Value| songs.s.api(&songs.admin, method, path, body).ok();
+    let station = |name: &str| ok("POST", "/stations", json!({ "name": name }))["id"].clone();
+    let (own, other) = (station("Own"), station("Other"));
+    let user = json!({ "name": "p", "password": PASSWORD, "role": "manager", "stations": [own] });
+    ok("POST", "/users", user);
+    let login = json!({ "name": "p", "password": PASSWORD });
+    let manager = songs.s.session(&songs.s.api(&Client::default(), "POST", "/login", login));
+    ok("POST", "/folders", json!({ "path": "Theirs" }));
+    ok("PUT", "/folders/stations", json!({ "path": "Songs", "stations": [own] }));
+    ok("PUT", "/folders/stations", json!({ "path": "Theirs", "stations": [other] }));
+
+    let body = json!({ "tracks": songs.ids[..3], "pattern": "{title}" });
+    let done = songs.s.api(&manager, "POST", "/tracks/names", body).ok();
+    assert_eq!(songs.path(&songs.ids[2]), "Songs/Song 2.wav");
+    ok("POST", "/tracks/move", json!({ "tracks": [songs.ids[1]], "folder": "Theirs" }));
+
+    let mut names = done.as_array().unwrap().clone();
+    // The track of somebody else, at its true place too, looks like one that does not exist.
+    for id in [songs.ids[1].clone(), json!(999_999)] {
+        for from in ["Theirs/Mine.wav", "Theirs/Song 1.wav"] {
+            names.push(json!({ "track": id, "from": from, "to": "Theirs/Song 1.wav" }));
+        }
+    }
+    let undo = json!({ "names": names });
+    let back = songs.s.api(&manager, "POST", "/tracks/names/undo", undo).ok();
+    for i in [0, 2] {
+        assert_eq!(back[i]["problem"], Value::Null);
+        assert_eq!(songs.path(&songs.ids[i]), done[i]["from"]);
+    }
+    assert_eq!(back[1], stayed(&names[1], "not found"));
+    assert_eq!(back[3], stayed(&names[3], "not found"));
+    assert_eq!(songs.path(&songs.ids[1]), "Theirs/Song 1.wav");
+    for (theirs, unknown) in [(3, 5), (4, 6)] {
+        assert_eq!(back[theirs]["problem"], back[unknown]["problem"]);
+    }
+    songs.s.shut_down();
+}
+
+#[test]
 fn an_undo_cannot_leave_the_folder() {
     let songs = Songs::new();
     let id = &songs.ids[0];
@@ -1328,7 +1375,6 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
         ("POST", "/tracks/trash".into(), ids.clone()),
         ("POST", "/tracks/names".into(), names(true)),
         ("POST", "/tracks/names".into(), names(false)),
-        ("POST", "/tracks/names/undo".into(), undo),
         ("POST", "/tracks/move".into(), into),
         ("POST", "/folders/rename".into(), json!({ "from": "Songs", "to": "Mine" })),
         ("POST", "/folders/delete".into(), json!({ "path": "Songs", "tracks": true })),
@@ -1338,6 +1384,9 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
     ] {
         assert_eq!(status(&guest, method, &path, body), 404, "{method} {path}");
     }
+    // An undo answers for each track.
+    let answer = s.api(&guest, "POST", "/tracks/names/undo", undo).ok();
+    assert_eq!(answer[0]["problem"], "not found");
     assert_eq!(count(&guest, ""), 0);
     assert_eq!(count(&admin, &format!("?station={pool}")), 0);
     let folders = |client: &Client| s.api(client, "GET", "/folders", Value::Null).ok();
@@ -1983,4 +2032,5 @@ fn the_undo_of_many_long_names_is_not_too_large() {
     let answer = answer.as_array().unwrap();
     assert_eq!(answer.len(), 10_000);
     assert!(answer.iter().all(|n| n["problem"].is_string()));
+    s.shut_down();
 }

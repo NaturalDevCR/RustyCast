@@ -275,7 +275,7 @@ async fn rename_many(
             })
             .await;
     }
-    let detail = format!("{} tracks: {}", tracks.len(), body.pattern);
+    let detail = format!("{} tracks: {}", tracks.len(), body.pattern.trim());
     change(app, auth, tracks.clone(), "track.rename", detail, move |a| {
         library::rename_tracks(a, &tracks, &pattern, first, false).map(Json)
     })
@@ -299,8 +299,14 @@ async fn undo_names(
 ) -> ApiResult<Json<Vec<library::NewName>>> {
     let tracks = TrackIds { tracks: body.names.iter().map(|n| n.track).collect() }.check()?;
     let detail = format!("{} tracks: undo", tracks.len());
-    change(app, auth, tracks, "track.rename", detail, move |a| {
-        Ok(Json(library::undo_names(a, &body.names)))
+    let limit = auth.limit().map(<[i64]>::to_vec);
+    // Those that were moved out of the folders of somebody do not stop the others.
+    change(app, auth, Vec::new(), "track.rename", detail, move |a| {
+        let hidden = match limit {
+            Some(stations) => a.store.unusable_tracks(&tracks, &stations, false)?,
+            None => Vec::new(),
+        };
+        Ok(Json(library::undo_names(a, &body.names, &hidden.into_iter().collect())))
     })
     .await
 }
