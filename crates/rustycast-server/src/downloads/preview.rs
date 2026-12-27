@@ -1,0 +1,367 @@
+//! Finds out what a link or a search leads to, and puts what somebody chooses into the queue.
+//!
+//! What was found stays here for a while, so that whoever wants songs only has to say which of them.
+//! No address comes from outside twice.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::http::StatusCode;
+use rustycast_downloads::convert::QUALITIES;
+use rustycast_downloads::failure::{Failure, FailureKind};
+use rustycast_downloads::link::{self, Kind, LinkError, Source, Target, check_site};
+use rustycast_downloads::process::Cancelled;
+use rustycast_downloads::song::{Listing, Song};
+use rustycast_downloads::{web, ytdlp, ytmusic};
+use rustycast_store::{Batch, DownloadOptions, NewBatch, Role};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::queue;
+use super::song::with_account;
+use super::try_lock;
+use crate::app::{App, lock, random_token};
+use crate::error::{ApiError, ApiResult};
+use crate::http::auth::Auth;
+use crate::library::{clean_name, clean_path};
+
+/// How long somebody waits for an answer.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// How long what was found can be used, and how much of it is kept.
+const EXPIRES: Duration = Duration::from_secs(3600);
+const KEPT: usize = 20;
+/// How many results of a search are shown from each place.
+const SONGS: usize = 10;
+const VIDEOS: usize = 5;
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct PreviewSong {
+    #[serde(flatten)]
+    pub song: Song,
+    /// The track of the library that seems to be the same.
+    pub track: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Preview {
+    /// To download some of these songs. Can be used for an hour.
+    pub id: String,
+    /// Of the album or playlist, or what somebody was looking for.
+    pub title: String,
+    pub source: Source,
+    /// `null` for a search.
+    pub kind: Option<Kind>,
+    pub songs: Vec<PreviewSong>,
+    /// Live streams, and what is longer than 4 hours. They cannot be downloaded.
+    pub left_out: usize,
+    /// How many there are, if that is more than could be read.
+    pub total: usize,
+}
+
+struct Found {
+    preview: Preview,
+    link: String,
+    /// Who may use it.
+    owner: String,
+    at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Previews {
+    found: Mutex<Vec<Found>>,
+    /// Held while something is looked for: each search needs memory.
+    busy: Mutex<()>,
+}
+
+fn unusable(e: LinkError) -> ApiError {
+    let code = match e {
+        LinkError::Empty => "link_empty",
+        LinkError::Invalid => "link_invalid",
+        LinkError::Unsupported => "link_unsupported",
+        LinkError::Lost => "link_lost",
+        LinkError::Private => "link_private",
+    };
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, code, e.to_string())
+}
+
+fn refused(e: Failure) -> ApiError {
+    use FailureKind as K;
+    let (status, code) = match e.kind {
+        K::Network => (StatusCode::BAD_GATEWAY, "download_network"),
+        K::Blocked => (StatusCode::BAD_GATEWAY, "download_blocked"),
+        K::NeedsLogin => (StatusCode::UNPROCESSABLE_ENTITY, "download_needs_login"),
+        K::Unavailable => (StatusCode::UNPROCESSABLE_ENTITY, "download_unavailable"),
+        K::Extractor => (StatusCode::BAD_GATEWAY, "download_extractor"),
+        K::NoMatch => (StatusCode::UNPROCESSABLE_ENTITY, "download_no_match"),
+        K::Damaged => (StatusCode::BAD_GATEWAY, "download_damaged"),
+        K::TooLong => (StatusCode::UNPROCESSABLE_ENTITY, "download_too_long"),
+        K::DiskFull => (StatusCode::INSUFFICIENT_STORAGE, "download_disk_full"),
+        K::Memory => (StatusCode::SERVICE_UNAVAILABLE, "download_memory"),
+        K::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "download_internal"),
+        K::Cancelled => (StatusCode::GATEWAY_TIMEOUT, "download_timeout"),
+    };
+    ApiError::new(status, code, e.message)
+}
+
+/// The owner of a preview: accounts and API keys can have the same name.
+fn owner(auth: &Auth) -> String {
+    match auth.user {
+        Some(id) => format!("user {id}"),
+        None => format!("key {}", auth.name),
+    }
+}
+
+/// Songs in YouTube Music first, and then videos. One of the two is enough.
+fn search(
+    app: &App,
+    words: &str,
+    cancelled: Cancelled,
+    videos: impl FnOnce() -> Result<Listing, Failure>,
+) -> Result<Listing, Failure> {
+    let songs = ytmusic::search(&app.config.sites, words, cancelled);
+    let mut found = Vec::new();
+    let music = match songs {
+        Ok(songs) => {
+            found.extend(songs.into_iter().take(SONGS));
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("YouTube Music: {e}");
+            Err(e)
+        }
+    };
+    match videos() {
+        Ok(videos) => {
+            let known: HashSet<String> = found.iter().map(|s: &Song| s.id.clone()).collect();
+            found.extend(videos.songs.into_iter().filter(|v| !known.contains(&v.id)));
+        }
+        Err(e) if music.is_err() => return Err(e),
+        Err(e) => tracing::warn!("YouTube: {e}"),
+    }
+    let total = Some(found.len());
+    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total })
+}
+
+/// Reads a link, or looks for words. Takes a while.
+pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
+    let module = &app.downloads;
+    module.ready()?;
+    let mut target = link::read(text).map_err(unusable)?;
+    if let Target::Site(url) = &target {
+        if auth.role != Role::Admin {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "other_sites_admin",
+                "only administrators can use other sites",
+            ));
+        }
+        if !module.settings().other_sites {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "other_sites_off",
+                "other sites are turned off in the settings of the module",
+            ));
+        }
+        check_site(url).map_err(unusable)?;
+    }
+    let start = Instant::now();
+    let cancelled = || start.elapsed() > PATIENCE || app.is_stopping() || module.is_leaving();
+    let _one = loop {
+        if let Some(turn) = try_lock(&module.previews.busy) {
+            break turn;
+        }
+        if cancelled() {
+            return Err(refused(Failure::new(FailureKind::Cancelled, "it took too long")));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let reserved = module.reserve()?;
+    if let Target::Short(short) = target {
+        target = Target::Link(web::resolve(short, &cancelled).map_err(refused)?);
+    }
+    let read = |source, url: &str| {
+        with_account(app, source, &reserved.tools, &cancelled, &mut |session| {
+            ytdlp::read(session, source, url)
+        })
+    };
+    let (link, source, kind, listing) = match &target {
+        Target::Link(link) => {
+            (link.url(), link.source, Some(link.kind), read(link.source, &link.url()))
+        }
+        Target::Site(url) | Target::Short(url) => {
+            (url.clone(), Source::Other, Some(Kind::Track), read(Source::Other, url))
+        }
+        Target::Search(words) => {
+            let videos = || {
+                with_account(app, Source::Youtube, &reserved.tools, &cancelled, &mut |session| {
+                    ytdlp::search(session, words, VIDEOS)
+                })
+            };
+            (words.clone(), Source::Youtube, None, search(app, words, &cancelled, videos))
+        }
+    };
+    let listing = listing.map_err(|e| match e.kind {
+        FailureKind::Cancelled => refused(Failure::new(e.kind, "it took too long")),
+        _ => refused(e),
+    })?;
+    if listing.songs.is_empty() {
+        let (kind, why) = if listing.left_out > 0 {
+            (FailureKind::TooLong, "it is a live stream or longer than 4 hours")
+        } else if matches!(target, Target::Search(_)) {
+            (FailureKind::NoMatch, "nothing was found")
+        } else {
+            (FailureKind::Unavailable, "there are no songs")
+        };
+        return Err(refused(Failure::new(kind, why)));
+    }
+    // An address of another site does not tell what it is.
+    let kind = match kind {
+        Some(Kind::Track) if listing.songs.len() > 1 || !listing.title.is_empty() => {
+            Some(Kind::Playlist)
+        }
+        kind => kind,
+    };
+    let known = app.store.known_songs(&listing.songs, auth.limit())?;
+    let songs = listing.songs.into_iter().zip(known);
+    let preview = Preview {
+        id: random_token(),
+        title: listing.title,
+        source,
+        kind,
+        songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
+        left_out: listing.left_out,
+        total: listing.total.unwrap_or(0),
+    };
+    let mut found = lock(&module.previews.found);
+    found.retain(|f| f.at.elapsed() < EXPIRES);
+    if found.len() >= KEPT {
+        found.remove(0);
+    }
+    let (owner, at) = (owner(auth), Instant::now());
+    found.push(Found { preview: preview.clone(), link, owner, at });
+    Ok(preview)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewDownload {
+    /// Of a preview.
+    pub preview: String,
+    /// Which of its songs, counted from 0.
+    pub songs: Vec<usize>,
+    /// Without them, the last ones of the account are used. API keys always have to send them.
+    pub options: Option<DownloadOptions>,
+}
+
+/// The options as they are used and the folder for the files, if whoever wants them may.
+/// `title`: of an album or playlist.
+pub(super) fn check_options(
+    app: &App,
+    auth: &Auth,
+    mut options: DownloadOptions,
+    title: Option<&str>,
+) -> ApiResult<(DownloadOptions, String)> {
+    if !QUALITIES.contains(&options.quality) {
+        return Err(ApiError::invalid("the quality must be 128, 192, 256 or 320"));
+    }
+    options.folder = clean_path(&options.folder)?;
+    let folder = match title {
+        Some(title) if options.subfolder => own_folder(&options.folder, title),
+        _ => options.folder.clone(),
+    };
+    auth.target(app, &folder)?;
+    if let Some(id) = options.playlist {
+        let playlist = app.store.playlist(id)?;
+        auth.station(Role::Manager, playlist.station)?;
+        if playlist.source.is_some() {
+            return Err(ApiError::conflict("this playlist plays the tracks of another one"));
+        }
+        if !app.store.folder_rules()?.allow(&folder, &[playlist.station]) {
+            return Err(ApiError::invalid("this station cannot use this folder"));
+        }
+    }
+    Ok((options, folder))
+}
+
+/// The folder for an album or playlist inside another one.
+pub(super) fn own_folder(folder: &str, title: &str) -> String {
+    let name = clean_name(title);
+    let name = name.trim_matches([' ', '.']);
+    let name = if clean_path(name).is_ok_and(|n| !n.is_empty()) { name } else { "Playlist" };
+    if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") }
+}
+
+/// Puts songs of a preview into the queue.
+pub fn create(app: &Arc<App>, auth: &Auth, new: NewDownload) -> ApiResult<Batch> {
+    let module = &app.downloads;
+    module.ready()?;
+    let options = match (new.options, auth.user) {
+        (Some(options), _) => options,
+        (None, Some(user)) => app.store.download_preference(user)?.unwrap_or_default(),
+        (None, None) => return Err(ApiError::invalid("API keys have to send all options")),
+    };
+    let (title, link, source, kind, songs) = {
+        let found = lock(&module.previews.found);
+        let owner = owner(auth);
+        let found = found
+            .iter()
+            .find(|f| f.preview.id == new.preview && f.owner == owner && f.at.elapsed() < EXPIRES)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::GONE,
+                    "preview_expired",
+                    "this preview has expired, look for the link again",
+                )
+            })?;
+        let preview = &found.preview;
+        let mut seen = HashSet::new();
+        let songs: Option<Vec<(Song, bool)>> = new
+            .songs
+            .iter()
+            .filter(|i| seen.insert(**i))
+            // Whoever chooses one that is there wants it again.
+            .map(|i| preview.songs.get(*i).map(|s| (s.song.clone(), s.track.is_some())))
+            .collect();
+        let songs = songs.filter(|songs| !songs.is_empty());
+        let songs = songs.ok_or_else(|| ApiError::invalid("choose at least one song"))?;
+        let title =
+            if preview.title.is_empty() { songs[0].0.title.clone() } else { preview.title.clone() };
+        (title, found.link.clone(), preview.source, preview.kind, songs)
+    };
+    let list = matches!(kind, Some(Kind::Album | Kind::Playlist));
+    let (options, folder) = check_options(app, auth, options, list.then_some(title.as_str()))?;
+    let batch = NewBatch {
+        title: &title,
+        link: &link,
+        source,
+        options: &options,
+        folder: &folder,
+        created_by: &auth.name,
+    };
+    let id = app.store.add_downloads(&batch, &songs)?;
+    if let Some(user) = auth.user {
+        // The playlist belongs to these songs, not to the next ones.
+        let options = DownloadOptions { playlist: None, ..options };
+        app.store.set_download_preference(user, &options)?;
+    }
+    queue::changed(app);
+    Ok(app.store.download_batch(id)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_folder;
+
+    #[test]
+    fn lists_get_a_folder_with_a_possible_name() {
+        for (folder, title, expected) in [
+            ("", "Best of 2020", "Best of 2020"),
+            ("Pop", "AC/DC: Live?", "Pop/AC_DC_ Live_"),
+            ("Pop", "../..", "Pop/_"),
+            ("Pop", "Vol. 1...", "Pop/Vol. 1"),
+            ("Pop", "...", "Pop/audio"),
+        ] {
+            assert_eq!(own_folder(folder, title), expected, "{title}");
+        }
+    }
+}

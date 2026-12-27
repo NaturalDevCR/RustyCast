@@ -70,6 +70,15 @@ impl FolderRules {
             .all(|(_, allowed)| allowed.iter().any(|s| stations.contains(s)))
     }
 
+    /// The stations that may use a folder. `None`: all of them.
+    pub fn stations(&self, folder: &str) -> Option<Vec<i64>> {
+        let limits = self.0.iter().filter(|(limited, _)| contains(limited, folder));
+        limits.map(|(_, allowed)| allowed.clone()).reduce(|mut all, allowed| {
+            all.retain(|s| allowed.contains(s));
+            all
+        })
+    }
+
     /// Like `allow`, but also for everything inside.
     pub fn allow_all(&self, folder: &str, stations: &[i64]) -> bool {
         self.allow(folder, stations)

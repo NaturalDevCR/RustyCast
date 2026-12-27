@@ -16,7 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::App;
-use crate::downloads::{self, Job, ModuleStatus};
+use crate::downloads::{self, DownloadSettings, Job, ModuleStatus};
 use crate::error::{ApiError, ApiResult};
 use crate::http::auth::Auth;
 
@@ -130,13 +130,16 @@ async fn rollback(State(app): State<Arc<App>>, auth: Auth, Path(tool): Path<Tool
     .await
 }
 
-#[derive(Deserialize, ToSchema)]
+#[derive(Default, Deserialize, ToSchema)]
+#[serde(default)]
 struct ModuleSettings {
     /// Which versions of yt-dlp are offered.
-    channel: Channel,
+    channel: Option<Channel>,
+    /// How downloads work.
+    settings: Option<DownloadSettings>,
 }
 
-/// Change the settings of the module.
+/// Change the settings of the module. What is left out stays as it is.
 #[utoipa::path(patch, path = "/modules/downloader", tag = "modules",
     responses((status = OK, body = ModuleStatus)))]
 async fn settings(
@@ -146,12 +149,20 @@ async fn settings(
 ) -> Now {
     auth.need(Role::Admin)?;
     app.blocking(move |a| {
-        downloads::set_channel(a, body.channel)?;
-        let channel = match body.channel {
-            Channel::Stable => "stable",
-            Channel::Nightly => "nightly",
-        };
-        auth.audit(a, "module.settings", channel);
+        if let Some(channel) = body.channel {
+            downloads::set_channel(a, channel)?;
+            let channel = match channel {
+                Channel::Stable => "stable",
+                Channel::Nightly => "nightly",
+            };
+            auth.audit(a, "module.settings", channel);
+        }
+        if let Some(settings) = body.settings {
+            let DownloadSettings { parallel, wait, other_sites } = settings;
+            downloads::set_settings(a, settings)?;
+            let sites = if other_sites { ", other sites" } else { "" };
+            auth.audit(a, "module.settings", format!("{parallel} at once, {wait} s{sites}"));
+        }
         ApiResult::Ok(Json(a.downloads.status()))
     })
     .await

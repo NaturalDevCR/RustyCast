@@ -2,7 +2,7 @@
 
 pub mod api;
 mod assets;
-mod auth;
+pub(crate) mod auth;
 mod client;
 mod events;
 mod listen;

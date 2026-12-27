@@ -15,6 +15,9 @@ use rustycast_store::Store;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[path = "server/downloads.rs"]
+mod downloads;
+
 struct Server {
     app: Arc<App>,
     address: SocketAddr,

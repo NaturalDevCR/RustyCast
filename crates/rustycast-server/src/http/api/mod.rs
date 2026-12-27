@@ -1,6 +1,7 @@
 //! The API for the panel and for other programs.
 
 mod admin;
+mod downloads;
 mod files;
 mod library;
 mod modules;
@@ -35,6 +36,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .merge(files::routes())
         .merge(admin::routes())
         .merge(modules::routes())
+        .merge(downloads::routes())
 }
 
 fn live(app: &App, id: i64) -> ApiResult<Arc<Live>> {

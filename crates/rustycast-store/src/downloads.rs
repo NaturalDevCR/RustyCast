@@ -284,7 +284,7 @@ impl Store {
                      WHERE {} AND {visible}",
                     view.condition()
                 ))?;
-                Ok::<i64, rusqlite::Error>(s.query_row([&limit], |r| r.get(0))?)
+                s.query_row([&limit], |r| r.get::<_, i64>(0))
             };
             let (queued, choices) = (number(DownloadView::Queue)?, number(DownloadView::Choice)?);
             let total = match view {
@@ -321,7 +321,7 @@ impl Store {
     pub fn download(&self, id: i64) -> Result<Download> {
         self.read(|c| {
             let mut s = c.prepare_cached("SELECT * FROM download WHERE id = ?1")?;
-            Ok(s.query_row([id], download).optional()?.ok_or(crate::StoreError::NotFound)?)
+            s.query_row([id], download).optional()?.ok_or(crate::StoreError::NotFound)
         })
     }
 
@@ -329,7 +329,7 @@ impl Store {
         self.read(|c| {
             let sql = format!("{} WHERE t.id = ?1 GROUP BY t.id", batches());
             let mut s = c.prepare_cached(&sql)?;
-            Ok(s.query_row([id], batch).optional()?.ok_or(crate::StoreError::NotFound)?)
+            s.query_row([id], batch).optional()?.ok_or(crate::StoreError::NotFound)
         })
     }
 
@@ -492,6 +492,14 @@ impl Store {
                 ),
                 [id],
             )?)
+        })
+    }
+
+    /// Nothing has to wait for its next attempt any more.
+    pub fn hurry_downloads(&self) -> Result<()> {
+        self.write(|t| {
+            t.execute("UPDATE download SET retry_at = NULL WHERE state = 'queued'", [])?;
+            Ok(())
         })
     }
 

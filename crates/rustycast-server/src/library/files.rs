@@ -72,7 +72,7 @@ pub fn free_name(media: &Path, folder: &str, name: &str) -> String {
 }
 
 /// Like `rename`, but works between file systems and never replaces an existing file.
-pub(super) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -312,7 +312,7 @@ pub fn edit_tags(app: &App, id: i64, edit: &TagEdit) -> ApiResult<()> {
 }
 
 pub fn set_artwork(app: &App, id: i64, image: Option<Vec<u8>>) -> ApiResult<()> {
-    let image = image.map(|data| prepare_cover(&data)).transpose()?;
+    let image = image.map(|data| prepare_cover(&data, false)).transpose()?;
     let _files = lock(&app.files);
     let track = app.store.track(id)?;
     writable(&track)?;
@@ -345,9 +345,15 @@ fn to_jpeg(image: &image::DynamicImage, size: u32) -> ApiResult<Vec<u8>> {
     Ok(out)
 }
 
-/// Uploaded pictures are always converted, so nothing but pixels gets into the files.
-fn prepare_cover(data: &[u8]) -> ApiResult<Vec<u8>> {
-    to_jpeg(&decode_image(data)?, 1200)
+/// Pictures are always converted, so nothing but pixels gets into the files. `square`: only the
+/// middle of a wide one.
+pub(crate) fn prepare_cover(data: &[u8], square: bool) -> ApiResult<Vec<u8>> {
+    let mut image = decode_image(data)?;
+    let (width, height) = (image.width(), image.height());
+    if square && width > height {
+        image = image.crop_imm((width - height) / 2, 0, height, height);
+    }
+    to_jpeg(&image, 1200)
 }
 
 /// The background of a public page.

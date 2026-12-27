@@ -5,6 +5,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::cookies::{self, CookieCopy, Site};
@@ -74,7 +75,7 @@ fn launch(app: &Arc<App>, job: Job, quiet: bool) -> ApiResult<()> {
     Ok(())
 }
 
-fn run(app: &App, job: Job, quiet: bool) {
+fn run(app: &Arc<App>, job: Job, quiet: bool) {
     let module = &app.downloads;
     let result = {
         // The checks at the start of the server may still be running.
@@ -104,6 +105,8 @@ fn run(app: &App, job: Job, quiet: bool) {
     }
     // Before anybody else gets the state, or a job that starts at once would hide this end.
     tell(app, &state);
+    drop(state);
+    super::queue::changed(app);
 }
 
 /// The versions in use, for the log.
@@ -441,9 +444,31 @@ fn test_cookies(app: &App) -> Result<(), ToolError> {
     remember(app, |s| s.cookies.youtube = youtube).map_err(not_saved)
 }
 
+/// How long what uses the tools has to end when the module is removed.
+const END: Duration = Duration::from_secs(30);
+
 /// The database comes last: until everything is gone, this can be tried again.
 fn uninstall(app: &App) -> Result<(), ToolError> {
-    app.downloads.clear()?;
+    /// Whatever happens, downloads are possible again afterwards.
+    struct Leaving<'a>(&'a App);
+    impl Drop for Leaving<'_> {
+        fn drop(&mut self) {
+            self.0.downloads.leaving.store(false, Ordering::Release);
+        }
+    }
+    let module = &app.downloads;
+    let _leaving = Leaving(app);
+    module.leaving.store(true, Ordering::Release);
+    super::queue::cancel_all(app).map_err(not_saved)?;
+    let start = Instant::now();
+    while !lock(&module.state).reserved.is_empty() {
+        if start.elapsed() > END {
+            return Err(ToolError::Io(std::io::Error::other("a download does not end")));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    super::song::tidy(app)?;
+    module.clear()?;
     remember(app, |s| *s = Stored::default()).map_err(not_saved)?;
     let mut state = lock(&app.downloads.state);
     (state.broken, state.not_executable) = (false, false);
@@ -466,8 +491,11 @@ pub fn recover(app: &Arc<App>) {
     let thread = std::thread::Builder::new().name("rc-module".into());
     let started = thread.spawn(move || {
         // Jobs wait for this one, or have been faster: what is there is read only now.
-        let _turn = lock(&app.downloads.turn);
-        put_in_order(&app);
+        {
+            let _turn = lock(&app.downloads.turn);
+            put_in_order(&app);
+        }
+        super::queue::changed(&app);
     });
     if let Err(e) = started {
         tracing::error!("the download module was not checked: {e}");
@@ -484,6 +512,9 @@ fn put_in_order(app: &App) {
             tracing::warn!("an interrupted installation was not deleted: {e}");
         }
         return;
+    }
+    if let Err(e) = super::song::tidy(app) {
+        tracing::warn!("interrupted downloads were not deleted: {e}");
     }
     module.tools.tidy();
     cookies::tidy(&module.tools.home());

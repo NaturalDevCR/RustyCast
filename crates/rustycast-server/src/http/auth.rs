@@ -230,6 +230,8 @@ pub struct ServerStatus {
     /// There is no account yet. Create one with the code from the server log.
     pub setup_needed: bool,
     pub account: Option<Account>,
+    /// Whether you can download music. That needs the download module and a manager.
+    pub downloads: bool,
 }
 
 /// Information about the server and the current login.
@@ -241,12 +243,14 @@ pub async fn status(
 ) -> ApiResult<Json<ServerStatus>> {
     let auth = authenticate(&app, &client, &headers, true).await.ok();
     let setup_needed = !app.blocking(|a| a.store.has_users()).await?;
+    let manager = auth.as_ref().is_some_and(|a| a.role >= Role::Manager);
     Ok(Json(ServerStatus {
         name: app.active().settings.name.clone(),
         version: env!("CARGO_PKG_VERSION"),
         id: app.server_id.clone(),
         setup_needed,
         account: auth.map(|a| Account { name: a.name, role: a.role, stations: a.stations }),
+        downloads: manager && app.downloads.is_open(),
     }))
 }
 

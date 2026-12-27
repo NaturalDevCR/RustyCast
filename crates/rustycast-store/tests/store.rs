@@ -420,7 +420,7 @@ mod downloads {
     fn a_choice_puts_a_song_back_into_the_queue() {
         let (_dir, s) = store();
         let wanted = song(link::Source::Other, "x", "A", "1");
-        add(&s, "", &[wanted.clone()]);
+        add(&s, "", std::slice::from_ref(&wanted));
         let d = next(&s, &[]).unwrap();
         let candidates = [song(link::Source::Youtube, "live", "A", "1 (Live)")];
         let why = Failure::new(FailureKind::NoMatch, "nothing certain");
