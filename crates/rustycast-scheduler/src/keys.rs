@@ -1,5 +1,5 @@
 /// Reduces a name to what matters for comparing: lower case letters and digits, without accents.
-fn simplify(text: &str) -> String {
+pub fn simplify(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         let plain = match c {

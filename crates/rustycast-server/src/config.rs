@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use rustycast_downloads::memory::Memory;
+use rustycast_downloads::web::Sites;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +17,8 @@ pub struct Config {
     pub mdns: bool,
     /// Where the releases of the tools for downloads are read. Tests have their own.
     pub releases: String,
+    /// The sites that are asked without yt-dlp. Tests have their own.
+    pub sites: Sites,
     /// This program, if it can be run as `rustycast unpack`. Without it, the server itself unpacks
     /// archives, which can take 256 MB of memory.
     pub unpacker: Option<PathBuf>,
@@ -69,6 +72,8 @@ impl Config {
             mdns: variable(&env, "RUSTYCAST_MDNS")?.or(file.mdns).unwrap_or(true),
             releases: variable(&env, "RUSTYCAST_RELEASES_URL")?
                 .unwrap_or_else(|| "https://api.github.com".to_owned()),
+            sites: variable(&env, "RUSTYCAST_SITES_URL")?
+                .map_or_else(Sites::default, |url: String| Sites::at(&url)),
             unpacker: None,
             memory: Memory::system(),
         })

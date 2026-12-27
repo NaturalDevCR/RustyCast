@@ -121,6 +121,145 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/downloads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The downloads in folders that you may use. */
+        get: operations["downloads_list"];
+        put?: never;
+        /** Download songs of a preview. */
+        post: operations["downloads_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/batches/{batch}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel all of a group that is not over. */
+        post: operations["downloads_cancel_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/batches/{batch}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Try again all of a group that failed. */
+        post: operations["downloads_retry_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start no more downloads. Those that have begun go on. */
+        post: operations["downloads_pause"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find out what a link leads to, or look for songs. Can take up to a minute. Without a module that
+         *     is ready, all these routes answer with the code `module_not_installed`.
+         */
+        post: operations["downloads_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Go on, also with a site that wanted no more requests for a while. */
+        post: operations["downloads_resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{download}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["downloads_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{download}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Try again what failed or was cancelled. */
+        post: operations["downloads_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/duplicates": {
         parameters: {
             query?: never;
@@ -340,7 +479,7 @@ export interface paths {
         delete: operations["modules_uninstall"];
         options?: never;
         head?: never;
-        /** Change the settings of the module. */
+        /** Change the settings of the module. What is left out stays as it is. */
         patch: operations["modules_settings"];
         trace?: never;
     };
@@ -1768,7 +1907,7 @@ export interface components {
             station?: number | null;
         };
         /** @enum {string} */
-        AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "disk_low" | "backup_failed";
+        AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "disk_low" | "backup_failed" | "downloads_failing";
         /** @enum {string} */
         AnalysisState: "pending" | "done" | "failed";
         ApiKey: {
@@ -1812,6 +1951,35 @@ export interface components {
             name: string;
             /** Format: int64 */
             size: number;
+        };
+        Batch: {
+            /** Format: int64 */
+            created_at: number;
+            created_by: string;
+            /** Format: int64 */
+            failed: number;
+            /** Format: int64 */
+            finished: number;
+            /** @description Where the files go, with the folder of its own if there is one. */
+            folder: string;
+            /** Format: int64 */
+            id: number;
+            link: string;
+            options: components["schemas"]["DownloadOptions"];
+            source: components["schemas"]["DownloadSource"];
+            /** @description Of the album or playlist, or what somebody was looking for. */
+            title: string;
+            /**
+             * Format: int64
+             * @description How many downloads it has, how many of them are over, and how many failed.
+             */
+            total: number;
+        };
+        /** @description A site that is left alone because it wants no more requests. */
+        Blocked: {
+            source: components["schemas"]["DownloadSource"];
+            /** Format: int64 */
+            until: number;
         };
         BulkResult: {
             changed: number;
@@ -1942,6 +2110,108 @@ export interface components {
             /** Format: int64 */
             total?: number | null;
         };
+        Download: {
+            /** Format: int64 */
+            attempts: number;
+            /** Format: int64 */
+            batch: number;
+            /** @description What the song could be. */
+            candidates: components["schemas"]["Song"][];
+            choice?: components["schemas"]["Song"] | null;
+            error?: components["schemas"]["FailureKind"] | null;
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** @description Whether that has a picture. */
+            has_artwork: boolean;
+            /** Format: int64 */
+            id: number;
+            /** @description The same in the words of the program that failed. */
+            message: string;
+            /**
+             * Format: int64
+             * @description Not before this moment.
+             */
+            retry_at?: number | null;
+            song: components["schemas"]["Song"];
+            state: components["schemas"]["DownloadState"];
+            /** Format: int64 */
+            track?: number | null;
+        };
+        /** @enum {string} */
+        DownloadFormat: "original" | "mp3" | "m4a" | "opus" | "ogg" | "flac";
+        DownloadList: components["schemas"]["DownloadPage"] & {
+            blocked: components["schemas"]["Blocked"][];
+            /** @description The last options of whoever asks. */
+            options: components["schemas"]["DownloadOptions"];
+            /** @description Whoever asks may use other sites than the known ones. */
+            other_sites: boolean;
+            paused?: components["schemas"]["Pause"] | null;
+            /** @description How far those of this page are that are being downloaded. */
+            progress: components["schemas"]["Progress"][];
+        };
+        /** @description How songs are downloaded, and where to. */
+        DownloadOptions: {
+            /** @description Empty for the top level. */
+            folder?: string;
+            format?: components["schemas"]["DownloadFormat"];
+            /**
+             * Format: int64
+             * @description Also add the songs to this playlist.
+             */
+            playlist?: number | null;
+            /**
+             * Format: int32
+             * @description In kbps: 128, 192, 256 or 320. Not used for the original format and for FLAC.
+             * @default 192
+             */
+            quality: number;
+            /** @description Put an album or playlist into a folder of its own, with its name. */
+            subfolder?: boolean;
+        };
+        DownloadPage: {
+            /** @description Those of these downloads. */
+            batches: components["schemas"]["Batch"][];
+            /**
+             * Format: int64
+             * @description How many somebody has to choose.
+             */
+            choices: number;
+            downloads: components["schemas"]["Download"][];
+            /**
+             * Format: int64
+             * @description How many wait or are being done.
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description How many there are without a limit.
+             */
+            total: number;
+        };
+        /** @description How the queue works. */
+        DownloadSettings: {
+            /**
+             * @description Administrators may use all sites that yt-dlp knows.
+             * @default false
+             */
+            other_sites: boolean;
+            /**
+             * Format: int32
+             * @description Downloads at the same time.
+             * @default 1
+             */
+            parallel: number;
+            /**
+             * Format: int32
+             * @description Seconds between two downloads.
+             * @default 3
+             */
+            wait: number;
+        };
+        /** @enum {string} */
+        DownloadSource: "youtube" | "soundcloud" | "other";
+        /** @enum {string} */
+        DownloadState: "queued" | "matching" | "needs_choice" | "downloading" | "converting" | "done" | "skipped" | "failed" | "cancelled";
         DspSettings: {
             /**
              * @default {
@@ -2459,11 +2729,20 @@ export interface components {
             module: components["schemas"]["ModuleStatus"];
             /** @enum {string} */
             type: "module";
+        } | {
+            /** @description `false`: only how far they are. */
+            list: boolean;
+            /** @description Whether the module can be used. */
+            ready: boolean;
+            /** @enum {string} */
+            type: "downloads";
         };
         Exclude: {
             /** Format: int64 */
             track: number;
         };
+        /** @enum {string} */
+        FailureKind: "network" | "blocked" | "needs_login" | "unavailable" | "extractor" | "no_match" | "damaged" | "too_long" | "disk_full" | "memory" | "internal" | "cancelled";
         FileName: {
             name: string;
         };
@@ -2553,6 +2832,8 @@ export interface components {
             /** Format: int64 */
             track?: number | null;
         };
+        /** @enum {string} */
+        Kind: "track" | "album" | "playlist";
         LibraryStats: {
             /** Format: int64 */
             bytes: number;
@@ -2641,8 +2922,10 @@ export interface components {
             short_term_lufs: number;
         };
         ModuleSettings: {
-            /** @description Which versions of yt-dlp are offered. */
-            channel: components["schemas"]["Channel"];
+            /** @default null */
+            channel: components["schemas"]["Channel"] | null;
+            /** @default null */
+            settings: components["schemas"]["NewDownloadSettings"] | null;
         };
         /** @enum {string} */
         ModuleState: "not_installed" | "installing" | "ready" | "broken" | "removing";
@@ -2654,6 +2937,7 @@ export interface components {
             checked_at?: number | null;
             cookies: components["schemas"]["CookieStatus"];
             problem?: components["schemas"]["Problem"] | null;
+            settings: components["schemas"]["DownloadSettings"];
             state: components["schemas"]["ModuleState"];
             /** @description FFmpeg belongs to the system and is not updated here. */
             system_ffmpeg: boolean;
@@ -2727,6 +3011,33 @@ export interface components {
             name: string;
             role: components["schemas"]["Role"];
             stations?: number[] | null;
+        };
+        NewDownload: {
+            options?: components["schemas"]["DownloadOptions"] | null;
+            /** @description Of a preview. */
+            preview: string;
+            /** @description Which of its songs, counted from 0. */
+            songs: number[];
+        };
+        /** @description Changes to [`DownloadSettings`]. What is left out stays as it is. */
+        NewDownloadSettings: {
+            /**
+             * @description Administrators may use all sites that yt-dlp knows.
+             * @default null
+             */
+            other_sites: boolean | null;
+            /**
+             * Format: int32
+             * @description Downloads at the same time.
+             * @default null
+             */
+            parallel: number | null;
+            /**
+             * Format: int32
+             * @description Seconds between two downloads.
+             * @default null
+             */
+            wait: number | null;
         };
         NewPlaylist: {
             enabled?: boolean;
@@ -2924,6 +3235,11 @@ export interface components {
             new: string;
         };
         /**
+         * @description Why nothing is downloaded.
+         * @enum {string}
+         */
+        Pause: "person" | "disk_full";
+        /**
          * @description Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is
          *     mandatory.
          */
@@ -3078,9 +3394,38 @@ export interface components {
             name: string;
             settings: components["schemas"]["DspSettings"];
         };
+        Preview: {
+            /** @description To download some of these songs. Can be used for an hour. */
+            id: string;
+            kind?: components["schemas"]["Kind"] | null;
+            /** @description Live streams, and what is longer than 4 hours. They cannot be downloaded. */
+            left_out: number;
+            songs: components["schemas"]["PreviewSong"][];
+            source: components["schemas"]["DownloadSource"];
+            /** @description Of the album or playlist, or what somebody was looking for. */
+            title: string;
+            /** @description How many there are, if not all of them could be read. */
+            total?: number | null;
+        };
+        PreviewSong: components["schemas"]["Song"] & {
+            /**
+             * Format: int64
+             * @description The track of the library that seems to be the same.
+             */
+            track?: number | null;
+        };
         Problem: {
             code: string;
             message: string;
+        };
+        Progress: {
+            /**
+             * Format: double
+             * @description From 0 to 1.
+             */
+            done: number;
+            /** Format: int64 */
+            id: number;
         };
         PublicPage: {
             /** @description Address of the background picture, if there is one. */
@@ -3261,6 +3606,8 @@ export interface components {
         };
         ServerStatus: {
             account?: components["schemas"]["Account"] | null;
+            /** @description Whether you can download music. That needs the download module and a manager. */
+            downloads: boolean;
             /** @description Permanent identifier of this installation. */
             id: string;
             name: string;
@@ -3285,6 +3632,27 @@ export interface components {
             /** @description There is a session cookie that has not expired. */
             logged_in: boolean;
             site: components["schemas"]["Site"];
+        };
+        Song: {
+            album?: string;
+            artist: string;
+            /** @description Address of a picture. */
+            artwork?: string | null;
+            /**
+             * Format: double
+             * @description In seconds.
+             */
+            duration?: number | null;
+            /** @description Title and artist come from a catalogue of music, not from the name of a video. */
+            exact?: boolean;
+            genre?: string;
+            /** @description Identifies the song within its source. */
+            id: string;
+            source: components["schemas"]["DownloadSource"];
+            title: string;
+            url: string;
+            /** Format: int32 */
+            year?: number | null;
         };
         SongRequest: {
             artist: string;
@@ -3748,6 +4116,10 @@ export interface components {
              */
             volume: number;
         };
+        Wanted: {
+            /** @description A link to a song, an album or a playlist, or words to look for. */
+            text: string;
+        };
         Webhook: {
             enabled: boolean;
             events: components["schemas"]["WebhookEvent"][];
@@ -4003,6 +4375,186 @@ export interface operations {
             header?: never;
             path: {
                 name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_list: {
+        parameters: {
+            query?: {
+                view?: "queue" | "choice" | "history";
+                /** @description At most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadList"];
+                };
+            };
+        };
+    };
+    downloads_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewDownload"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Batch"];
+                };
+            };
+        };
+    };
+    downloads_cancel_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_retry_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_pause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Wanted"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+        };
+    };
+    downloads_resume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                download: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                download: number;
             };
             cookie?: never;
         };

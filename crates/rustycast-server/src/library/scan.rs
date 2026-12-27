@@ -7,6 +7,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use rustycast_media::{Support, Tags, content_hash, support};
 use rustycast_store::{FileInfo, KnownFile, StoreError, now};
 
+use super::files::PART;
 use crate::app::{AlertKind, App, lock};
 
 /// Not every file system reports changes, network shares in particular.
@@ -32,6 +33,12 @@ fn found(path: &Path) -> std::io::Result<Found> {
     Ok(Found { size: meta.len() as i64, mtime })
 }
 
+/// Older than a day, so that nobody is still writing it.
+fn is_old(entry: &std::fs::DirEntry) -> bool {
+    let modified = entry.metadata().and_then(|m| m.modified());
+    modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 86_400))
+}
+
 fn walk(
     folder: &Path,
     prefix: &str,
@@ -52,6 +59,9 @@ fn walk(
             continue;
         };
         if name.starts_with('.') {
+            if name.starts_with(PART) && is_old(&entry) {
+                let _ = std::fs::remove_file(entry.path());
+            }
             continue;
         }
         let relative = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}/{name}") };

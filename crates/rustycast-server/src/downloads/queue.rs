@@ -1,0 +1,519 @@
+//! The queue of downloads: what is next, what happens after a failure, and who may stop it.
+//!
+//! Its threads only exist while there is something to do. [`wake`] starts them.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use rustycast_downloads::failure::{Failure, FailureKind};
+use rustycast_downloads::link::Source;
+use rustycast_store::{
+    Batch, Download, DownloadOptions, DownloadPage, DownloadView, Next, Store, StoreError, Which,
+    now,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use super::preview::may_use_other_sites;
+use super::song::{Outcome, download};
+use super::try_lock;
+use crate::app::{AlertKind, App, Event, lock};
+use crate::error::{ApiError, ApiResult};
+use crate::http::auth::Auth;
+
+/// Where the database keeps why the queue is paused.
+const PAUSED: &str = "downloads_paused";
+/// The key of the alert.
+const ALERT: &str = "downloads";
+/// How long a site that has had enough is left alone, in seconds.
+const BLOCKED: i64 = 30 * 60;
+/// How long to wait before the second and the third attempt, in seconds.
+const RETRY: [i64; 2] = [60, 300];
+/// So many failures of the same kind, one after the other, are no coincidence.
+const TOO_MANY: u32 = 3;
+/// How long the queue rests if song after song finds no connection or memory, in seconds.
+const REST: i64 = 300;
+/// How long it goes on like that before the songs themselves count as failed.
+const OUTAGE: Duration = Duration::from_secs(24 * 3600);
+/// How often progress is told.
+const TELL: Duration = Duration::from_millis(500);
+/// An account that was needed once is used from the start for this long.
+const ACCOUNT: Duration = Duration::from_secs(6 * 3600);
+
+/// Why nothing is downloaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Pause {
+    /// Somebody wanted it.
+    Person,
+    DiskFull,
+}
+
+struct Running {
+    cancel: Arc<AtomicBool>,
+    /// From 0 to 1.
+    progress: f64,
+}
+
+#[derive(Default)]
+struct State {
+    paused: Option<Pause>,
+    workers: u32,
+    /// Changes with every [`wake`], so that nobody goes to sleep on old news.
+    news: u64,
+    running: BTreeMap<i64, Running>,
+    /// Until when a site is left alone.
+    blocked: HashMap<Source, i64>,
+    /// Since when a site only answers with an account.
+    account: HashMap<Source, Instant>,
+    /// The songs that found no connection or too little memory since the last success, and since when.
+    outage: Option<(Instant, HashSet<i64>)>,
+    /// Until when nothing is tried because of that.
+    rest: Option<i64>,
+    /// How often in a row a site refused, and how often yt-dlp did not understand it.
+    blocks: u32,
+    misreads: u32,
+    /// When the last download began or ended.
+    last: Option<Instant>,
+    told: Option<Instant>,
+}
+
+pub(super) struct Queue {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Queue {
+    pub fn new(store: &Store) -> Self {
+        if let Err(e) = store.restart_downloads() {
+            tracing::error!("the queue of downloads: {e}");
+        }
+        let paused = store.setting(PAUSED).unwrap_or_else(|e| {
+            tracing::error!("the queue of downloads: {e}");
+            None
+        });
+        let state = State { paused: paused.flatten(), ..State::default() };
+        Self { state: Mutex::new(state), changed: Condvar::new() }
+    }
+
+    /// Lets threads that sleep look again whether they have to end. Never waits.
+    pub fn hurry(&self) {
+        if let Some(mut state) = try_lock(&self.state) {
+            state.news += 1;
+        }
+        self.changed.notify_all();
+    }
+
+    /// Never waits.
+    pub fn is_idle(&self) -> bool {
+        try_lock(&self.state).is_some_and(|s| s.workers == 0)
+    }
+
+    fn sleep(&self, news: u64, limit: Duration) {
+        let state = lock(&self.state);
+        if state.news == news {
+            let slept = self.changed.wait_timeout(state, limit);
+            drop(slept.unwrap_or_else(PoisonError::into_inner));
+        }
+    }
+
+    pub fn needs_account(&self, source: Source) -> bool {
+        lock(&self.state).account.get(&source).is_some_and(|since| since.elapsed() < ACCOUNT)
+    }
+
+    pub fn account_was_needed(&self, source: Source) {
+        lock(&self.state).account.insert(source, Instant::now());
+    }
+}
+
+/// Not with the queue locked.
+pub(super) fn tell(app: &App, list: bool) {
+    app.emit(Event::Downloads { list, ready: app.downloads.is_open() });
+}
+
+/// How far a download is.
+pub(super) fn progress(app: &App, id: i64, done: f64) {
+    let mut state = lock(&app.downloads.queue.state);
+    if let Some(running) = state.running.get_mut(&id) {
+        running.progress = done;
+    }
+    if state.told.is_none_or(|at| at.elapsed() >= TELL) {
+        state.told = Some(Instant::now());
+        drop(state);
+        tell(app, false);
+    }
+}
+
+/// Looks for something to do. Call this whenever something could be possible that was not before.
+pub fn wake(app: &Arc<App>) {
+    let queue = &app.downloads.queue;
+    let open = app.downloads.is_open() && !app.is_stopping();
+    let parallel = app.downloads.settings().parallel;
+    let mut state = lock(&queue.state);
+    state.news += 1;
+    if open && state.paused.is_none() {
+        while state.workers < parallel {
+            state.workers += 1;
+            let app = app.clone();
+            let thread = std::thread::Builder::new().name("rc-download".into());
+            if let Err(e) = thread.spawn(move || work(&app)) {
+                state.workers -= 1;
+                tracing::error!("no thread for downloads: {e}");
+                break;
+            }
+        }
+    }
+    drop(state);
+    queue.changed.notify_all();
+}
+
+enum Task {
+    Download(Box<Download>, Arc<AtomicBool>),
+    /// See [`Queue::sleep`].
+    Sleep(u64, Duration),
+    End,
+}
+
+/// Not longer than a minute: the clock of the machine can be changed.
+fn seconds(left: i64) -> Duration {
+    Duration::from_secs(left.clamp(1, 60).unsigned_abs())
+}
+
+/// Takes the next one, or gives up the place of this thread.
+fn next(app: &App) -> Result<Task, StoreError> {
+    let settings = app.downloads.settings();
+    let open = app.downloads.is_open() && !app.is_stopping();
+    let mut state = lock(&app.downloads.queue.state);
+    if !open || state.paused.is_some() || state.workers > settings.parallel {
+        state.workers -= 1;
+        return Ok(Task::End);
+    }
+    let pause = Duration::from_secs(settings.wait.into());
+    if let Some(left) = state.last.and_then(|at| pause.checked_sub(at.elapsed()))
+        && !left.is_zero()
+    {
+        return Ok(Task::Sleep(state.news, left));
+    }
+    let now = now();
+    if let Some(until) = state.rest.filter(|until| *until > now) {
+        return Ok(Task::Sleep(state.news, seconds(until - now)));
+    }
+    state.blocked.retain(|_, until| *until > now);
+    let held: Vec<Source> = state.blocked.keys().copied().collect();
+    let task = match app.store.next_download(&held) {
+        Ok(Next::Download(download)) => {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let running = Running { cancel: cancel.clone(), progress: 0.0 };
+            state.running.insert(download.id, running);
+            state.last = Some(Instant::now());
+            Task::Download(download, cancel)
+        }
+        Ok(Next::Wait(retry_at)) => {
+            let until = state.blocked.values().copied().chain(retry_at).min();
+            Task::Sleep(state.news, seconds(until.map_or(60, |at| at - now)))
+        }
+        Ok(Next::Nothing) => {
+            state.workers -= 1;
+            Task::End
+        }
+        Err(e) => {
+            state.workers -= 1;
+            return Err(e);
+        }
+    };
+    Ok(task)
+}
+
+fn work(app: &Arc<App>) {
+    loop {
+        match next(app) {
+            Ok(Task::Download(download, cancel)) => one(app, *download, &cancel),
+            Ok(Task::Sleep(news, limit)) => app.downloads.queue.sleep(news, limit),
+            Ok(Task::End) => return,
+            Err(e) => return tracing::error!("the queue of downloads: {e}"),
+        }
+    }
+}
+
+/// One download from start to end, whatever happens.
+fn one(app: &App, song: Download, cancel: &AtomicBool) {
+    let (id, attempts, site) = (song.id, song.attempts, site(&song));
+    tell(app, true);
+    let result = catch_unwind(AssertUnwindSafe(|| download(app, song, cancel)));
+    let result = result.unwrap_or_else(|_| {
+        Err(Failure::new(FailureKind::Internal, "internal error, see the server log"))
+    });
+    let saved = match &result {
+        Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
+        Ok(Outcome::Skipped(track)) => app.store.finish_download(id, *track, true),
+        Ok(Outcome::Later) => app.store.requeue_download(id, None, false, Some(now() + RETRY[0])),
+        Err(e) => failed(app, id, attempts, site, cancel, e),
+    };
+    if let Err(e) = saved {
+        // It stays as it was until the server starts again.
+        tracing::error!("the queue of downloads: {e}");
+    }
+    {
+        let mut state = lock(&app.downloads.queue.state);
+        state.running.remove(&id);
+        // Nobody was asked for anything if the song was there.
+        state.last = (!matches!(result, Ok(Outcome::Skipped(_)))).then(Instant::now);
+        if matches!(result, Ok(Outcome::Done(_))) {
+            (state.blocks, state.misreads) = (0, 0);
+            (state.outage, state.rest) = (None, None);
+        }
+    }
+    if matches!(result, Ok(Outcome::Done(_))) {
+        app.clear_alert(ALERT);
+    }
+    tell(app, true);
+}
+
+/// Where a song is downloaded from in the end.
+pub(super) fn site(download: &Download) -> Source {
+    download.choice.as_ref().unwrap_or(&download.song).source
+}
+
+fn failed(
+    app: &App,
+    id: i64,
+    attempts: i64,
+    site: Source,
+    cancel: &AtomicBool,
+    e: &Failure,
+) -> Result<(), StoreError> {
+    let queue = &app.downloads.queue;
+    let store = &app.store;
+    match e.kind {
+        FailureKind::Cancelled if cancel.load(Ordering::Acquire) || app.downloads.is_leaving() => {
+            store.fail_download(id, e)
+        }
+        // The server stops, and goes on with it the next time.
+        FailureKind::Cancelled => store.requeue_download(id, None, false, None),
+        FailureKind::Network | FailureKind::Memory if is_outage(queue, id) => {
+            log(id, e);
+            store.requeue_download(id, Some(e), false, Some(now() + REST))
+        }
+        FailureKind::Network | FailureKind::Memory | FailureKind::Damaged => {
+            match RETRY.get(usize::try_from(attempts).unwrap_or(usize::MAX)) {
+                Some(wait) => store.requeue_download(id, Some(e), true, Some(now() + wait)),
+                None => {
+                    log(id, e);
+                    store.fail_download(id, e)
+                }
+            }
+        }
+        FailureKind::Blocked => {
+            log(id, e);
+            let until = now() + BLOCKED;
+            let blocks = {
+                let mut state = lock(&queue.state);
+                // Several downloads can find out at the same time.
+                if state.blocked.insert(site, until).is_none_or(|before| before <= now()) {
+                    state.blocks += 1;
+                }
+                state.blocks
+            };
+            if blocks >= TOO_MANY {
+                app.alert(ALERT, AlertKind::DownloadsFailing, None, &e.message);
+            }
+            store.requeue_download(id, Some(e), false, Some(until))
+        }
+        FailureKind::DiskFull => {
+            log(id, e);
+            store.fail_download(id, e)?;
+            set_pause(app, Some(Pause::DiskFull))
+        }
+        // The addresses of the sound do not live long, and some do not work from the start.
+        FailureKind::Extractor if attempts == 0 && e.message.contains("HTTP Error 403") => {
+            store.requeue_download(id, Some(e), true, Some(now() + RETRY[0]))
+        }
+        FailureKind::Extractor => {
+            log(id, e);
+            let misreads = {
+                let mut state = lock(&queue.state);
+                state.misreads += 1;
+                state.misreads
+            };
+            if misreads >= TOO_MANY {
+                app.alert(ALERT, AlertKind::DownloadsFailing, None, &e.message);
+            }
+            store.fail_download(id, e)
+        }
+        _ => {
+            log(id, e);
+            store.fail_download(id, e)
+        }
+    }
+}
+
+/// Whether so many songs, one after the other, found no connection or memory that it has nothing to
+/// do with them. The queue rests then.
+fn is_outage(queue: &Queue, id: i64) -> bool {
+    let mut state = lock(&queue.state);
+    let (since, songs) = state.outage.get_or_insert_with(|| (Instant::now(), HashSet::new()));
+    songs.insert(id);
+    let outage = songs.len() >= TOO_MANY as usize && since.elapsed() < OUTAGE;
+    if outage {
+        state.rest = Some(now() + REST);
+    }
+    outage
+}
+
+fn log(id: i64, e: &Failure) {
+    tracing::warn!(download = id, kind = ?e.kind, "a download failed: {e}");
+}
+
+fn set_pause(app: &App, pause: Option<Pause>) -> Result<(), StoreError> {
+    app.store.set_setting(PAUSED, &pause)?;
+    lock(&app.downloads.queue.state).paused = pause;
+    tell(app, true);
+    Ok(())
+}
+
+/// Starts no more downloads. Those that run go on.
+pub fn pause(app: &App) -> ApiResult<()> {
+    app.downloads.ready()?;
+    Ok(set_pause(app, Some(Pause::Person))?)
+}
+
+/// Goes on, also with sites that wanted no more requests for a while.
+pub fn resume(app: &Arc<App>) -> ApiResult<()> {
+    app.downloads.ready()?;
+    set_pause(app, None)?;
+    {
+        let mut state = lock(&app.downloads.queue.state);
+        state.blocked.clear();
+        state.rest = None;
+    }
+    app.store.hurry_downloads()?;
+    wake(app);
+    Ok(())
+}
+
+/// Fails if somebody may not see it, as if it did not exist.
+pub(super) fn check(app: &App, auth: &Auth, which: Which) -> ApiResult<Batch> {
+    app.downloads.ready()?;
+    let batch = match which {
+        Which::One(id) => app.store.download(id)?.batch,
+        Which::Batch(id) => id,
+        Which::All => return Err(ApiError::not_found()),
+    };
+    let batch = app.store.download_batch(batch)?;
+    match auth.limit() {
+        Some(s) if !app.store.folder_rules()?.allow(&batch.folder, s) => Err(ApiError::not_found()),
+        _ => Ok(batch),
+    }
+}
+
+/// Cancels what waits or runs. What is over stays as it is.
+pub fn cancel(app: &App, auth: &Auth, which: Which) -> ApiResult<()> {
+    check(app, auth, which)?;
+    stop(app, which)?;
+    tell(app, true);
+    Ok(())
+}
+
+fn stop(app: &App, which: Which) -> Result<(), StoreError> {
+    // Held, so that none can begin between the two.
+    let state = lock(&app.downloads.queue.state);
+    for id in app.store.cancel_downloads(which)? {
+        if let Some(running) = state.running.get(&id) {
+            running.cancel.store(true, Ordering::Release);
+        }
+    }
+    Ok(())
+}
+
+/// For the removal of the module. Nothing of the queue stays but its history.
+pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
+    stop(app, Which::All)?;
+    set_pause(app, None)?;
+    {
+        let mut state = lock(&app.downloads.queue.state);
+        state.blocked.clear();
+        state.account.clear();
+    }
+    app.downloads.queue.hurry();
+    app.clear_alert(ALERT);
+    tell(app, true);
+    Ok(())
+}
+
+/// Tries again what failed, and a single download also if it was cancelled.
+pub fn retry(app: &Arc<App>, auth: &Auth, which: Which) -> ApiResult<()> {
+    if check(app, auth, which)?.source == Source::Other {
+        may_use_other_sites(app, auth)?;
+    }
+    app.store.retry_downloads(which)?;
+    changed(app);
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Progress {
+    pub id: i64,
+    /// From 0 to 1.
+    pub done: f64,
+}
+
+/// A site that is left alone because it wants no more requests.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct Blocked {
+    pub source: Source,
+    pub until: i64,
+}
+
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct DownloadList {
+    #[serde(flatten)]
+    pub page: DownloadPage,
+    /// How far those of this page are that are being downloaded.
+    pub progress: Vec<Progress>,
+    pub paused: Option<Pause>,
+    pub blocked: Vec<Blocked>,
+    /// The last options of whoever asks.
+    pub options: DownloadOptions,
+    /// Whoever asks may use other sites than the known ones.
+    pub other_sites: bool,
+}
+
+pub fn list(
+    app: &App,
+    auth: &Auth,
+    view: DownloadView,
+    limit: u32,
+    offset: u32,
+) -> ApiResult<DownloadList> {
+    app.downloads.ready()?;
+    let page = app.store.downloads(view, auth.limit(), limit.min(500), offset)?;
+    let options = match auth.user {
+        Some(user) => app.store.download_preference(user)?,
+        None => None,
+    };
+    let other_sites =
+        auth.role == rustycast_store::Role::Admin && app.downloads.settings().other_sites;
+    let state = lock(&app.downloads.queue.state);
+    let running = page.downloads.iter().filter_map(|d| Some((d.id, state.running.get(&d.id)?)));
+    let progress = running.map(|(id, r)| Progress { id, done: r.progress }).collect();
+    let blocked =
+        state.blocked.iter().map(|(source, until)| Blocked { source: *source, until: *until });
+    let now = now();
+    Ok(DownloadList {
+        progress,
+        paused: state.paused,
+        blocked: blocked.filter(|b| b.until > now).collect(),
+        options: options.unwrap_or_default(),
+        other_sites,
+        page,
+    })
+}
+
+/// Tells about a change, and looks for something to do.
+pub(super) fn changed(app: &Arc<App>) {
+    tell(app, true);
+    wake(app);
+}

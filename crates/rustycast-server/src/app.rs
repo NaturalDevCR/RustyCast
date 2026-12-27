@@ -110,6 +110,8 @@ pub enum AlertKind {
     PortUnavailable,
     DiskLow,
     BackupFailed,
+    /// One download after the other fails.
+    DownloadsFailing,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -181,6 +183,14 @@ pub enum Event {
     /// Something about the download module has changed. Only sent to administrators.
     Module {
         module: Box<ModuleStatus>,
+    },
+    /// Something about the downloads has changed. Ask for the list to see what. Only sent to those
+    /// who may download, at most a few times per second.
+    Downloads {
+        /// `false`: only how far they are.
+        list: bool,
+        /// Whether the module can be used.
+        ready: bool,
     },
 }
 

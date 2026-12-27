@@ -14,7 +14,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 - **Public page.** A player for every station, with your own background, colors, logo, texts and order, or [your own CSS and JavaScript](docs/public-page.md).
 - **Access.** Block or allow addresses and whole countries, limit listeners, or accept only your own network. Works behind a [reverse proxy](docs/online.md).
 - **Control.** Web panel for computers and phones in English and Spanish, with a language selector, four roles, history as CSV, webhooks, and a documented [REST API](docs/integrations.md#api) with live events.
-- **Download module.** Optional and [installed from the panel](docs/downloads.md). For now it only installs and updates yt-dlp and what it needs; downloading music comes in a later version.
+- **Download module.** Optional and [installed from the panel](docs/downloads.md). Downloads songs, albums and playlists from YouTube, YouTube Music and SoundCloud into the library with yt-dlp, in the format and quality of your choice.
 - **Home Assistant.** An [integration](https://github.com/NaturalDevCR/ha-rustycast) with a media player for every station, moods, playlists, sensors and actions for automations.
 
 | | |

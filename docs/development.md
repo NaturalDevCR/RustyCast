@@ -20,7 +20,7 @@ The interface becomes part of the executable, so build `web` first. For work on 
 | `crates/rustycast-media` | Decoders, tags, analysis, cue points, fingerprints |
 | `crates/rustycast-scheduler` | Decides what plays next. Pure functions with a simulated clock in the tests |
 | `crates/rustycast-engine` | One thread per station: mixes, applies the effects, encodes, distributes |
-| `crates/rustycast-downloads` | Finds, checks, installs and runs the tools of the [download module](downloads.md), and keeps cookies. Knows nothing about HTTP or the database |
+| `crates/rustycast-downloads` | Finds, checks, installs and runs the tools of the [download module](downloads.md), reads links, downloads and converts songs, and keeps cookies. Knows nothing about HTTP or the database |
 | `crates/rustycast-store` | SQLite database and its migrations |
 | `crates/rustycast-server` | HTTP, access rules, users, webhooks, services in the background |
 | `web` | Panel and player in Svelte 5 |
@@ -44,7 +44,7 @@ Texts of the interface are in `web/src/lib/texts.ts`, in English and Spanish.
 
 ## Download module
 
-`RUSTYCAST_RELEASES_URL` replaces `https://api.github.com` as the place where the module looks for releases. For work without the Internet there are fake releases, which hold harmless scripts under the names of the real tools:
+`RUSTYCAST_RELEASES_URL` replaces `https://api.github.com` as the place where the module looks for releases, and `RUSTYCAST_SITES_URL` the music sites that the server asks without yt-dlp. For work without the Internet there are fake ones. The tools are harmless scripts under their real names, and the songs are tones that last 3 seconds:
 
 ```bash
 cargo run -p rustycast-downloads --features fake --example fake-releases
@@ -53,8 +53,10 @@ cargo run -p rustycast-downloads --features fake --example fake-releases
 It prints its address. Start the server in another terminal:
 
 ```bash
-RUSTYCAST_RELEASES_URL=http://127.0.0.1:8766 RUSTYCAST_DATA_DIR=./data cargo run -p rustycast-server
+RUSTYCAST_RELEASES_URL=http://127.0.0.1:8766 RUSTYCAST_SITES_URL=http://127.0.0.1:8766 RUSTYCAST_DATA_DIR=./data cargo run -p rustycast-server
 ```
+
+Try `https://www.youtube.com/playlist?list=PLmixed`. `crates/rustycast-downloads/src/fake.rs` says which other addresses there are, and which fail in which way.
 
 The end-to-end tests do the same. Tests must not ask GitHub or YouTube. On macOS, install FFmpeg first: the module has no build of it for that system.
 

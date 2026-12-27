@@ -1,5 +1,6 @@
-//! The optional module that downloads music: what is installed, and the jobs that change it. Until
-//! an administrator installs it, it has no folder, uses no network and runs no thread.
+//! The optional module that downloads music: what is installed, the jobs that change it, and the
+//! queue of songs. Until an administrator installs it, it has no folder, uses no network and runs no
+//! thread.
 //!
 //! Locks are taken in this order:
 //!
@@ -8,10 +9,13 @@
 //! 2. `state`, for moments. Never while a program runs or something is downloaded, and never around
 //!    `keep`, `delete`, `remove` or `tidy` of [`Tools`], which wait for installations.
 //! 3. The locks inside the store and the channel of events.
+//!
+//! The queue has a lock of its own, which is never held together with the first two.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -27,9 +31,15 @@ use crate::app::{App, Event, lock};
 use crate::config::Config;
 use crate::error::{ApiError, ApiResult};
 
+mod import;
 mod jobs;
+mod preview;
+mod queue;
+mod song;
 
 pub use jobs::{daily, recover, start};
+pub use preview::{NewDownload, Preview, PreviewSong, create, preview};
+pub use queue::{Blocked, DownloadList, Pause, Progress, cancel, list, pause, resume, retry, wake};
 
 /// Where the database keeps [`Stored`].
 const KEY: &str = "downloader";
@@ -48,6 +58,54 @@ struct Stored {
     /// Why there was no such test: too little memory.
     untested: Option<String>,
     cookies: StoredCookies,
+    settings: DownloadSettings,
+}
+
+/// How the queue works.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct DownloadSettings {
+    /// Downloads at the same time.
+    #[schema(minimum = 1, maximum = 4)]
+    pub parallel: u32,
+    /// Seconds between two downloads.
+    #[schema(maximum = 300)]
+    pub wait: u32,
+    /// Administrators may use all sites that yt-dlp knows.
+    pub other_sites: bool,
+}
+
+/// Changes to [`DownloadSettings`]. What is left out stays as it is.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct NewDownloadSettings {
+    /// Downloads at the same time.
+    #[schema(minimum = 1, maximum = 4)]
+    pub parallel: Option<u32>,
+    /// Seconds between two downloads.
+    #[schema(maximum = 300)]
+    pub wait: Option<u32>,
+    /// Administrators may use all sites that yt-dlp knows.
+    pub other_sites: Option<bool>,
+}
+
+impl NewDownloadSettings {
+    pub fn check(&self) -> ApiResult<()> {
+        if self.parallel.is_some_and(|n| !(1..=4).contains(&n))
+            || self.wait.is_some_and(|w| w > 300)
+        {
+            return Err(ApiError::invalid(
+                "1 to 4 downloads at once, and up to 300 seconds between them",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        Self { parallel: 1, wait: 3, other_sites: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -114,6 +172,7 @@ pub struct ModuleStatus {
     /// FFmpeg belongs to the system and is not updated here.
     pub system_ffmpeg: bool,
     pub cookies: CookieStatus,
+    pub settings: DownloadSettings,
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -184,6 +243,9 @@ struct State {
     /// The folder allowed no programs when a tool was last run. Whatever else is done, this stays a
     /// problem until one runs.
     not_executable: bool,
+    /// Versions that something runs right now. They stay on the disk until it ends. The same one can
+    /// be here several times.
+    reserved: Vec<(Tool, String)>,
 }
 
 impl State {
@@ -201,6 +263,29 @@ pub struct Module {
     cookies: Cookies,
     turn: Mutex<()>,
     state: Mutex<State>,
+    /// The module is being removed, so whatever uses the tools has to end.
+    leaving: AtomicBool,
+    queue: queue::Queue,
+    previews: preview::Previews,
+}
+
+/// The tools of the versions in use. They stay on the disk until this is dropped, even if others
+/// take their place.
+pub(crate) struct Reserved<'a> {
+    pub tools: Toolbox,
+    versions: Vec<(Tool, String)>,
+    module: &'a Module,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.module.state);
+        for version in &self.versions {
+            if let Some(i) = state.reserved.iter().position(|v| v == version) {
+                state.reserved.swap_remove(i);
+            }
+        }
+    }
 }
 
 impl From<&Release> for Version {
@@ -301,6 +386,9 @@ impl Module {
             folder,
             turn: Mutex::default(),
             state: Mutex::new(State { stored, ..State::default() }),
+            leaving: AtomicBool::new(false),
+            queue: queue::Queue::new(store),
+            previews: preview::Previews::default(),
         }
     }
 
@@ -309,17 +397,45 @@ impl Module {
         self.view(&lock(&self.state))
     }
 
-    /// The tools, if they can be used. Touches the disk like [`status`](Self::status).
-    pub fn ready(&self) -> ApiResult<Toolbox> {
-        let state = lock(&self.state);
-        if self.condition(&state) != ModuleState::Ready {
+    /// Fails if the tools cannot be used. Touches the disk like [`status`](Self::status).
+    pub fn ready(&self) -> ApiResult<()> {
+        self.reserve().map(drop)
+    }
+
+    /// The tools, if they can be used, for as long as somebody needs them.
+    pub(crate) fn reserve(&self) -> ApiResult<Reserved<'_>> {
+        let mut state = lock(&self.state);
+        if self.is_leaving() || self.condition(&state) != ModuleState::Ready {
             return Err(not_installed());
         }
-        self.toolbox(&state.stored).map_err(|e| match e {
+        let tools = self.toolbox(&state.stored).map_err(|e| match e {
             ToolError::Io(e) => e.into(),
             ToolError::DiskFull => std::io::Error::from(std::io::ErrorKind::StorageFull).into(),
             _ => not_installed(),
-        })
+        })?;
+        let used = state.stored.tools.iter();
+        let versions: Vec<_> = used.map(|(tool, t)| (*tool, t.active.name.clone())).collect();
+        state.reserved.extend(versions.iter().cloned());
+        Ok(Reserved { tools, versions, module: self })
+    }
+
+    fn settings(&self) -> DownloadSettings {
+        lock(&self.state).stored.settings.clone()
+    }
+
+    /// Whether what uses the tools has to end.
+    fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
+    /// Whether downloads can be started, without a look at the disk. Can wait for the database, so
+    /// not for async workers.
+    pub fn is_open(&self) -> bool {
+        let state = lock(&self.state);
+        state.stored.installed
+            && !state.broken
+            && !matches!(state.job, Some(Job::Install | Job::Uninstall))
+            && !self.is_leaving()
     }
 
     /// To read them. They are changed with [`set_cookies`] and [`delete_cookies`].
@@ -327,16 +443,19 @@ impl Module {
         &self.cookies
     }
 
-    /// Waits until no job runs any more, for the end of the server. Its programs have process
-    /// groups of their own and would outlive the server. They end by themselves as soon as
-    /// [`App::is_stopping`], and no others start.
+    /// Waits until no job and no download runs any more, for the end of the server. Its programs
+    /// have process groups of their own and would outlive the server. They end by themselves as soon
+    /// as [`App::is_stopping`], and no others start.
     pub async fn finish(&self, limit: Duration) {
         let start = Instant::now();
         // Only tried: this is an async worker.
         let idle = || {
-            try_lock(&self.state).is_some_and(|s| s.job.is_none()) && try_lock(&self.turn).is_some()
+            try_lock(&self.state).is_some_and(|s| s.job.is_none() && s.reserved.is_empty())
+                && try_lock(&self.turn).is_some()
+                && self.queue.is_idle()
         };
         while !idle() && start.elapsed() < limit {
+            self.queue.hurry();
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -393,6 +512,7 @@ impl Module {
             untested: stored.untested.clone(),
             system_ffmpeg: self.tools.system_ffmpeg(),
             cookies,
+            settings: stored.settings.clone(),
         }
     }
 
@@ -419,11 +539,20 @@ impl Module {
         Ok(())
     }
 
-    /// Deletes the versions of a tool that are not remembered.
+    /// Deletes the versions of a tool that are not remembered. Those that something still runs go
+    /// the next time.
     fn keep_known(&self, tool: Tool) {
-        let known = lock(&self.state).stored.tools.get(&tool).cloned();
-        let names: Vec<&str> =
-            known.iter().flat_map(StoredTool::versions).map(|v| v.name.as_str()).collect();
+        let (known, reserved) = {
+            let state = lock(&self.state);
+            (state.stored.tools.get(&tool).cloned(), state.reserved.clone())
+        };
+        let used = reserved.iter().filter(|(t, _)| *t == tool).map(|(_, name)| name.as_str());
+        let names: Vec<&str> = known
+            .iter()
+            .flat_map(StoredTool::versions)
+            .map(|v| v.name.as_str())
+            .chain(used)
+            .collect();
         self.tools.keep(tool, &names);
     }
 
@@ -555,6 +684,23 @@ pub fn set_channel(app: &App, channel: Channel) -> ApiResult<()> {
         })?;
         Ok(())
     })
+}
+
+/// Changes how the queue works. Touches the database, so not for async workers.
+pub fn set_settings(app: &Arc<App>, new: NewDownloadSettings) -> ApiResult<DownloadSettings> {
+    new.check()?;
+    if !lock(&app.downloads.state).stored.installed {
+        return Err(not_installed());
+    }
+    remember(app, |s| {
+        let settings = &mut s.settings;
+        settings.parallel = new.parallel.unwrap_or(settings.parallel);
+        settings.wait = new.wait.unwrap_or(settings.wait);
+        settings.other_sites = new.other_sites.unwrap_or(settings.other_sites);
+    })?;
+    announce(app);
+    wake(app);
+    Ok(app.downloads.settings())
 }
 
 /// Replaces the cookies with those of a file in Netscape format. Touches the disk and the database,

@@ -1,0 +1,512 @@
+//! The queue of downloads, with a yt-dlp that makes its songs with the FFmpeg of the system.
+
+use rustycast_downloads::fake::{Found, set_memory};
+use rustycast_downloads::link::Source;
+use rustycast_downloads::web::Sites;
+use rustycast_media::Tags;
+
+use super::*;
+
+const D: &str = "/downloads";
+
+/// A server with the module, and songs that come without a break.
+fn installed() -> (Server, Fake, Client) {
+    let (fake, dir) = (Fake::start("127.0.0.1:0"), tempfile::tempdir().unwrap());
+    let s = open(dir, &fake);
+    let admin = s.admin();
+    s.api(&admin, "POST", MODULE, Value::Null).ok();
+    assert_eq!(s.module_idle(&admin, "the installation")["state"], "ready");
+    s.api(&admin, "PATCH", MODULE, json!({ "settings": { "wait": 0 } })).ok();
+    (s, fake, admin)
+}
+
+fn open(dir: tempfile::TempDir, fake: &Fake) -> Server {
+    let memory = set_memory(&dir.path().join("machine"), 1000);
+    Server::open_with(dir, |c| {
+        c.releases = fake.url();
+        c.sites = Sites::at(&fake.url());
+        c.memory = memory;
+    })
+}
+
+fn video(id: &str) -> String {
+    format!("https://www.youtube.com/watch?v={id}")
+}
+
+fn options(folder: &str) -> Value {
+    json!({ "format": "original", "quality": 192, "folder": folder, "subfolder": false,
+        "playlist": null })
+}
+
+impl Server {
+    fn preview(&self, client: &Client, text: &str) -> Answer {
+        self.api(client, "POST", "/downloads/preview", json!({ "text": text }))
+    }
+
+    /// Downloads some of what a link leads to.
+    fn get(&self, client: &Client, link: &str, songs: &[usize], options: Value) -> Answer {
+        let preview = self.preview(client, link).ok()["id"].clone();
+        let body = json!({ "preview": preview, "songs": songs, "options": options });
+        self.api(client, "POST", D, body)
+    }
+
+    fn list(&self, client: &Client, view: &str) -> Value {
+        self.api(client, "GET", &format!("{D}?view={view}"), Value::Null).ok()
+    }
+
+    /// Waits until nothing is left to do.
+    fn downloaded(&self, client: &Client) -> Value {
+        self.wait("the downloads", || self.list(client, "queue")["total"] == 0);
+        self.list(client, "history")
+    }
+}
+
+/// One field of all downloads.
+fn all(list: &Value, field: &str) -> Vec<Value> {
+    list["downloads"].as_array().unwrap().iter().map(|d| d[field].clone()).collect()
+}
+
+#[test]
+fn a_playlist_arrives_in_the_library() {
+    let (s, fake, admin) = installed();
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(320, 180, image::Rgb([200, 30, 30]))
+        .write_to(&mut picture, image::ImageFormat::Jpeg)
+        .unwrap();
+    fake.set(|b| b.picture = picture.into_inner());
+    let station = s.api(&admin, "POST", "/stations", json!({ "name": "Lobby" })).ok()["id"].clone();
+    let playlist = s
+        .api(&admin, "POST", &format!("/stations/{station}/playlists"), json!({ "name": "New" }))
+        .ok()["id"]
+        .clone();
+
+    let link = "https://www.youtube.com/playlist?list=PLmixed";
+    let preview = s.preview(&admin, link).ok();
+    assert_eq!((&preview["title"], &preview["kind"]), (&json!("Mixed"), &json!("playlist")));
+    assert_eq!((&preview["left_out"], &preview["total"]), (&json!(1), &Value::Null));
+    let songs = preview["songs"].as_array().unwrap();
+    assert_eq!(songs.len(), 3, "the live stream cannot be downloaded");
+    assert!(songs.iter().all(|s| s["track"].is_null()));
+    assert_eq!(
+        (&songs[0]["title"], &songs[0]["artist"]),
+        (&json!("Song 1"), &json!("Band 1, Guest"))
+    );
+
+    let body = json!({ "preview": preview["id"], "songs": [0, 2, 2], "options": {
+        "format": "mp3", "quality": 128, "folder": "Fresh", "subfolder": true,
+        "playlist": playlist } });
+    let batch = s.api(&admin, "POST", D, body);
+    assert_eq!(batch.status, 201);
+    let batch = batch.ok();
+    assert_eq!((&batch["folder"], &batch["total"]), (&json!("Fresh/Mixed"), &json!(2)));
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["done", "done"], "{history}");
+    assert_eq!(history["batches"][0]["finished"], 2);
+
+    let folder = s.dir.path().join("media/Fresh/Mixed");
+    let file = folder.join("Band 1, Guest - Song 1.mp3");
+    let tags = Tags::read(&file).unwrap();
+    assert_eq!((tags.title.as_deref(), tags.album.as_deref()), (Some("Song 1"), Some("Album 1")));
+    let track = &all(&history, "track")[1];
+    let cover = s.api(&admin, "GET", &format!("/tracks/{track}/artwork"), Value::Null);
+    let cover = image::load_from_memory(&cover.body).unwrap();
+    assert_eq!((cover.width(), cover.height()), (180, 180), "without what is beside the cover");
+    assert!(folder.join("Band 4 - Song 4.mp3").exists());
+    let path = format!("/stations/{station}/playlists");
+    assert_eq!(s.api(&admin, "GET", &path, Value::Null).ok()[0]["tracks"], 2);
+    assert!(
+        !s.dir.path().join("cache/downloads").exists() || {
+            let left = std::fs::read_dir(s.dir.path().join("cache/downloads")).unwrap();
+            left.count() == 0
+        }
+    );
+
+    // They are known now, from every link.
+    let again = s.preview(&admin, link).ok();
+    assert_eq!((&again["songs"][0]["track"], &again["songs"][1]["track"]), (track, &Value::Null));
+    // The options are remembered, but not the playlist.
+    let options = s.list(&admin, "queue")["options"].clone();
+    let expected = json!({ "format": "mp3", "quality": 128, "folder": "Fresh", "subfolder": true,
+        "playlist": null });
+    assert_eq!(options, expected);
+    // Whoever chooses a known song wants it again.
+    let body = json!({ "preview": again["id"], "songs": [0] });
+    s.api(&admin, "POST", D, body).ok();
+    assert_eq!(s.downloaded(&admin)["downloads"][0]["state"], "done");
+    assert!(folder.join("Band 1, Guest - Song 1 (2).mp3").exists());
+    s.shut_down();
+}
+
+#[test]
+fn a_song_that_arrives_meanwhile_is_not_downloaded_twice() {
+    let (s, _fake, admin) = installed();
+    s.api(&admin, "POST", &format!("{D}/pause"), Value::Null).ok();
+    for _ in 0..2 {
+        s.get(&admin, &video("song0000007"), &[0], options("")).ok();
+    }
+    assert_eq!(all(&s.list(&admin, "queue"), "state"), ["queued", "queued"]);
+    assert_eq!(s.list(&admin, "queue")["paused"], "person");
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["skipped", "done"]);
+    assert_eq!(all(&history, "track")[0], all(&history, "track")[1]);
+    s.shut_down();
+}
+
+#[test]
+fn a_search_shows_songs_before_videos() {
+    let (s, fake, admin) = installed();
+    let found = Found {
+        id: "track000009".into(),
+        title: "Song 9".into(),
+        artist: "Band 9".into(),
+        album: "Album 9".into(),
+        duration: "0:03".into(),
+    };
+    fake.set(|b| b.music = vec![found]);
+    let preview = s.preview(&admin, "band 9 song 9").ok();
+    let songs = preview["songs"].as_array().unwrap();
+    assert_eq!(
+        (songs.len(), &songs[0]["exact"], &songs[1]["exact"]),
+        (4, &json!(true), &json!(false))
+    );
+    assert_eq!(preview["kind"], Value::Null);
+    // One of the two places is enough.
+    fake.set(|b| b.music.clear());
+    assert_eq!(s.preview(&admin, "band 9").ok()["songs"].as_array().unwrap().len(), 3);
+    s.shut_down();
+}
+
+#[test]
+fn failures_are_told_apart() {
+    let (s, _fake, admin) = installed();
+    let get = |id: &str| s.get(&admin, &video(id), &[0], options("")).ok();
+    let last = || s.downloaded(&admin)["downloads"][0].clone();
+    let alerts = || s.api(&admin, "GET", "/alerts", Value::Null).ok().to_string();
+
+    for (id, status, code) in
+        [("blocked0001", 502, "download_blocked"), ("stream00001", 422, "download_too_long")]
+    {
+        assert_eq!(s.preview(&admin, &video(id)).code(), (status, code.into()), "{id}");
+    }
+    get("private0001");
+    let private = last();
+    assert_eq!((&private["state"], &private["error"]), (&json!("failed"), &json!("unavailable")));
+    assert!(private["message"].as_str().unwrap().contains("Private video"));
+
+    // The third time in a row, it is worth a warning. A success ends it.
+    for i in 1..=3 {
+        assert!(!alerts().contains("downloads_failing"));
+        get(&format!("changed000{i}"));
+        assert_eq!(last()["error"], "extractor");
+    }
+    assert!(alerts().contains("downloads_failing"));
+    get("song0000001");
+    assert_eq!(last()["state"], "done");
+    assert!(!alerts().contains("downloads_failing"));
+
+    // A bad connection is tried again, later or when somebody wants it.
+    get("flaky000002");
+    s.wait("the first attempt", || s.list(&admin, "queue")["downloads"][0]["retry_at"].is_i64());
+    let waits = s.list(&admin, "queue")["downloads"][0].clone();
+    assert_eq!((&waits["state"], &waits["error"]), (&json!("queued"), &json!("network")));
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    assert_eq!(last()["state"], "done");
+
+    // Without space, nothing goes on.
+    get("full0000001");
+    assert_eq!(last()["error"], "disk_full");
+    assert_eq!(s.list(&admin, "queue")["paused"], "disk_full");
+    get("song0000002");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(all(&s.list(&admin, "queue"), "state"), ["queued"]);
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    assert_eq!(last()["state"], "done");
+    s.shut_down();
+}
+
+/// Something that no preview has seen, as if it had changed since then.
+fn add(s: &Server, folder: &str, id: &str) -> i64 {
+    add_from(s, folder, id, Source::Youtube, video(id))
+}
+
+fn other_site(s: &Server, folder: &str) -> i64 {
+    let url = "https://example.com/song0000003".to_owned();
+    add_from(s, folder, &url.clone(), Source::Other, url)
+}
+
+fn add_from(s: &Server, folder: &str, id: &str, source: Source, url: String) -> i64 {
+    let song = rustycast_downloads::song::Song {
+        source,
+        id: id.into(),
+        url,
+        title: id.into(),
+        artist: String::new(),
+        album: String::new(),
+        genre: String::new(),
+        year: None,
+        duration: None,
+        artwork: None,
+        exact: false,
+    };
+    let batch = rustycast_store::NewBatch {
+        title: id,
+        link: &song.url,
+        source: song.source,
+        options: &Default::default(),
+        folder,
+        created_by: "Boss",
+    };
+    s.app.store.add_downloads(&batch, &[(song.clone(), false)]).unwrap()
+}
+
+#[test]
+fn a_site_that_has_had_enough_is_left_alone() {
+    let (s, _fake, admin) = installed();
+    let resume = || s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    let batches = [add(&s, "", "blocked0001"), add(&s, "", "blocked0002")];
+    let blocked = || s.list(&admin, "queue")["blocked"][0]["source"] == "youtube";
+    let refused = |attempt: usize| {
+        resume();
+        s.wait("the refusal", blocked);
+        let waiting = || all(&s.list(&admin, "queue"), "state") == ["queued", "queued"];
+        s.wait("the queue", waiting);
+        let alerts = s.api(&admin, "GET", "/alerts", Value::Null).ok().to_string();
+        assert_eq!(alerts.contains("downloads_failing"), attempt == 3, "{attempt}");
+        s.list(&admin, "queue")
+    };
+    let first = refused(1);
+    assert_eq!(all(&first, "error"), [json!("blocked"), Value::Null], "the other one waits too");
+    assert_eq!(all(&first, "attempts"), [0, 0]);
+    // The next one gets its turn.
+    assert_eq!(all(&refused(2), "error"), ["blocked", "blocked"]);
+    refused(3);
+    add(&s, "", "song0000001");
+    resume();
+    s.wait("the good one", || all(&s.list(&admin, "history"), "state") == ["done"]);
+
+    // With an account, it works. From then on, that is the first choice.
+    for batch in batches {
+        s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel"), Value::Null).ok();
+    }
+    s.put_cookies(&admin, COOKIES).ok();
+    s.module_idle(&admin, "the test of the cookies");
+    resume();
+    s.get(&admin, &video("account0002"), &[0], options("")).ok();
+    let history = s.downloaded(&admin);
+    assert_eq!(history["downloads"][0]["state"], "done");
+    assert!(!history.to_string().contains("top-secret"));
+    // Of a group, only what failed is tried again.
+    s.api(&admin, "POST", &format!("{D}/batches/{}/retry", batches[0]), Value::Null).ok();
+    assert_eq!(s.list(&admin, "queue")["total"], 0);
+    s.shut_down();
+}
+
+#[test]
+fn an_outage_costs_no_song_its_attempts() {
+    let (s, _fake, admin) = installed();
+    for i in 1..=5 {
+        add(&s, "", &format!("flaky00000{i}"));
+    }
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    let errors = || all(&s.list(&admin, "queue"), "error").iter().filter(|e| !e.is_null()).count();
+    s.wait("three failures", || errors() == 3);
+    std::thread::sleep(Duration::from_millis(300));
+    let list = s.list(&admin, "queue");
+    assert_eq!(all(&list, "attempts"), [1, 1, 0, 0, 0], "the queue rests: {list}");
+    s.shut_down();
+}
+
+#[test]
+fn songs_wait_for_tools_that_are_missing() {
+    let (s, fake, admin) = installed();
+    s.api(&admin, "POST", &format!("{D}/pause"), Value::Null).ok();
+    s.get(&admin, &video("song0000001"), &[0], options("")).ok();
+    let dir = s.shut_down();
+    // As after restoring a backup on another machine.
+    std::fs::remove_dir_all(dir.path().join("modules/downloader/tools")).unwrap();
+    let s = open(dir, &fake);
+    let status = || s.api(&admin, "GET", MODULE, Value::Null).ok();
+    s.wait("the checks", || status()["state"] == "broken");
+    s.app.store.set_setting("downloads_paused", &Value::Null).unwrap();
+    assert_eq!(s.api(&admin, "GET", "/status", Value::Null).ok()["downloads"], false);
+    s.api(&admin, "POST", MODULE, Value::Null).ok();
+    assert_eq!(s.module_idle(&admin, "the repair")["state"], "ready");
+    assert_eq!(all(&s.list(&admin, "queue"), "state"), ["queued"]);
+    s.api(&admin, "POST", &format!("{D}/resume"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["done"]);
+    s.shut_down();
+}
+
+#[test]
+fn a_download_ends_when_somebody_wants_it() {
+    let (s, fake, admin) = installed();
+    let running = |s: &Server, client: &Client| {
+        s.wait("the progress", || {
+            let list = s.list(client, "queue");
+            list["progress"][0]["done"].as_f64().is_some_and(|d| d > 0.4)
+        });
+        s.list(client, "queue")["downloads"][0]["id"].clone()
+    };
+    let slow = |s: &Server| s.get(&admin, &video("slow0000001"), &[0], options("")).ok();
+    slow(&s);
+    let id = running(&s, &admin);
+    // An update waits for nobody, and a download ends with the version that it began with.
+    let versions = || {
+        let folder = s.dir.path().join("modules/downloader/tools/yt_dlp");
+        std::fs::read_dir(folder).unwrap().count()
+    };
+    for version in ["2026.12.20", "2026.12.21"] {
+        fake.set(|b| b.yt_dlp = version.into());
+        s.api(&admin, "POST", &format!("{MODULE}/tools/yt_dlp/update"), Value::Null).ok();
+        let status = s.module_idle(&admin, "the update");
+        assert_eq!(yt_dlp(&status)["active"]["name"], version);
+    }
+    assert_eq!(versions(), 3, "in use, before, and the one that is still running");
+    assert_eq!(s.list(&admin, "queue")["downloads"][0]["state"], "downloading");
+    s.api(&admin, "POST", &format!("{D}/{id}/cancel"), Value::Null).ok();
+    assert_eq!(all(&s.downloaded(&admin), "state"), ["cancelled"]);
+    s.api(&admin, "POST", &format!("{D}/{id}/retry"), Value::Null).ok();
+    running(&s, &admin);
+
+    // An end of the server does not cancel it.
+    let dir = s.shut_down();
+    let s = open(dir, &fake);
+    running(&s, &admin);
+
+    // The module goes with everything but the history and the music.
+    let media = s.dir.path().join("media");
+    std::fs::write(media.join("mine.txt"), "").unwrap();
+    s.api(&admin, "DELETE", MODULE, Value::Null).ok();
+    assert_eq!(s.module_idle(&admin, "the removal")["state"], "not_installed");
+    assert!(!s.dir.path().join("cache/downloads").exists());
+    assert!(media.join("mine.txt").exists());
+    let closed = s.api(&admin, "GET", D, Value::Null);
+    assert_eq!(closed.code(), (409, "module_not_installed".into()));
+    s.api(&admin, "POST", MODULE, Value::Null).ok();
+    s.module_idle(&admin, "the installation");
+    let list = s.list(&admin, "history");
+    assert_eq!((all(&list, "state"), &list["queued"]), (vec![json!("cancelled")], &json!(0)));
+    s.shut_down();
+}
+
+#[test]
+fn managers_download_into_their_folders() {
+    let (s, _fake, admin) = installed();
+    let station =
+        |name: &str| s.api(&admin, "POST", "/stations", json!({ "name": name })).ok()["id"].clone();
+    let (lobby, pool) = (station("Lobby"), station("Pool"));
+    let playlist = |station: &Value| {
+        let path = format!("/stations/{station}/playlists");
+        s.api(&admin, "POST", &path, json!({ "name": "New" })).ok()["id"].clone()
+    };
+    let (mine, other) = (playlist(&lobby), playlist(&pool));
+    for (folder, station) in [("Lobby", &lobby), ("Pool", &pool)] {
+        std::fs::create_dir_all(s.dir.path().join("media").join(folder)).unwrap();
+        let body = json!({ "path": folder, "stations": [station] });
+        s.api(&admin, "PUT", "/folders/stations", body).ok();
+    }
+    let person = |name: &str, role: &str| {
+        let user = json!({ "name": name, "password": PASSWORD, "role": role,
+            "stations": [lobby] });
+        s.api(&admin, "POST", "/users", user).ok();
+        let login = json!({ "name": name, "password": PASSWORD });
+        s.session(&s.api(&Client::default(), "POST", "/login", login))
+    };
+    let (mia, tom) = (person("Mia", "manager"), person("Tom", "operator"));
+    for (method, path) in [
+        ("GET", ""),
+        ("POST", ""),
+        ("POST", "/preview"),
+        ("POST", "/pause"),
+        ("POST", "/resume"),
+        ("POST", "/1/cancel"),
+        ("POST", "/1/retry"),
+        ("POST", "/batches/1/cancel"),
+        ("POST", "/batches/1/retry"),
+    ] {
+        let body = match path {
+            "/preview" => json!({ "text": "x" }),
+            "" if method == "POST" => json!({ "preview": "x", "songs": [0] }),
+            _ => Value::Null,
+        };
+        let path = format!("{D}{path}");
+        assert_eq!(s.api(&tom, method, &path, body.clone()).status, 403, "{method} {path}");
+        assert_eq!(s.api(&Client::default(), method, &path, body).status, 401, "{method} {path}");
+    }
+
+    s.api(&admin, "POST", &format!("{D}/pause"), Value::Null).ok();
+    let link = video("song0000001");
+    assert_eq!(s.get(&mia, &link, &[0], options("Pool")).status, 404);
+    let with = |playlist: &Value| {
+        let mut options = options("Lobby");
+        options["playlist"] = playlist.clone();
+        s.get(&mia, &link, &[0], options)
+    };
+    assert_eq!(with(&other).status, 404);
+    let batch = with(&mine).ok()["id"].clone();
+    let hidden = s.get(&admin, &link, &[0], options("Pool")).ok()["id"].clone();
+    let list = s.list(&mia, "queue");
+    assert_eq!((all(&list, "batch"), &list["queued"]), (vec![batch], &json!(1)));
+    let cancel = s.api(&mia, "POST", &format!("{D}/batches/{hidden}/cancel"), Value::Null);
+    assert_eq!(cancel.status, 404);
+    // A preview belongs to whoever asked for it.
+    let preview = s.preview(&admin, &link).ok()["id"].clone();
+    let body = json!({ "preview": preview, "songs": [0], "options": options("Lobby") });
+    assert_eq!(s.api(&mia, "POST", D, body).code(), (410, "preview_expired".into()));
+
+    // Other sites: only administrators, and only if they are turned on.
+    let site = "https://example.com/song0000003";
+    assert_eq!(s.preview(&mia, site).code(), (403, "other_sites_admin".into()));
+    assert_eq!(s.preview(&admin, site).code(), (403, "other_sites_off".into()));
+    let settings = json!({ "settings": { "wait": 0, "parallel": 2, "other_sites": true } });
+    s.api(&admin, "PATCH", MODULE, settings).ok();
+    assert_eq!(s.preview(&mia, site).code(), (403, "other_sites_admin".into()));
+    let private = s.preview(&admin, "http://127.0.0.1:1/song0000003");
+    assert_eq!(private.code(), (422, "link_private".into()));
+    let wrong = json!({ "channel": "nightly", "settings": { "parallel": 5 } });
+    assert_eq!(s.api(&admin, "PATCH", MODULE, wrong).status, 422);
+    assert_eq!(s.api(&admin, "GET", MODULE, Value::Null).ok()["channel"], "stable");
+    // What is left out stays as it is.
+    let one = s.api(&admin, "PATCH", MODULE, json!({ "settings": { "parallel": 1 } })).ok();
+    let expected = json!({ "parallel": 1, "wait": 0, "other_sites": true });
+    assert_eq!(one["settings"], expected);
+    // Trying again contacts the site too.
+    let batch = other_site(&s, "Lobby");
+    s.api(&admin, "POST", &format!("{D}/batches/{batch}/cancel"), Value::Null).ok();
+    let id = s.list(&admin, "history")["downloads"][0]["id"].clone();
+    let retry = |client: &Client| s.api(client, "POST", &format!("{D}/{id}/retry"), Value::Null);
+    assert_eq!(retry(&mia).code(), (403, "other_sites_admin".into()));
+    s.api(&admin, "PATCH", MODULE, json!({ "settings": { "other_sites": false } })).ok();
+    assert_eq!(retry(&admin).code(), (403, "other_sites_off".into()));
+
+    // An API key has no options of its own.
+    let key = json!({ "name": "Script", "role": "manager", "stations": null });
+    let key = s.api(&admin, "POST", "/api-keys", key).ok()["key"].as_str().unwrap().to_owned();
+    let key = Client::default().with("authorization", &format!("Bearer {key}"));
+    let preview = s.preview(&key, &link).ok()["id"].clone();
+    let body = json!({ "preview": preview, "songs": [0] });
+    assert_eq!(s.api(&key, "POST", D, body).status, 422);
+    s.shut_down();
+}
+
+#[test]
+fn somebody_who_watches_is_told() {
+    let (s, _fake, admin) = installed();
+    let key = |role: &str| {
+        let body = json!({ "name": role, "role": role });
+        s.api(&admin, "POST", "/api-keys", body).ok()["key"].as_str().unwrap().to_owned()
+    };
+    let mut next = events(&s, &key("manager"));
+    let status = |client: &Client| s.api(client, "GET", "/status", Value::Null).ok();
+    assert_eq!(status(&admin)["downloads"], true);
+    assert_eq!(status(&Client::default())["downloads"], false);
+    s.get(&admin, &video("song0000001"), &[0], options("")).ok();
+    assert_eq!(next("downloads")["list"], true);
+    s.wait("the progress", || next("downloads")["list"] == false);
+    s.downloaded(&admin);
+    s.api(&admin, "DELETE", MODULE, Value::Null).ok();
+    s.wait("the end of the module", || next("downloads")["ready"] == false);
+    assert_eq!(status(&admin)["downloads"], false);
+    s.shut_down();
+}

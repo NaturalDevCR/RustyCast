@@ -1,10 +1,87 @@
 # Download module
 
-An optional module that prepares RustyCast to download music with [yt-dlp](https://github.com/yt-dlp/yt-dlp). **This version installs the tools, keeps them up to date when you ask for it, and stores cookies. It does not download music yet.** That comes in a later version.
+An optional module that downloads music into the library with [yt-dlp](https://github.com/yt-dlp/yt-dlp), from a link or the name of a song. It also installs the tools for that and keeps them up to date when you ask for it.
 
 The module is not included. Until an administrator installs it, RustyCast asks nobody for versions, and nothing of it runs in the background.
 
 You are responsible for having the rights to the music that you download, and for following the terms of each service.
+
+## Downloading music
+
+Once the module is installed, **Downloads** is in the menu of administrators and managers.
+
+1. Paste a link, or write the name of a song and its artist, and choose **Search**.
+2. Choose the songs. Those that are in the library already are marked and not chosen.
+3. Choose how to save them, and choose **Download**.
+
+They appear in the library one after the other, with title, artist, album and cover, and are analyzed like all other music. You can close the page meanwhile.
+
+### What works
+
+| Site | Links |
+| --- | --- |
+| YouTube and YouTube Music | Songs, albums and playlists |
+| SoundCloud | Songs, albums and playlists, also the short links of the app |
+| [Other sites](#other-sites) | Only for administrators, and only if they are allowed |
+
+A search looks in YouTube Music first and then in YouTube. Songs from YouTube Music have better names and covers.
+
+- One link can have up to 2000 songs. A long playlist that cannot be read in a minute is refused.
+- Live streams and recordings of more than 4 hours are left out.
+- Playlists of SoundCloud do not say the names of their songs. The page guesses them from the address, and the correct ones come with the download.
+
+### How they are saved
+
+| Format | What happens |
+| --- | --- |
+| Original | The sound stays as the site has it: usually Opus on YouTube, and MP3 or AAC on SoundCloud. The best choice for RustyCast |
+| MP3, M4A, Opus, OGG | Converted to 128, 192, 256 or 320 kbps, unless the site already has that format with no more than that quality |
+| FLAC | Large files that sound no better than the original |
+
+No format sounds better than the original. YouTube has about 130 to 160 kbps, or up to 256 kbps with the cookies of a Premium account, so 320 kbps only makes larger files.
+
+**Folder** is one of the library or a new one. An album or playlist can have a folder of its own inside. **Add to playlist** puts the songs into a playlist of a station as soon as they arrive.
+
+The page remembers your last options, except for the playlist.
+
+### The queue
+
+The queue works off one song after the other, and goes on after a restart of the server. **Pause** starts no more downloads and lets those that have begun finish. Each download can be cancelled, and tried again from the history. **Try all again** only takes those of a group that failed.
+
+A song counts as already in the library if it came from the same address, or if a track with the same artist and title has nearly the same duration. Live recordings, remixes and other versions count as songs of their own. If you choose such a song all the same, it is downloaded again. A song that arrives while it waits in the queue is not downloaded twice.
+
+What happens after a failure:
+
+| Reason | What the queue does |
+| --- | --- |
+| The site does not answer, the file is damaged, or there is too little memory | Tries again after 1 and after 5 minutes, after the songs that were not tried yet. If this happens to three songs in a row, the queue rests for 5 minutes at a time, and no song loses its attempts for a day |
+| The site wants no more requests from this server | Leaves that site alone for 30 minutes and goes on with others. **Try now** does not wait |
+| There is too little disk space | Pauses until you choose **Continue** |
+| The song is private, deleted or needs an account | Goes on with the next one |
+
+If three downloads in a row fail because a site has changed or refuses, the panel shows an alert. The first that works ends it.
+
+The history is deleted after the **Days of history** in Administration > Server, like the other histories.
+
+### Settings
+
+They are under Administration > Modules, and only for administrators.
+
+| Setting | Meaning |
+| --- | --- |
+| Downloads at the same time | 1 to 4. Each needs up to 350 MB of memory for a moment |
+| Seconds between downloads | 0 to 300. A break of some seconds keeps sites from refusing the server |
+| Allow other sites | See below |
+
+### Other sites
+
+yt-dlp knows many more sites. If you allow them, administrators can use their links too. The server then opens the addresses that they enter. It refuses those of private networks, but yt-dlp also follows where a site leads. So only use sites that you trust.
+
+### Who can do what
+
+- **Managers** download into the folders that their stations may use, and see the downloads there. A new folder at the top level belongs to their stations.
+- **Operators and viewers** do not see the page.
+- **API keys** with the role `manager` or `admin` can download too. They have no remembered options and send all of them.
 
 ## What it installs
 
@@ -31,9 +108,9 @@ Everything is in the folder `modules/downloader` of the data folder: `/var/lib/r
 | For | Free memory |
 | --- | --- |
 | Installing or updating the FFmpeg of the module | about 320 MB |
-| Testing YouTube | about 415 MB |
+| Downloading a song from YouTube, or testing YouTube | about 415 MB |
 
-With less, an installation that includes FFmpeg is refused before anything is downloaded. The test of YouTube is only left out, and the panel says so.
+With less, an installation that includes FFmpeg is refused before anything is downloaded. The test of YouTube is only left out, and the panel says so. A download waits and tries again.
 
 **The radio comes first.** If less than 64 MB are left while a tool works, the module ends the tool. Nothing is damaged by this: free some memory and try again.
 
@@ -86,11 +163,13 @@ An FFmpeg of the system is updated with the system. If you install one later, th
 
 If a tool is missing or does not work, the page says so and offers **Repair**. It gets the newest version of what is missing or damaged, and leaves the rest as it is. Cookies stay.
 
-**Remove module** deletes the tools, the cookies and the settings of the module. Your music stays. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
+**Remove module** cancels the downloads and deletes the tools, the cookies and the settings of the module. Your music stays, and so does the history of downloads. Do this before you uninstall RustyCast if you keep the data folder, because `rustycast-update --uninstall` leaves everything in it.
 
 ## Cookies
 
-Some videos need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account. This version stores and tests them. It also uses those of YouTube when YouTube refuses the test of the tools without them, for example in an update or a repair.
+Some songs need an account, and sometimes YouTube takes a server for a robot. For this, yt-dlp can use the cookies of an account.
+
+They are only used if a site refuses without them. If the site refuses the server and not only one song, the module uses them from the start for the next 6 hours.
 
 > **Whoever has this file is signed in as the account.** YouTube can also block an account that is used this way, temporarily or forever. Use a secondary account, not your own.
 
@@ -119,6 +198,8 @@ The [backups](installation.md#backups) of RustyCast contain only the database. T
 
 ## Problems
 
+What a failed download means is in [The queue](#the-queue). **Details** shows the words of yt-dlp.
+
 **Details** below a message shows the exact reason, in English.
 
 | Message | What to do |
@@ -131,6 +212,8 @@ The [backups](installation.md#backups) of RustyCast contain only the database. T
 | The downloaded file is damaged, or the file could not be unpacked | Try again. |
 | The files could not be written | Check that the user of the service can write in the data folder. |
 | A program took too long | Try again when the server has less to do. If it was the test of YouTube, check the connection. |
+| The site wants no more requests from this server | Wait half an hour. If it happens often, set more seconds between downloads, or save [cookies](#cookies). |
+| The site has changed | Look for a new version of yt-dlp, or try Nightly. |
 | Some tools are missing or do not work | Choose **Repair**. This also happens after removing the FFmpeg of the system. |
 | YouTube did not answer at the last test | Look for a new version of yt-dlp, or try Nightly. The reason can also be the address of the server. Then [cookies](#cookies) can help: save them and choose **Test YouTube**. |
 | … is installed, but YouTube did not work with it | The old version is still in use. Wait for the next one, or choose **Use … anyway**. |

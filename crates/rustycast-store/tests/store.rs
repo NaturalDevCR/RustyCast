@@ -314,3 +314,202 @@ fn folders_and_playlists_of_stations() {
     s.forget_folder("Shelf").unwrap();
     assert!(s.folder_rules().unwrap().0.is_empty());
 }
+
+mod downloads {
+    use super::*;
+    use rustycast_downloads::convert::Format;
+    use rustycast_downloads::failure::{Failure, FailureKind};
+    use rustycast_downloads::link;
+    use rustycast_downloads::song::Song;
+
+    fn song(source: link::Source, id: &str, artist: &str, title: &str) -> Song {
+        Song {
+            source,
+            id: id.into(),
+            url: format!("https://example.com/{id}"),
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            genre: String::new(),
+            year: None,
+            duration: Some(180.0),
+            artwork: None,
+            exact: false,
+        }
+    }
+
+    fn add(s: &Store, folder: &str, songs: &[Song]) -> i64 {
+        let options = DownloadOptions {
+            format: Format::Mp3,
+            quality: 256,
+            folder: folder.into(),
+            ..Default::default()
+        };
+        let new = NewBatch {
+            title: "List",
+            link: "https://example.com",
+            source: link::Source::Youtube,
+            options: &options,
+            folder,
+            created_by: "Ana",
+        };
+        let songs: Vec<_> = songs.iter().map(|s| (s.clone(), false)).collect();
+        s.add_downloads(&new, &songs).unwrap()
+    }
+
+    fn next(s: &Store, held: &[link::Source]) -> Option<Download> {
+        match s.next_download(held).unwrap() {
+            Next::Download(d) => Some(*d),
+            _ => None,
+        }
+    }
+
+    fn ids(s: &Store, view: DownloadView, limit: Option<&[i64]>) -> Vec<i64> {
+        s.downloads(view, limit, 100, 0).unwrap().downloads.iter().map(|d| d.id).collect()
+    }
+
+    #[test]
+    fn the_queue_goes_in_order_and_survives_a_restart() {
+        use link::Source::*;
+        let (_dir, s) = store();
+        let first = add(&s, "", &[song(Youtube, "a", "A", "1"), song(Soundcloud, "b", "B", "2")]);
+        let second = add(&s, "", &[song(Youtube, "c", "C", "3")]);
+        let a = next(&s, &[]).unwrap();
+        assert_eq!((a.batch, a.state, &a.song.id[..]), (first, DownloadState::Matching, "a"));
+        // One source waits, the other does not.
+        let b = next(&s, &[Youtube]).unwrap();
+        assert_eq!(b.song.id, "b");
+        assert!(matches!(s.next_download(&[Youtube]).unwrap(), Next::Wait(None)));
+        s.set_download_state(b.id, DownloadState::Downloading).unwrap();
+        assert_eq!(ids(&s, DownloadView::Queue, None).len(), 3);
+        s.restart_downloads().unwrap();
+        assert_eq!(next(&s, &[]).unwrap().id, a.id);
+
+        // Later, and then again and again until it is given up.
+        let why = Failure::new(FailureKind::Network, "no answer");
+        let later = now() + 60;
+        s.requeue_download(a.id, Some(&why), true, Some(later)).unwrap();
+        assert_eq!(next(&s, &[]).unwrap().id, b.id);
+        let c = next(&s, &[]).unwrap();
+        assert_eq!(c.batch, second);
+        assert!(matches!(s.next_download(&[]).unwrap(), Next::Wait(Some(at)) if at == later));
+        let waits = s.download(a.id).unwrap();
+        assert_eq!((waits.attempts, waits.error), (1, Some(FailureKind::Network)));
+        s.fail_download(a.id, &why).unwrap();
+        assert!(matches!(s.next_download(&[]).unwrap(), Next::Nothing));
+
+        s.save_file(&file("c.mp3", "C", "3")).unwrap();
+        s.finish_download(c.id, 1, false).unwrap();
+        assert_eq!(s.cancel_downloads(Which::Batch(first)).unwrap(), [b.id]);
+        s.fail_download(b.id, &Failure::new(FailureKind::Cancelled, "cancelled")).unwrap();
+        let page = s.downloads(DownloadView::History, None, 2, 0).unwrap();
+        assert_eq!((page.downloads.len(), page.total, page.queued), (2, 3, 0));
+        let batch = s.download_batch(first).unwrap();
+        assert_eq!((batch.total, batch.finished, batch.failed), (2, 2, 1));
+        assert_eq!(batch.options.quality, 256);
+
+        assert_eq!(s.retry_downloads(Which::Batch(first)).unwrap(), 1, "only what failed");
+        assert_eq!(s.retry_downloads(Which::One(b.id)).unwrap(), 1);
+        assert_eq!(s.retry_downloads(Which::One(c.id)).unwrap(), 0, "it went well");
+        let again = s.download(a.id).unwrap();
+        assert_eq!((again.attempts, again.error, again.finished_at), (0, None, None));
+        assert_eq!(s.cancel_downloads(Which::All).unwrap(), Vec::<i64>::new());
+        assert_eq!(ids(&s, DownloadView::Queue, None), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn a_choice_puts_a_song_back_into_the_queue() {
+        let (_dir, s) = store();
+        let wanted = song(link::Source::Other, "x", "A", "1");
+        add(&s, "", std::slice::from_ref(&wanted));
+        let d = next(&s, &[]).unwrap();
+        let candidates = [song(link::Source::Youtube, "live", "A", "1 (Live)")];
+        let why = Failure::new(FailureKind::NoMatch, "nothing certain");
+        s.ask_download(d.id, &candidates, &why).unwrap();
+        let page = s.downloads(DownloadView::Choice, None, 10, 0).unwrap();
+        assert_eq!((page.choices, &page.downloads[0].candidates[..]), (1, &candidates[..]));
+        s.choose_download(d.id, &candidates[0]).unwrap();
+        assert!(s.choose_download(d.id, &candidates[0]).is_err(), "it is in the queue");
+        let d = next(&s, &[]).unwrap();
+        assert_eq!((d.song, d.choice.as_ref()), (wanted, Some(&candidates[0])));
+    }
+
+    #[test]
+    fn folders_decide_who_sees_downloads() {
+        let (_dir, s) = store();
+        let station = |slug: &str| s.create_station(slug, slug).unwrap().id;
+        let (one, two) = (station("one"), station("two"));
+        s.set_folder_stations("Rock", Some(&[one])).unwrap();
+        for folder in ["Rock/New", "Pop"] {
+            add(&s, folder, &[song(link::Source::Youtube, folder, "A", "1")]);
+        }
+        let seen = |limit: Option<&[i64]>| ids(&s, DownloadView::Queue, limit).len();
+        assert_eq!((seen(None), seen(Some(&[one])), seen(Some(&[two]))), (2, 2, 1));
+        assert_eq!(s.downloads(DownloadView::Queue, Some(&[two]), 0, 0).unwrap().queued, 1);
+        // They follow their folder.
+        s.move_folder("Rock", "Metal").unwrap();
+        assert_eq!(s.download_batch(1).unwrap().folder, "Metal/New");
+        assert_eq!(seen(Some(&[two])), 1);
+        // A download that waits makes its folder again, which must not be open to all then.
+        s.forget_folder("Metal").unwrap();
+        assert_eq!(seen(Some(&[two])), 1);
+        s.cancel_downloads(Which::All).unwrap();
+        s.forget_folder("Metal").unwrap();
+        assert!(s.folder_rules().unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn songs_in_the_library_are_found() {
+        use link::Source::*;
+        let (_dir, s) = store();
+        let station = s.create_station("one", "One").unwrap().id;
+        let id = s.save_file(&file("Secret/x.mp3", "Daft Punk", "Get Lucky")).unwrap();
+        s.save_analysis(id, &analysis(1)).unwrap();
+        let duration = s.track(id).unwrap().duration.unwrap();
+        s.add_track_source(id, Youtube, "abc").unwrap();
+        s.add_track_source(id, Youtube, "abc").unwrap();
+        let mut same = song(Soundcloud, "1", "daft punk feat. Pharrell", "Get Lucky (Remastered)");
+        same.duration = Some(duration + 4.0);
+        let mut longer = same.clone();
+        longer.duration = Some(duration + 6.0);
+        let mut live = same.clone();
+        live.title = "Get Lucky (Live)".into();
+        let other = song(Soundcloud, "abc", "", "?");
+        let songs = [song(Youtube, "abc", "", "?"), other, same, longer, live];
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [Some(id), None, Some(id), None, None]);
+        s.set_folder_stations("Secret", Some(&[])).unwrap();
+        assert_eq!(s.known_songs(&songs, Some(&[station])).unwrap(), [None; 5]);
+        s.trash_track(id, ".trash/1/x.mp3").unwrap();
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 5]);
+        s.forget_track(id).unwrap();
+        s.save_file(&file("y.mp3", "Other", "Song")).unwrap();
+        assert_eq!(s.known_songs(&songs, None).unwrap(), [None; 5]);
+    }
+
+    #[test]
+    fn only_old_history_is_deleted() {
+        let (_dir, s) = store();
+        add(&s, "", &[song(link::Source::Youtube, "a", "A", "1")]);
+        let batch = add(&s, "", &[song(link::Source::Youtube, "b", "A", "1")]);
+        s.cancel_downloads(Which::Batch(batch)).unwrap();
+        s.prune(1).unwrap();
+        assert!(s.download_batch(batch).is_ok());
+        s.prune(-1).unwrap();
+        assert!(s.download_batch(batch).is_err());
+        assert_eq!(ids(&s, DownloadView::Queue, None).len(), 1, "what waits stays");
+    }
+
+    #[test]
+    fn each_account_has_its_own_options() {
+        let (_dir, s) = store();
+        s.create_user("Bob", "hash", Role::Admin, &None).unwrap();
+        let user = s.create_user("Ana", "hash", Role::Manager, &None).unwrap().id;
+        assert_eq!(s.download_preference(user).unwrap(), None);
+        let options = DownloadOptions { folder: "New".into(), ..Default::default() };
+        s.set_download_preference(user, &options).unwrap();
+        s.set_download_preference(user, &options).unwrap();
+        assert_eq!(s.download_preference(user).unwrap(), Some(options));
+        s.delete_user(user).unwrap();
+        assert_eq!(s.download_preference(user).unwrap(), None);
+    }
+}

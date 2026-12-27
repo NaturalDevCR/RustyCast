@@ -55,6 +55,16 @@ test('every problem of the download module has a text', () => {
   expect(named.sort()).toEqual(expected.sort())
 })
 
+test('every failure of a download has a text', () => {
+  const source = readFileSync(`${crates}rustycast-server/src/downloads/preview.rs`, 'utf8')
+  const codes = [
+    ...find(/\(StatusCode::\w+, "(\w+)"\)/g, source),
+    ...find(/LinkError::\w+ => "(\w+)"/g, source),
+  ].map((m) => `error.${m[1]}`)
+  expect(codes.length).toBeGreaterThan(15)
+  expect(codes.filter((code) => !(code in texts))).toEqual([])
+})
+
 test('every action in the log has a name', () => {
   const actions = [
     ...find(/\baudit\([^"]*?"([a-z_.]+)"/g, server),

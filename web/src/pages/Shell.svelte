@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    Download,
     Headphones,
     LayoutGrid,
     Library,
@@ -30,6 +31,7 @@
   import Access from './Access.svelte'
   import Admin from './Admin.svelte'
   import Alerts from './Alerts.svelte'
+  import Downloads from './Downloads.svelte'
   import HistoryPage from './History.svelte'
   import LibraryPage from './Library.svelte'
   import NewStation from './NewStation.svelte'
@@ -138,6 +140,9 @@
     </a>
     {@render link('/', t('nav.overview'), LayoutGrid)}
     {@render link('/library', t('nav.library'), Library)}
+    {#if live.status?.downloads}
+      {@render link('/downloads', t('nav.downloads'), Download)}
+    {/if}
     {#if live.can('admin')}{@render link('/admin', t('nav.admin'), Settings2)}{/if}
 
     <div class="mt-5 mb-1 flex items-center justify-between pr-1 pl-2.5">
@@ -244,6 +249,8 @@
       <Overview oncreate={() => (creating = true)} />
     {:else if route.path === '/library'}
       <LibraryPage />
+    {:else if route.path.startsWith('/downloads') && live.status?.downloads}
+      <Downloads />
     {:else if route.path.startsWith('/admin') && live.can('admin')}
       <Admin />
     {:else if where && station && where.playlist}

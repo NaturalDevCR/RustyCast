@@ -70,6 +70,15 @@ impl FolderRules {
             .all(|(_, allowed)| allowed.iter().any(|s| stations.contains(s)))
     }
 
+    /// The stations that may use a folder. `None`: all of them.
+    pub fn stations(&self, folder: &str) -> Option<Vec<i64>> {
+        let limits = self.0.iter().filter(|(limited, _)| contains(limited, folder));
+        limits.map(|(_, allowed)| allowed.clone()).reduce(|mut all, allowed| {
+            all.retain(|s| allowed.contains(s));
+            all
+        })
+    }
+
     /// Like `allow`, but also for everything inside.
     pub fn allow_all(&self, folder: &str, stations: &[i64]) -> bool {
         self.allow(folder, stations)
@@ -122,7 +131,11 @@ impl Store {
                 &format!(
                     "DELETE FROM folder_access AS a
                      WHERE (a.folder = ?1 OR substr(a.folder, 1, length(?1) + 1) = ?1 || '/')
-                     AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})"
+                     AND NOT EXISTS (SELECT 1 FROM track t WHERE {LIMITED})
+                     -- Downloads that wait make the folder again.
+                     AND NOT EXISTS (SELECT 1 FROM download_batch t
+                        JOIN download d ON d.batch = t.id
+                        WHERE d.finished_at IS NULL AND {LIMITED})"
                 ),
                 [folder],
             )?;

@@ -1,5 +1,5 @@
 // Starts RustyCast with an empty data folder that disappears afterwards, and releases of harmless
-// scripts for its download module, so that nothing is fetched from GitHub.
+// scripts for its download module, so that nothing is fetched from GitHub or music sites.
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -36,6 +36,7 @@ const server = spawn(binary, {
     RUSTYCAST_LISTEN: '127.0.0.1:8765',
     RUSTYCAST_MDNS: 'false',
     RUSTYCAST_RELEASES_URL: `http://${RELEASES}`,
+    RUSTYCAST_SITES_URL: `http://${RELEASES}`,
   },
 })
 children.push(server)

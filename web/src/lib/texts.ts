@@ -55,6 +55,7 @@ export const texts = {
   'nav.access': ['Listeners', 'Oyentes'],
   'nav.settings': ['Settings', 'Ajustes'],
   'nav.library': ['Music library', 'Biblioteca'],
+  'nav.downloads': ['Downloads', 'Descargas'],
   'nav.admin': ['Administration', 'Administración'],
 
   // Login and setup
@@ -1027,6 +1028,21 @@ export const texts = {
   'module.youtube_works': ['YouTube works', 'YouTube funciona'],
   'module.details': ['Details', 'Detalles'],
   'module.no_news': ['No new versions', 'No hay versiones nuevas'],
+  'module.parallel': ['Downloads at the same time', 'Descargas al mismo tiempo'],
+  'module.parallel.help': [
+    'More are faster, but need more memory, and sites refuse sooner.',
+    'Más es más rápido, pero usa más memoria y los sitios bloquean antes.',
+  ],
+  'module.wait': ['Seconds between downloads', 'Segundos entre descargas'],
+  'module.wait.help': [
+    'From 0 to 300. A break keeps sites from refusing this server.',
+    'De 0 a 300. Una pausa evita que los sitios bloqueen este servidor.',
+  ],
+  'module.other_sites': ['Allow other sites', 'Permitir otros sitios'],
+  'module.other_sites.help': [
+    'Administrators can then use any site that yt-dlp knows. The server opens the addresses they enter, so only use sites that you trust.',
+    'Los administradores podrán usar cualquier sitio que yt-dlp conozca. El servidor abre las direcciones que escriban, así que usa solo sitios de confianza.',
+  ],
   'module.problem.download': ['The download failed', 'Falló la descarga'],
   'module.problem.checksum': [
     'The downloaded file is damaged',
@@ -1137,6 +1153,150 @@ export const texts = {
   'action.webhook.update': ['Webhook changed', 'Webhook cambiado'],
   'action.webhook.delete': ['Webhook deleted', 'Webhook eliminado'],
 
+  'downloads.box': ['Link or name of a song', 'Enlace o nombre de una canción'],
+  'downloads.look': ['Search', 'Buscar'],
+  'downloads.looking': [
+    'Searching. This can take up to a minute.',
+    'Buscando. Puede tardar hasta un minuto.',
+  ],
+  'downloads.help': [
+    'Songs, albums and playlists of YouTube, YouTube Music and SoundCloud, or words to look for.',
+    'Canciones, álbumes y listas de YouTube, YouTube Music y SoundCloud, o palabras para buscar.',
+  ],
+  'downloads.any': [
+    'Songs, albums and playlists of YouTube, YouTube Music and SoundCloud, links of other sites, or words to look for.',
+    'Canciones, álbumes y listas de YouTube, YouTube Music y SoundCloud, enlaces de otros sitios, o palabras para buscar.',
+  ],
+  'downloads.found': ['What was found', 'Lo que se encontró'],
+  'downloads.songs': ['Songs: {n}', 'Canciones: {n}'],
+  'downloads.of_total': ['of {total}', 'de {total}'],
+  'downloads.known': ['{n} in the library', '{n} en la biblioteca'],
+  'downloads.left_out': [
+    '{n} left out: live or longer than 4 hours',
+    '{n} sin incluir: en vivo o de más de 4 horas',
+  ],
+  'downloads.in_library': ['In the library', 'En la biblioteca'],
+  'downloads.all': ['Choose all', 'Elegir todas'],
+  'downloads.open': ['Open the original', 'Abrir el original'],
+  'downloads.format': ['Format', 'Formato'],
+  'downloads.format.original': ['Original', 'Original'],
+  'downloads.format.original.help': [
+    'As the site has it, without losing quality',
+    'Como está en el sitio, sin perder calidad',
+  ],
+  'downloads.format.mp3': ['MP3', 'MP3'],
+  'downloads.format.mp3.help': ['Works everywhere', 'Funciona en todas partes'],
+  'downloads.format.m4a': ['M4A (AAC)', 'M4A (AAC)'],
+  'downloads.format.m4a.help': ['Works nearly everywhere', 'Funciona en casi todas partes'],
+  'downloads.format.opus': ['Opus', 'Opus'],
+  'downloads.format.opus.help': [
+    'Small files that sound good',
+    'Archivos pequeños que suenan bien',
+  ],
+  'downloads.format.ogg': ['OGG Vorbis', 'OGG Vorbis'],
+  'downloads.format.ogg.help': ['For older programs', 'Para programas antiguos'],
+  'downloads.format.flac': ['FLAC', 'FLAC'],
+  'downloads.format.flac.help': [
+    'Large files. They sound no better than the original.',
+    'Archivos grandes. No suenan mejor que el original.',
+  ],
+  'downloads.quality': ['Quality', 'Calidad'],
+  'downloads.folder': ['Folder', 'Carpeta'],
+  'downloads.folder.help': [
+    'A new name creates the folder',
+    'Con un nombre nuevo se crea la carpeta',
+  ],
+  'downloads.subfolder': [
+    'In a folder of its own, with the name of the album or playlist',
+    'En una carpeta propia, con el nombre del álbum o de la lista',
+  ],
+  'downloads.playlist': ['Add to playlist', 'Agregar a la lista'],
+  'downloads.playlist.none': ['None', 'Ninguna'],
+  'downloads.rights': [
+    'Only download music that you have the right to use.',
+    'Descarga solo música que tengas derecho a usar.',
+  ],
+  'downloads.download': ['Download ({n})', 'Descargar ({n})'],
+  'downloads.added': ['Added to the queue: {n}', 'En la cola: {n}'],
+  'downloads.queue': ['Queue', 'Cola'],
+  'downloads.history': ['History', 'Historial'],
+  'downloads.empty.queue': [
+    'Nothing is being downloaded. Paste a link above to begin.',
+    'No se está descargando nada. Pega un enlace arriba para empezar.',
+  ],
+  'downloads.empty.history': ['No downloads yet', 'Todavía no hay descargas'],
+  'downloads.more': ['Show more ({n})', 'Mostrar más ({n})'],
+  'downloads.of': ['{n} of {total}', '{n} de {total}'],
+  'downloads.pause': ['Pause', 'Pausar'],
+  'downloads.resume': ['Continue', 'Continuar'],
+  'downloads.now': ['Try now', 'Probar ahora'],
+  'downloads.retry': ['Try again', 'Reintentar'],
+  'downloads.retry_all': ['Try all again', 'Reintentar todas'],
+  'downloads.cancel_all': ['Cancel all', 'Cancelar todas'],
+  'downloads.paused.person': [
+    'The queue is paused. What has begun goes on.',
+    'La cola está en pausa. Lo que ya empezó continúa.',
+  ],
+  'downloads.paused.disk_full': [
+    'The queue is paused because there is too little disk space. Make room and continue.',
+    'La cola está en pausa porque falta espacio en disco. Libera espacio y continúa.',
+  ],
+  'downloads.blocked': [
+    '{site} wants no more requests from this server. Its downloads go on at {time}.',
+    '{site}: no se aceptan más solicitudes de este servidor. Sus descargas siguen a las {time}.',
+  ],
+  'downloads.site.youtube': ['YouTube', 'YouTube'],
+  'downloads.site.soundcloud': ['SoundCloud', 'SoundCloud'],
+  'downloads.site.other': ['Another site', 'Otro sitio'],
+  'downloads.again_at': ['Next attempt at {time}.', 'Próximo intento a las {time}.'],
+  'downloads.state.queued': ['Waiting', 'En espera'],
+  'downloads.state.matching': ['Searching', 'Buscando'],
+  'downloads.state.needs_choice': ['To choose', 'Por elegir'],
+  'downloads.state.downloading': ['Downloading', 'Descargando'],
+  'downloads.state.converting': ['Preparing', 'Preparando'],
+  'downloads.state.done': ['Done', 'Lista'],
+  'downloads.state.skipped': ['Already in the library', 'Ya estaba en la biblioteca'],
+  'downloads.state.failed': ['Failed', 'Falló'],
+  'downloads.state.cancelled': ['Cancelled', 'Cancelada'],
+  'downloads.error.network': ['The site did not answer.', 'El sitio no respondió.'],
+  'downloads.error.blocked': [
+    'The site wants no more requests from this server.',
+    'El sitio no quiere más solicitudes de este servidor.',
+  ],
+  'downloads.error.needs_login': [
+    'It needs an account. An administrator can add cookies under Modules.',
+    'Necesita una cuenta. Un administrador puede agregar cookies en Módulos.',
+  ],
+  'downloads.error.unavailable': [
+    'It is private, deleted or not available in this country.',
+    'Es privada, se eliminó o no está disponible en este país.',
+  ],
+  'downloads.error.extractor': [
+    'The site has changed. A newer version of yt-dlp may help.',
+    'El sitio cambió. Una versión más nueva de yt-dlp puede ayudar.',
+  ],
+  'downloads.error.no_match': [
+    'No version was found that is certain to be this song.',
+    'No se encontró una versión que sea con seguridad esta canción.',
+  ],
+  'downloads.error.damaged': ['The file arrived damaged.', 'El archivo llegó dañado.'],
+  'downloads.error.too_long': [
+    'It is live or longer than 4 hours.',
+    'Es en vivo o dura más de 4 horas.',
+  ],
+  'downloads.error.disk_full': ['There is too little disk space.', 'Falta espacio en disco.'],
+  'downloads.error.memory': ['The server has too little memory.', 'Al servidor le falta memoria.'],
+  'downloads.error.internal': [
+    'Error in the server. Details are in its log.',
+    'Error en el servidor. Los detalles están en su registro.',
+  ],
+  'downloads.error.cancelled': ['It was cancelled.', 'Se canceló.'],
+
+  'alert.downloads_failing': ['Downloads are failing', 'Las descargas están fallando'],
+  'alert.downloads_failing.help': [
+    'Look for a newer version of yt-dlp under Administration, Modules, or add cookies.',
+    'Busca una versión más nueva de yt-dlp en Administración, Módulos, o agrega cookies.',
+  ],
   'alert.media_unavailable': ['Music folder not available', 'Carpeta de música no disponible'],
   'alert.media_unavailable.help': [
     'Check the disk or the network share. Nothing was deleted from the library.',
@@ -1233,6 +1393,74 @@ export const texts = {
   'error.download_failed': [
     'The download failed. Check the internet connection of the server.',
     'Falló la descarga. Revisa la conexión a internet del servidor.',
+  ],
+  'error.link_empty': ['Enter a link or a name', 'Escribe un enlace o un nombre'],
+  'error.link_invalid': ['This link is not complete', 'Este enlace no está completo'],
+  'error.link_unsupported': [
+    'This page of the site has no songs that can be downloaded. Use the link of a song, an album or a playlist.',
+    'Esta página del sitio no tiene canciones para descargar. Usa el enlace de una canción, un álbum o una lista.',
+  ],
+  'error.link_lost': [
+    'This link leads nowhere. Copy it again from the site.',
+    'Este enlace no lleva a ninguna parte. Cópialo otra vez del sitio.',
+  ],
+  'error.link_private': [
+    'Addresses of private networks are not allowed',
+    'No se permiten direcciones de redes privadas',
+  ],
+  'error.other_sites_admin': [
+    'Only administrators can use other sites',
+    'Solo los administradores pueden usar otros sitios',
+  ],
+  'error.other_sites_off': [
+    'Other sites are turned off. You can allow them under Administration, Modules.',
+    'Los otros sitios están desactivados. Puedes permitirlos en Administración, Módulos.',
+  ],
+  'error.preview_expired': [
+    'These results are too old. Search again.',
+    'Estos resultados ya vencieron. Busca otra vez.',
+  ],
+  'error.download_network': [
+    'The site does not answer. Try again later.',
+    'El sitio no responde. Inténtalo más tarde.',
+  ],
+  'error.download_blocked': [
+    'The site wants no more requests from this server. Wait half an hour, or ask an administrator to add cookies.',
+    'El sitio no quiere más solicitudes de este servidor. Espera media hora o pide a un administrador que agregue cookies.',
+  ],
+  'error.download_needs_login': [
+    'This needs an account. An administrator can add cookies under Modules.',
+    'Esto necesita una cuenta. Un administrador puede agregar cookies en Módulos.',
+  ],
+  'error.download_unavailable': [
+    'This is private, deleted or not available in this country',
+    'Esto es privado, se eliminó o no está disponible en este país',
+  ],
+  'error.download_extractor': [
+    'The site has changed. A newer version of yt-dlp may help.',
+    'El sitio cambió. Una versión más nueva de yt-dlp puede ayudar.',
+  ],
+  'error.download_no_match': ['Nothing was found', 'No se encontró nada'],
+  'error.download_damaged': [
+    'The answer of the site was damaged',
+    'La respuesta del sitio llegó dañada',
+  ],
+  'error.download_too_long': [
+    'Live streams and recordings of more than 4 hours cannot be downloaded',
+    'No se pueden descargar transmisiones en vivo ni grabaciones de más de 4 horas',
+  ],
+  'error.download_disk_full': ['There is too little disk space', 'Falta espacio en disco'],
+  'error.download_memory': [
+    'The server has too little memory for this right now',
+    'Al servidor le falta memoria para esto en este momento',
+  ],
+  'error.download_internal': [
+    'Error in the server. Details are in its log.',
+    'Error en el servidor. Los detalles están en su registro.',
+  ],
+  'error.download_timeout': [
+    'It took too long. For a long playlist, try its songs in parts.',
+    'Tardó demasiado. Si es una lista larga, prueba con sus canciones por partes.',
   ],
   'error.requests_closed': [
     'No requests are accepted at the moment',

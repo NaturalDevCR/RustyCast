@@ -266,6 +266,235 @@
         }
       }
     },
+    "/api/v1/downloads": {
+      "get": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "The downloads in folders that you may use.",
+        "operationId": "downloads_list",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "queue",
+                "choice",
+                "history"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Download songs of a preview.",
+        "operationId": "downloads_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDownload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Batch"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/downloads/batches/{batch}/cancel": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Cancel all of a group that is not over.",
+        "operationId": "downloads_cancel_batch",
+        "parameters": [
+          {
+            "name": "batch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/batches/{batch}/retry": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Try again all of a group that failed.",
+        "operationId": "downloads_retry_batch",
+        "parameters": [
+          {
+            "name": "batch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/pause": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Start no more downloads. Those that have begun go on.",
+        "operationId": "downloads_pause",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/preview": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Find out what a link leads to, or look for songs. Can take up to a minute. Without a module that\nis ready, all these routes answer with the code `module_not_installed`.",
+        "operationId": "downloads_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Wanted"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/downloads/resume": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Go on, also with a site that wanted no more requests for a while.",
+        "operationId": "downloads_resume",
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/{download}/cancel": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "operationId": "downloads_cancel",
+        "parameters": [
+          {
+            "name": "download",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/{download}/retry": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Try again what failed or was cancelled.",
+        "operationId": "downloads_retry",
+        "parameters": [
+          {
+            "name": "download",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
     "/api/v1/duplicates": {
       "get": {
         "tags": [
@@ -638,7 +867,7 @@
         "tags": [
           "modules"
         ],
-        "summary": "Change the settings of the module.",
+        "summary": "Change the settings of the module. What is left out stays as it is.",
         "operationId": "modules_settings",
         "requestBody": {
           "content": {
@@ -4699,7 +4928,8 @@
           "undeclared_proxy",
           "port_unavailable",
           "disk_low",
-          "backup_failed"
+          "backup_failed",
+          "downloads_failing"
         ]
       },
       "AnalysisState": {
@@ -4834,6 +5064,82 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "Batch": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "link",
+          "source",
+          "options",
+          "folder",
+          "created_by",
+          "created_at",
+          "total",
+          "finished",
+          "failed"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "finished": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "folder": {
+            "type": "string",
+            "description": "Where the files go, with the folder of its own if there is one."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "link": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/DownloadOptions"
+          },
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "title": {
+            "type": "string",
+            "description": "Of the album or playlist, or what somebody was looking for."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many downloads it has, how many of them are over, and how many failed."
+          }
+        }
+      },
+      "Blocked": {
+        "type": "object",
+        "description": "A site that is left alone because it wants no more requests.",
+        "required": [
+          "source",
+          "until"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "until": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -5207,6 +5513,280 @@
             "minimum": 0
           }
         }
+      },
+      "Download": {
+        "type": "object",
+        "required": [
+          "id",
+          "batch",
+          "state",
+          "song",
+          "candidates",
+          "has_artwork",
+          "message",
+          "attempts"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "batch": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Song"
+            },
+            "description": "What the song could be."
+          },
+          "choice": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Song",
+                "description": "What is downloaded for the song, if that is something else."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FailureKind",
+                "description": "Why it failed, or why it waits for another attempt."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "has_artwork": {
+            "type": "boolean",
+            "description": "Whether that has a picture."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "message": {
+            "type": "string",
+            "description": "The same in the words of the program that failed."
+          },
+          "retry_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Not before this moment."
+          },
+          "song": {
+            "$ref": "#/components/schemas/Song"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DownloadState"
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DownloadFormat": {
+        "type": "string",
+        "enum": [
+          "original",
+          "mp3",
+          "m4a",
+          "opus",
+          "ogg",
+          "flac"
+        ]
+      },
+      "DownloadList": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DownloadPage"
+          },
+          {
+            "type": "object",
+            "required": [
+              "progress",
+              "blocked",
+              "options",
+              "other_sites"
+            ],
+            "properties": {
+              "blocked": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Blocked"
+                }
+              },
+              "options": {
+                "$ref": "#/components/schemas/DownloadOptions",
+                "description": "The last options of whoever asks."
+              },
+              "other_sites": {
+                "type": "boolean",
+                "description": "Whoever asks may use other sites than the known ones."
+              },
+              "paused": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Pause"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "progress": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Progress"
+                },
+                "description": "How far those of this page are that are being downloaded."
+              }
+            }
+          }
+        ]
+      },
+      "DownloadOptions": {
+        "type": "object",
+        "description": "How songs are downloaded, and where to.",
+        "properties": {
+          "folder": {
+            "type": "string",
+            "description": "Empty for the top level."
+          },
+          "format": {
+            "$ref": "#/components/schemas/DownloadFormat"
+          },
+          "playlist": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Also add the songs to this playlist."
+          },
+          "quality": {
+            "type": "integer",
+            "format": "int32",
+            "description": "In kbps: 128, 192, 256 or 320. Not used for the original format and for FLAC.",
+            "default": 192,
+            "minimum": 0
+          },
+          "subfolder": {
+            "type": "boolean",
+            "description": "Put an album or playlist into a folder of its own, with its name."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DownloadPage": {
+        "type": "object",
+        "required": [
+          "downloads",
+          "total",
+          "batches",
+          "queued",
+          "choices"
+        ],
+        "properties": {
+          "batches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Batch"
+            },
+            "description": "Those of these downloads."
+          },
+          "choices": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many somebody has to choose."
+          },
+          "downloads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Download"
+            }
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many wait or are being done."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many there are without a limit."
+          }
+        }
+      },
+      "DownloadSettings": {
+        "type": "object",
+        "description": "How the queue works.",
+        "properties": {
+          "other_sites": {
+            "type": "boolean",
+            "description": "Administrators may use all sites that yt-dlp knows.",
+            "default": false
+          },
+          "parallel": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Downloads at the same time.",
+            "default": 1,
+            "maximum": 4,
+            "minimum": 1
+          },
+          "wait": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds between two downloads.",
+            "default": 3,
+            "maximum": 300,
+            "minimum": 0
+          }
+        }
+      },
+      "DownloadSource": {
+        "type": "string",
+        "enum": [
+          "youtube",
+          "soundcloud",
+          "other"
+        ]
+      },
+      "DownloadState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "matching",
+          "needs_choice",
+          "downloading",
+          "converting",
+          "done",
+          "skipped",
+          "failed",
+          "cancelled"
+        ]
       },
       "DspSettings": {
         "type": "object",
@@ -6046,6 +6626,31 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Something about the downloads has changed. Ask for the list to see what. Only sent to those\nwho may download, at most a few times per second.",
+            "required": [
+              "list",
+              "ready",
+              "type"
+            ],
+            "properties": {
+              "list": {
+                "type": "boolean",
+                "description": "`false`: only how far they are."
+              },
+              "ready": {
+                "type": "boolean",
+                "description": "Whether the module can be used."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "downloads"
+                ]
+              }
+            }
           }
         ],
         "description": "Messages of the WebSocket at `/api/v1/events`."
@@ -6061,6 +6666,23 @@
             "format": "int64"
           }
         }
+      },
+      "FailureKind": {
+        "type": "string",
+        "enum": [
+          "network",
+          "blocked",
+          "needs_login",
+          "unavailable",
+          "extractor",
+          "no_match",
+          "damaged",
+          "too_long",
+          "disk_full",
+          "memory",
+          "internal",
+          "cancelled"
+        ]
       },
       "FileName": {
         "type": "object",
@@ -6334,6 +6956,14 @@
           }
         }
       },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "track",
+          "album",
+          "playlist"
+        ]
+      },
       "LibraryStats": {
         "type": "object",
         "required": [
@@ -6561,13 +7191,30 @@
       },
       "ModuleSettings": {
         "type": "object",
-        "required": [
-          "channel"
-        ],
         "properties": {
           "channel": {
-            "$ref": "#/components/schemas/Channel",
-            "description": "Which versions of yt-dlp are offered."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Channel",
+                "description": "Which versions of yt-dlp are offered."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "settings": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NewDownloadSettings",
+                "description": "How downloads work."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         }
       },
@@ -6589,7 +7236,8 @@
           "channel",
           "tools",
           "system_ffmpeg",
-          "cookies"
+          "cookies",
+          "settings"
         ],
         "properties": {
           "busy": {
@@ -6619,6 +7267,9 @@
                 "type": "null"
               }
             ]
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DownloadSettings"
           },
           "state": {
             "$ref": "#/components/schemas/ModuleState"
@@ -6773,6 +7424,75 @@
             }
           }
         }
+      },
+      "NewDownload": {
+        "type": "object",
+        "required": [
+          "preview",
+          "songs"
+        ],
+        "properties": {
+          "options": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DownloadOptions",
+                "description": "Without them, the last ones of the account are used. API keys always have to send them."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "type": "string",
+            "description": "Of a preview."
+          },
+          "songs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Which of its songs, counted from 0."
+          }
+        }
+      },
+      "NewDownloadSettings": {
+        "type": "object",
+        "description": "Changes to [`DownloadSettings`]. What is left out stays as it is.",
+        "properties": {
+          "other_sites": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Administrators may use all sites that yt-dlp knows.",
+            "default": null
+          },
+          "parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Downloads at the same time.",
+            "default": null,
+            "maximum": 4,
+            "minimum": 1
+          },
+          "wait": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds between two downloads.",
+            "default": null,
+            "maximum": 300,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "NewPlaylist": {
         "type": "object",
@@ -7263,6 +7983,14 @@
           }
         }
       },
+      "Pause": {
+        "type": "string",
+        "description": "Why nothing is downloaded.",
+        "enum": [
+          "person",
+          "disk_full"
+        ]
+      },
       "PcmSettings": {
         "type": "object",
         "description": "Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is\nmandatory.",
@@ -7652,6 +8380,79 @@
           }
         }
       },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "source",
+          "songs",
+          "left_out"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "To download some of these songs. Can be used for an hour."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Kind",
+                "description": "`null` for a search."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left_out": {
+            "type": "integer",
+            "description": "Live streams, and what is longer than 4 hours. They cannot be downloaded.",
+            "minimum": 0
+          },
+          "songs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewSong"
+            }
+          },
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "title": {
+            "type": "string",
+            "description": "Of the album or playlist, or what somebody was looking for."
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How many there are, if not all of them could be read.",
+            "minimum": 0
+          }
+        }
+      },
+      "PreviewSong": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Song"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "track": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The track of the library that seems to be the same."
+              }
+            }
+          }
+        ]
+      },
       "Problem": {
         "type": "object",
         "required": [
@@ -7664,6 +8465,24 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "Progress": {
+        "type": "object",
+        "required": [
+          "id",
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "number",
+            "format": "double",
+            "description": "From 0 to 1."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -8056,7 +8875,8 @@
           "name",
           "version",
           "id",
-          "setup_needed"
+          "setup_needed",
+          "downloads"
         ],
         "properties": {
           "account": {
@@ -8068,6 +8888,10 @@
                 "type": "null"
               }
             ]
+          },
+          "downloads": {
+            "type": "boolean",
+            "description": "Whether you can download music. That needs the download module and a manager."
           },
           "id": {
             "type": "string",
@@ -8133,6 +8957,66 @@
           },
           "site": {
             "$ref": "#/components/schemas/Site"
+          }
+        }
+      },
+      "Song": {
+        "type": "object",
+        "required": [
+          "source",
+          "id",
+          "url",
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "artwork": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of a picture."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "In seconds."
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "Title and artist come from a catalogue of music, not from the name of a video."
+          },
+          "genre": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "description": "Identifies the song within its source."
+          },
+          "source": {
+            "$ref": "#/components/schemas/DownloadSource"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -9421,6 +10305,18 @@
             "description": "1 is full volume.",
             "maximum": 1,
             "minimum": 0
+          }
+        }
+      },
+      "Wanted": {
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "A link to a song, an album or a playlist, or words to look for."
           }
         }
       },
