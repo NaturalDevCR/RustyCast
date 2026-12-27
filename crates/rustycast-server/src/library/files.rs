@@ -484,8 +484,13 @@ pub fn restore_tracks(app: &App, ids: &[i64]) -> ApiResult<()> {
         }
         let folder = path.rsplit_once('/').map_or("", |p| p.0);
         let target = free_name(media, folder, file_name(path));
-        move_file(&file, &media.join(&target))?;
-        app.store.restore_track(*id, &target)?;
+        let restored = media.join(&target);
+        move_file(&file, &restored)?;
+        if let Err(e) = app.store.restore_track(*id, &target) {
+            // A missing track may have this path. It would get the file with the next scan.
+            move_file(&restored, &file)?;
+            return Err(e.into());
+        }
     }
     Ok(())
 }

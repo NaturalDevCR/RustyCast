@@ -1077,6 +1077,36 @@ fn a_file_that_cannot_be_moved_stays_where_it_was() {
 }
 
 #[test]
+fn a_file_that_cannot_be_restored_stays_in_the_trash() {
+    let songs = Songs::new();
+    let (ghost, id) = (&songs.ids[0], &songs.ids[1]);
+    let name = "Artist 1 - Song 1.wav";
+    let send = |action: &str, id: &Value| {
+        let body = json!({ "tracks": [id] });
+        songs.s.api(&songs.admin, "POST", &format!("/tracks/{action}"), body)
+    };
+    send("trash", id).ok();
+    let path = format!("/tracks/{ghost}/name");
+    songs.s.api(&songs.admin, "PUT", &path, json!({ "name": name })).ok();
+    std::fs::remove_file(songs.folder.join(name)).unwrap();
+    songs.s.wait("the file to be missed", || {
+        let path = format!("/tracks/{ghost}");
+        songs.s.api(&songs.admin, "GET", &path, Value::Null).ok()["missing"] == true
+    });
+
+    // The place is free on the disk, but not in the database.
+    assert_eq!(send("restore", id).status, 409);
+    assert!(!songs.folder.join(name).exists(), "a scan would give it to the other track");
+
+    // It works as soon as nobody has the name any more.
+    send("trash", ghost).ok();
+    send("restore", id).ok();
+    assert!(songs.folder.join(name).exists());
+    assert_eq!(songs.path(id), format!("Songs/{name}"));
+    songs.s.shut_down();
+}
+
+#[test]
 fn a_name_that_is_left_is_free_in_any_case() {
     let songs = Songs::new();
     songs.title(&songs.ids[0], "Shout");
