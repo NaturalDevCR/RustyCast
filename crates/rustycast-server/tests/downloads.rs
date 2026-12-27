@@ -358,6 +358,18 @@ fn a_repair_replaces_only_what_is_broken() {
 }
 
 #[test]
+fn a_failed_repair_leaves_the_module_broken() {
+    let s = Server::installed();
+    // Damaged since the start of the server, so that only the repair can find it.
+    s.damage(OLD);
+    assert_eq!(s.status().state, ModuleState::Ready);
+    s.fake.set(|b| b.yt_dlp = "2026.12.99".into());
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Broken, Some("download")));
+    assert_eq!(code(s.app.downloads.ready()), (409, "module_not_installed"));
+}
+
+#[test]
 fn nothing_stays_after_uninstalling() {
     let s = Server::installed();
     set_cookies(&s.app, COOKIES).unwrap();

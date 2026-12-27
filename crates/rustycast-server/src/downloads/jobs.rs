@@ -106,7 +106,9 @@ fn perform(app: &App, job: Job) -> Result<(), ToolError> {
         Job::Uninstall => uninstall(app),
         Job::Update(tool) => {
             let result = update(app, tool);
-            // Neither a version that does not work nor one that is too old stays.
+            // Neither a version that does not work nor one that is too old stays. A new one that a
+            // problem of the machine kept from being checked goes too: only the download is lost,
+            // which is accepted.
             app.downloads.keep_known(tool);
             result
         }
@@ -198,6 +200,8 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
     for tool in Tool::ALL {
         let mut result = check::basic(tool, &toolbox(&versions)?, &cancelled);
         if damaged(&result) && needed.contains(&tool) && !brought.contains(&tool) {
+            // If the repair fails, the damaged tool must not be handed out.
+            lock(&module.state).broken = true;
             // Asked first: without an answer, nothing is deleted.
             let release = tools.latest(tool, channel, &cancelled)?;
             // Twice if this release is there already and is damaged too.
