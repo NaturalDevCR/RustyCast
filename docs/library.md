@@ -14,6 +14,17 @@ It works like the file manager of a computer:
 
 Playlists, cue points and history follow a file when it moves. Deleted tracks wait in the trash for 30 days. A folder that also contains other files, such as pictures, cannot be deleted from the panel.
 
+## Tempo and key
+
+Every song from 30 seconds to 10 minutes gets its tempo in beats per minute (BPM) and its musical key. Songs that were in the library before get them in the background, after new ones.
+
+Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor, B for major. `8A` is A minor and `8B` is C major. Two songs mix well if they have the same code, the same letter and the number before or after, or the same number and the other letter. After 12 comes 1.
+
+- The button next to the search finds songs by tempo and key. **Include compatible keys** adds those that mix well.
+- If the file has a tempo or key in its tags, for example from Mixed In Key, Traktor or Rekordbox, that value is used instead of the detected one.
+- Detection makes mistakes. Uncertain values have a question mark. The most common mistake is half or twice the tempo: open the song and use **÷2** or **×2**.
+- Corrections stay in RustyCast, and no new analysis replaces them. Your files are not changed. **Back to automatic** removes them.
+
 ## Folders for single stations
 
 All stations share all folders at first. To keep music apart, open the menu of a folder and choose **Stations that use it**. The limit also covers the folders inside, and it moves along with the folder.
