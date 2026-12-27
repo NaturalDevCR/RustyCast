@@ -25,6 +25,15 @@ export const messages: Record<string, string> = {
   'this playlist plays the tracks of another one':
     'Esta lista reproduce las canciones de otra lista',
   'the file name must keep its extension': 'El nombre del archivo debe conservar su extensión',
+  'the format of names can have up to 200 characters':
+    'El formato de los nombres puede tener hasta 200 caracteres',
+  'the format of names cannot contain a slash':
+    'El formato de los nombres no puede contener una barra',
+  '`{}` cannot be a part of names': '«{}» no puede ser parte de los nombres',
+  'the format of names needs the number or the title':
+    'El formato de los nombres necesita el número o el título',
+  'the first number can be up to 99999': 'El primer número puede ser hasta 99999',
+  'there is nothing to name the file after': 'No hay nada con qué nombrar el archivo',
   'the file of `{}` no longer exists': 'El archivo de «{}» ya no existe',
   'the file is not available': 'El archivo no está disponible',
   'files can have up to 4 GB': 'Los archivos pueden tener hasta 4 GB',

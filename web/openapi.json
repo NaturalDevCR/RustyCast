@@ -4150,6 +4150,39 @@
         }
       }
     },
+    "/api/v1/tracks/names": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Rename many files after their tags. Those that cannot be renamed say why and stop no others.",
+        "operationId": "library_rename_many",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNames"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/NewName"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/purge": {
       "post": {
         "tags": [
@@ -7719,6 +7752,68 @@
           }
         },
         "additionalProperties": false
+      },
+      "NewName": {
+        "type": "object",
+        "description": "What a file is called afterwards.",
+        "required": [
+          "track",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Both relative to the media folder."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it keeps its name."
+          },
+          "to": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "NewNames": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "pattern"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "description": "Only tell what would happen."
+          },
+          "first": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The number of the first one.",
+            "default": 1,
+            "maximum": 99999,
+            "minimum": 0
+          },
+          "pattern": {
+            "type": "string",
+            "description": "Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the\nnumber or the title. Without the extension, which stays."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "In the order of their numbers."
+          }
+        }
       },
       "NewPlaylist": {
         "type": "object",

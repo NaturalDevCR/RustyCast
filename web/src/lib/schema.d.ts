@@ -1599,6 +1599,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rename many files after their tags. Those that cannot be renamed say why and stop no others. */
+        post: operations["library_rename_many"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/purge": {
         parameters: {
             query?: never;
@@ -3127,6 +3144,33 @@ export interface components {
              * @default null
              */
             wait: number | null;
+        };
+        /** @description What a file is called afterwards. */
+        NewName: {
+            /** @description Both relative to the media folder. */
+            from: string;
+            /** @description Why it keeps its name. */
+            problem?: string | null;
+            to: string;
+            /** Format: int64 */
+            track: number;
+        };
+        NewNames: {
+            /** @description Only tell what would happen. */
+            dry_run?: boolean;
+            /**
+             * Format: int32
+             * @description The number of the first one.
+             * @default 1
+             */
+            first: number;
+            /**
+             * @description Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the
+             *     number or the title. Without the extension, which stays.
+             */
+            pattern: string;
+            /** @description In the order of their numbers. */
+            tracks: number[];
         };
         NewPlaylist: {
             enabled?: boolean;
@@ -7086,6 +7130,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    library_rename_many: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewNames"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewName"][];
+                };
             };
         };
     };

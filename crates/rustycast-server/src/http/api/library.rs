@@ -28,6 +28,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(bulk_tags))
         .routes(routes!(set_cue))
         .routes(routes!(rename))
+        .routes(routes!(rename_many))
         .routes(routes!(waveform))
         .routes(routes!(audio))
         .merge(
@@ -221,6 +222,56 @@ async fn rename(
     change(app, auth, vec![id], "track.rename", body.name.clone(), move |a| {
         library::rename_track(a, id, &body.name)?;
         Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewNames {
+    /// In the order of their numbers.
+    tracks: Vec<i64>,
+    /// Made of `{n}`, `{artist}`, `{title}`, `{album}`, `{year}` and other text, with at least the
+    /// number or the title. Without the extension, which stays.
+    pattern: String,
+    /// The number of the first one.
+    #[serde(default = "one")]
+    #[schema(default = 1, maximum = 99999)]
+    first: u32,
+    /// Only tell what would happen.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// Rename many files after their tags. Those that cannot be renamed say why and stop no others.
+#[utoipa::path(post, path = "/tracks/names", tag = "library",
+    responses((status = OK, body = Vec<library::NewName>)))]
+async fn rename_many(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<NewNames>,
+) -> ApiResult<Json<Vec<library::NewName>>> {
+    let tracks = TrackIds { tracks: body.tracks }.check()?;
+    let pattern = library::pattern(&body.pattern)?;
+    if body.first > 99_999 {
+        return Err(ApiError::invalid("the first number can be up to 99999"));
+    }
+    let first = body.first as usize;
+    if body.dry_run {
+        auth.need(Role::Manager)?;
+        return app
+            .blocking(move |a| {
+                auth.owns(a, &tracks)?;
+                library::rename_tracks(a, &tracks, &pattern, first, true).map(Json)
+            })
+            .await;
+    }
+    let detail = format!("{} tracks: {}", tracks.len(), body.pattern);
+    change(app, auth, tracks.clone(), "track.rename", detail, move |a| {
+        library::rename_tracks(a, &tracks, &pattern, first, false).map(Json)
     })
     .await
 }
