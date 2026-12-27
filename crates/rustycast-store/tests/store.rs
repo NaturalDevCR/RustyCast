@@ -772,6 +772,25 @@ fn a_database_of_version_5_keeps_its_songs() {
 }
 
 #[test]
+fn the_beat_grid_is_kept_as_pairs_of_little_endian_numbers() {
+    let (_dir, s) = store();
+    let id = s.save_file(&file("a.mp3", "A", "a")).unwrap();
+    let anchors = vec![Anchor { time: 0.5, bpm: 120.0 }, Anchor { time: 64.25, bpm: 127.5 }];
+    let found = Rhythm { grid: Grid::new(anchors), bar_confidence: 0.75, ..Default::default() };
+    s.save_analysis(id, &AnalysisResult { rhythm: found, ..analysis(1) }).unwrap();
+
+    let c = rusqlite::Connection::open(s.path()).unwrap();
+    let (grid, bar): (Vec<u8>, f32) = c
+        .query_row("SELECT grid, bar_confidence FROM track_rhythm WHERE track = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let pairs: Vec<u8> =
+        [0.5f32, 120.0, 64.25, 127.5].into_iter().flat_map(f32::to_le_bytes).collect();
+    assert_eq!((grid, bar), (pairs, 0.75));
+}
+
+#[test]
 fn songs_are_found_by_tempo_and_key() {
     let (_dir, s) = store();
     for (name, bpm, code) in

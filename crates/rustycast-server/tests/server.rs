@@ -983,6 +983,137 @@ fn stations_have_folders_of_their_own_and_share_playlists() {
     s.shut_down();
 }
 
+/// Forty seconds of a drum at 120 beats per minute.
+fn drum(path: PathBuf) {
+    tone(path.clone(), 220.0, 40.0);
+    let mut wav = std::fs::read(&path).unwrap();
+    for (i, frame) in wav[44..].chunks_exact_mut(4).enumerate() {
+        let t = (i as f32 / 48_000.0) % 0.5;
+        let x = (-30.0 * t).exp() * (t * 60.0 * std::f32::consts::TAU).sin();
+        let s = ((x * 28_000.0) as i16).to_le_bytes();
+        frame.copy_from_slice(&[s[0], s[1], s[0], s[1]]);
+    }
+    std::fs::write(&path, wav).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+}
+
+#[test]
+fn an_existing_library_gets_tempo_and_key() {
+    let dir = tempfile::tempdir().unwrap();
+    drum(dir.path().join("media/Drum.wav"));
+    tone(dir.path().join("media/Jingle.wav"), 440.0, 5.0);
+    let s = Server::open(dir);
+    let admin = s.admin();
+    let ready = |s: &Server, client: &Client| {
+        s.wait("tempo", || {
+            let stats = s.api(client, "GET", "/library", Value::Null).ok();
+            stats["tracks"] == 2 && stats["pending"] == 0 && stats["rhythm_pending"] == 0
+        })
+    };
+    ready(&s, &admin);
+    let find = |s: &Server, client: &Client| {
+        s.api(client, "GET", "/tracks?search=drum", Value::Null).ok()["tracks"][0].clone()
+    };
+    let new = find(&s, &admin);
+    let bpm = new["tempo"]["value"].as_f64().unwrap();
+    assert!([60.0, 120.0, 240.0].iter().any(|b| (bpm / b - 1.0).abs() < 0.02), "{bpm}");
+    assert_eq!(new["tempo"]["source"], "analysis");
+    let cue = json!({ "cue_in": 1.0, "cue_out": null, "mix_at": null });
+    s.api(&admin, "PUT", &format!("/tracks/{}/cue", new["id"]), cue).ok();
+
+    // As an older version would have left it
+    let dir = s.shut_down();
+    let c = rusqlite::Connection::open(dir.path().join("rustycast.db")).unwrap();
+    c.execute_batch("UPDATE track SET rhythm = 0, auto_bpm = NULL; DELETE FROM track_rhythm;")
+        .unwrap();
+    drop(c);
+    // Damaged since then, without anybody noticing
+    let jingle = dir.path().join("media/Jingle.wav");
+    let before = std::fs::metadata(&jingle).unwrap();
+    std::fs::write(&jingle, vec![7; before.len() as usize]).unwrap();
+    let file = std::fs::File::options().write(true).open(&jingle).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    let s = Server::open(dir);
+    let login = json!({ "name": "Boss", "password": PASSWORD });
+    let admin = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    ready(&s, &admin);
+    let old = find(&s, &admin);
+    assert_eq!(old["tempo"], new["tempo"]);
+    assert_eq!((&old["analysis"], &old["manual"]["cue_in"]), (&json!("done"), &json!(1.0)));
+    let jingle =
+        s.api(&admin, "GET", "/tracks?search=jingle", Value::Null).ok()["tracks"][0].clone();
+    assert_eq!((&jingle["analysis"], &jingle["tempo"]["value"]), (&json!("done"), &Value::Null));
+}
+
+/// Adds an ID3v2.3 chunk that says tempo and key to a WAV file.
+fn tag_tempo_and_key(path: PathBuf, bpm: &str, key: &str) {
+    let mut frames = Vec::new();
+    for (name, text) in [(b"TBPM", bpm), (b"TKEY", key)] {
+        frames.extend_from_slice(name);
+        // Size, flags and the encoding of the text (Latin-1).
+        frames.extend_from_slice(&(1 + text.len() as u32).to_be_bytes());
+        frames.extend_from_slice(&[0, 0, 0]);
+        frames.extend_from_slice(text.as_bytes());
+    }
+    // The size of the header has seven bits per byte, which is the same below 128.
+    assert!(frames.len() < 128);
+    let mut id3 = b"ID3\x03\0\0\0\0\0".to_vec();
+    id3.push(frames.len() as u8);
+    id3.extend_from_slice(&frames);
+
+    let mut wav = std::fs::read(&path).unwrap();
+    wav.extend_from_slice(b"id3 ");
+    wav.extend_from_slice(&(id3.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&id3);
+    if id3.len() % 2 == 1 {
+        wav.push(0);
+    }
+    let size = wav.len() as u32 - 8;
+    wav[4..8].copy_from_slice(&size.to_le_bytes());
+    std::fs::write(&path, wav).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+}
+
+#[test]
+fn a_whole_analysis_reads_the_tags_of_an_older_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("media/Tagged.wav");
+    tone(path.clone(), 440.0, 5.0);
+    tag_tempo_and_key(path, "128", "Am");
+    let s = Server::open(dir);
+    let admin = s.admin();
+    let ready = |s: &Server, client: &Client| {
+        s.wait("analysis", || {
+            let stats = s.api(client, "GET", "/library", Value::Null).ok();
+            stats["tracks"] == 1 && stats["pending"] == 0 && stats["rhythm_pending"] == 0
+        })
+    };
+    ready(&s, &admin);
+
+    // As an older version would have left it, with the analysis still to be done
+    let dir = s.shut_down();
+    let c = rusqlite::Connection::open(dir.path().join("rustycast.db")).unwrap();
+    c.execute_batch(
+        "UPDATE track SET rhythm = 0, tag_bpm = NULL, tag_key = NULL, analysis = 'pending';
+         DELETE FROM track_rhythm;",
+    )
+    .unwrap();
+    drop(c);
+    let s = Server::open(dir);
+    let login = json!({ "name": "Boss", "password": PASSWORD });
+    let admin = s.session(&s.api(&Client::default(), "POST", "/login", login));
+    ready(&s, &admin);
+    let track = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0].clone();
+    assert_eq!(track["analysis"], "done");
+    assert_eq!(
+        (&track["tempo"]["value"], &track["tempo"]["source"]),
+        (&json!(128.0), &json!("tag"))
+    );
+    assert_eq!((&track["key"]["value"], &track["key"]["source"]), (&json!("8A"), &json!("tag")));
+}
+
 #[test]
 fn changes_on_disk_are_noticed_and_a_missing_disk_harms_nothing() {
     let s = Server::new();

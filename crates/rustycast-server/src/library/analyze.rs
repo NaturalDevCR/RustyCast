@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use rustycast_media::{AnalysisError, FingerprintIndex, Tags, analyze, content_hash, similarity};
+use rustycast_media::{
+    AnalysisError, FingerprintIndex, Rhythm, Tags, analyze, content_hash, detect_rhythm, similarity,
+};
 use rustycast_store::{AnalysisResult, CuePoints, StoreError};
 
 use crate::app::{App, lock};
@@ -25,6 +27,22 @@ pub fn analyze_tracks(app: &Arc<App>) -> std::io::Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    /// Everything about a new or changed file.
+    Analyze,
+    /// Only what older versions did not look for.
+    Rhythm,
+}
+
+/// New files first. The rest of the library can wait.
+fn next_job(app: &App, busy: &[i64]) -> Result<Option<(Job, i64, String)>, StoreError> {
+    if let Some((id, path)) = app.store.next_unanalyzed(busy)? {
+        return Ok(Some((Job::Analyze, id, path)));
+    }
+    Ok(app.store.next_without_rhythm(busy)?.map(|(id, path)| (Job::Rhythm, id, path)))
+}
+
 fn work(app: &Weak<App>, shared: &Shared) {
     // Audio always comes first. On Linux this affects only the calling thread.
     #[cfg(target_os = "linux")]
@@ -35,14 +53,14 @@ fn work(app: &Weak<App>, shared: &Shared) {
         let Some(app) = app.upgrade().filter(|a| !a.is_stopping()) else { return };
         let next = {
             let mut busy = lock(&shared.busy);
-            let next = app.store.next_unanalyzed(&busy).unwrap_or_else(|e| {
+            let next = next_job(&app, &busy).unwrap_or_else(|e| {
                 tracing::error!("analysis: {e}");
                 None
             });
-            busy.extend(next.as_ref().map(|n| n.0));
+            busy.extend(next.as_ref().map(|n| n.1));
             next
         };
-        let Some((id, path)) = next else {
+        let Some((job, id, path)) = next else {
             if finished > 0 {
                 finished = 0;
                 app.library_changed();
@@ -50,12 +68,22 @@ fn work(app: &Weak<App>, shared: &Shared) {
             app.analyze.wait(&mut seen, Duration::from_secs(60));
             continue;
         };
-        if let Err(e) = analyze_one(&app, shared, id, &path) {
-            tracing::error!(path, "analysis: {e}");
-            // Without this, the same track would be tried forever.
-            let _ = app.store.mark_failed(id, &e.to_string());
-        }
+        let result = match job {
+            Job::Analyze => analyze_one(&app, shared, id, &path),
+            Job::Rhythm => find_rhythm(&app, id, &path),
+        };
         lock(&shared.busy).retain(|b| *b != id);
+        if let Err(e) = result {
+            tracing::error!(path, "analysis: {e}");
+            match job {
+                // Without this, the same track would be tried forever.
+                Job::Analyze => {
+                    let _ = app.store.mark_failed(id, &e.to_string());
+                }
+                // The song is fine, only the database is not. Try again later.
+                Job::Rhythm => app.analyze.wait(&mut seen, Duration::from_secs(60)),
+            }
+        }
         finished += 1;
         if finished >= 25 {
             finished = 0;
@@ -118,4 +146,33 @@ fn analyze_one(app: &App, shared: &Shared, id: i64, path: &str) -> Result<(), St
     index.add(id, &result.fingerprint);
     app.store.save_duplicates(id, &similar)?;
     Ok(())
+}
+
+fn find_rhythm(app: &App, id: i64, path: &str) -> Result<(), StoreError> {
+    let file = app.config.media_dir.join(path);
+    if !file.exists() {
+        // The next scan finds out what happened to it.
+        app.scan.notify();
+        return app.store.mark_missing(&[id]);
+    }
+    let run = std::panic::AssertUnwindSafe(|| detect_rhythm(&file, || app.is_stopping()));
+    let rhythm = match std::panic::catch_unwind(run) {
+        Ok(Ok(rhythm)) => rhythm,
+        Ok(Err(AnalysisError::Cancelled)) => return Ok(()),
+        // It could be played before, so this does not take it off the air.
+        Ok(Err(e)) => {
+            tracing::warn!(path, "tempo and key: {e}");
+            Rhythm::default()
+        }
+        Err(_) => {
+            tracing::warn!(path, "tempo and key: the decoder crashed on this file");
+            Rhythm::default()
+        }
+    };
+    let tags = Tags::read(&file).unwrap_or_default();
+    match app.store.save_rhythm(id, tags.bpm, tags.key, &rhythm) {
+        // Deleted in the meantime.
+        Err(StoreError::NotFound) => Ok(()),
+        other => other,
+    }
 }
