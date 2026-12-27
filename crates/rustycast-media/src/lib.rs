@@ -8,6 +8,7 @@ mod key;
 mod levels;
 mod resample;
 mod rhythm;
+mod sound;
 mod tags;
 
 pub use analyze::{Analysis, AnalysisError, WAVEFORM_POINTS, analyze, content_hash};
@@ -19,6 +20,7 @@ pub use levels::{Levels, measure};
 pub use rhythm::{
     Anchor, Beat, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, RHYTHM_VERSION, Rhythm, detect_rhythm,
 };
+pub use sound::SoundInfo;
 pub use tags::{Artwork, TagEdit, TagError, Tags};
 
 use std::path::Path;

@@ -80,6 +80,13 @@
     true,
   ).then((w) => (points = w?.points ?? points))
 
+  let sound = $state.raw<S['SoundInfo'] | null>(null)
+  // Without the file there is nothing to say about it.
+  api
+    .GET('/api/v1/tracks/{track}/sound', { params: untrack(() => params) })
+    .then(({ data }) => (sound = data ?? null))
+    .catch(() => {})
+
   function set(m: Mark, at: number) {
     const low = m === 'cue_in' ? 0 : cue('cue_in') + 0.1
     const high = m === 'cue_in' ? cue('cue_out') - 0.1 : m === 'mix_at' ? cue('cue_out') : length
@@ -147,6 +154,30 @@
         </div>
       {/if}
       <dl class="num hint grid grid-cols-[auto_1fr] gap-x-3">
+        {#if sound}
+          <dt>{t('file.format')}</dt>
+          <dd>{sound.format}{sound.lossless ? ` · ${t('file.lossless')}` : ''}</dd>
+          {#if sound.bitrate}
+            <dt>{t('file.bitrate')}</dt>
+            <dd>{sound.bitrate} kbps</dd>
+          {/if}
+          {#if sound.sample_rate}
+            <dt>{t('file.rate')}</dt>
+            <dd>
+              {sound.sample_rate / 1000} kHz{sound.bit_depth ? ` · ${sound.bit_depth} bit` : ''}
+            </dd>
+          {/if}
+          {#if sound.channels}
+            <dt>{t('file.channels')}</dt>
+            <dd>
+              {sound.channels === 1
+                ? t('file.mono')
+                : sound.channels === 2
+                  ? t('file.stereo')
+                  : sound.channels}
+            </dd>
+          {/if}
+        {/if}
         <dt>{t('duration')}</dt>
         <dd>{clock(track.duration)}</dd>
         <dt>{t('loudness')}</dt>

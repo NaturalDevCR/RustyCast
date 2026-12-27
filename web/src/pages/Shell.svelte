@@ -17,7 +17,7 @@
   import { untrack, type Component } from 'svelte'
   import { api, ok } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
-  import { song } from '../lib/format'
+  import { clock, song } from '../lib/format'
   import { t, type Key } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
   import { route } from '../lib/route.svelte'
@@ -27,6 +27,7 @@
   import Cover from '../ui/Cover.svelte'
   import Language from '../ui/Language.svelte'
   import { stateText } from '../ui/state'
+  import Range from '../ui/Range.svelte'
   import StateDot from '../ui/StateDot.svelte'
   import Access from './Access.svelte'
   import Admin from './Admin.svelte'
@@ -300,7 +301,6 @@
   {const now = $derived(listening?.now)}
   <div
     class="fixed inset-x-3 bottom-3 z-10 mx-auto flex max-w-md items-center gap-3 rounded-2xl bg-panel p-2 pr-3 shadow-float lg:left-[16.5rem]"
-    role="status"
   >
     {#if listening}
       <Cover src={now?.artwork} seed={now?.artist || now?.title || listening.name} />
@@ -309,10 +309,31 @@
     {/if}
     <span class="min-w-0 grow text-sm">
       {#if listening}
-        <span class="block truncate font-medium">{now?.title ?? listening.name}</span>
-        <span class="block truncate text-soft">{listening.name}</span>
+        <span class="block" role="status">
+          <span class="block truncate font-medium">{now?.title ?? listening.name}</span>
+          <span class="block truncate text-soft">{listening.name}</span>
+        </span>
       {:else}
-        <span class="block truncate font-medium">{monitor.track?.label}</span>
+        <span class="block truncate font-medium" role="status">{monitor.track?.label}</span>
+        <span class="num flex items-center gap-2 text-xs text-soft">
+          {clock(monitor.position)}
+          <Range
+            class="min-w-0 grow"
+            max={monitor.duration || 1}
+            step="any"
+            bind:value={() => monitor.position, (to) => monitor.seek(to)}
+            onkeydown={(e) => {
+              const by = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key]
+              if (!by) return
+              e.preventDefault()
+              monitor.seek(Math.min(monitor.duration, Math.max(0, monitor.position + by)))
+            }}
+            disabled={!monitor.duration}
+            aria-label={t('listen.position')}
+            aria-valuetext="{clock(monitor.position)} / {clock(monitor.duration)}"
+          />
+          {clock(monitor.duration || null)}
+        </span>
       {/if}
     </span>
     <Bars still={monitor.waiting} class="text-accent" />

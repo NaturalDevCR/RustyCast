@@ -90,7 +90,7 @@
       </select>
     </Field>
     <Options bind:options list={!!found} numbered={false} />
-    <Splitting bind:split={options.split} />
+    <Splitting bind:split={options.split} name={options.name} />
     {#if options.playlist != null}
       <p class="rounded-lg bg-warn-soft px-4 py-2 text-sm">{t('watch.unheard')}</p>
     {/if}

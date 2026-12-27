@@ -5,10 +5,24 @@ class Monitor {
   station = $state<number | null>(null)
   track = $state<{ id: number; label: string } | null>(null)
   waiting = $state(false)
+  /** Of a track, in seconds. No duration until the browser knows it. */
+  position = $state(0)
+  duration = $state(0)
   #audio = new Audio()
+
+  /** The player at the bottom of the panel is there. */
+  get open() {
+    return this.station != null || this.track != null
+  }
 
   constructor() {
     this.#audio.onplaying = () => (this.waiting = false)
+    this.#audio.ontimeupdate = () => (this.position = this.#audio.currentTime)
+    this.#audio.ondurationchange = () => {
+      // That of a stream has no end.
+      const { duration } = this.#audio
+      this.duration = Number.isFinite(duration) ? duration : 0
+    }
     this.#audio.onended = () => this.stop()
     this.#audio.onerror = () => {
       if (this.station || this.track) this.stop()
@@ -16,6 +30,7 @@ class Monitor {
   }
 
   #play(url: string) {
+    this.position = this.duration = 0
     this.#audio.src = url
     this.waiting = true
     this.#audio.play().catch(() => this.stop())
@@ -35,6 +50,11 @@ class Monitor {
     this.station = null
     this.track = { id, label }
     this.#play(`/api/v1/tracks/${id}/audio`)
+  }
+
+  /** Goes on from another place of the track. */
+  seek(to: number) {
+    if (this.track) this.#audio.currentTime = this.position = to
   }
 
   stop() {

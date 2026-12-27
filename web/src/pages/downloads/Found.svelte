@@ -186,7 +186,7 @@
   </ul>
   <div class="grid gap-4 p-4">
     <Options bind:options {list} />
-    <Splitting bind:split={options.split} />
+    <Splitting bind:split={options.split} name={options.name} />
     <p class="hint">{t('downloads.rights')}</p>
     <div class="flex flex-wrap gap-2">
       <button class="btn btn-primary" aria-disabled={!chosen.size || sending} onclick={download}>

@@ -52,6 +52,8 @@ test('music is uploaded and analyzed', async () => {
 
   await button(/^Tone 440/).dblclick()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('WAV · lossless')).toBeVisible()
+  await expect(dialog.getByText('22.05 kHz · 16 bit')).toBeVisible()
   await dialog.getByLabel('Title').fill('Concert pitch')
   await dialog.getByLabel('Artist').fill('Tuning Fork')
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
@@ -63,6 +65,28 @@ test('music is uploaded and analyzed', async () => {
   await page.getByLabel('Search by title').fill('tuning')
   await expect(page.getByRole('row')).toHaveCount(2)
   await expect(button(/^Concert pitch/)).toBeVisible()
+})
+
+test('a song can be heard from any place', async () => {
+  await page.getByLabel('Search by title').fill('')
+  await button('Listen here: Tone 220').click()
+  const place = page.getByRole('slider', { name: 'Position in the song' })
+  const at = async () => Number(await place.inputValue())
+  await expect(place).toBeEnabled()
+  const end = Number(await place.getAttribute('max'))
+  expect(end).toBeCloseTo(14, 0)
+  await place.fill('8')
+  // It goes on from there.
+  await expect.poll(at).toBeGreaterThan(8.5)
+  await place.press('ArrowLeft')
+  expect(await at()).toBeLessThan(7)
+  await expect(button('Stop listening: Tone 220')).toBeVisible()
+  // What can be done with the selected songs is not behind the player.
+  await page.getByRole('row').filter({ hasText: 'Tone 262' }).click()
+  await button('Move to the trash').click({ trial: true })
+  await button('Cancel').click()
+  await button('Stop listening: Tone 220').click()
+  await expect(place).toHaveCount(0)
 })
 
 test('songs are found by tempo and key', async () => {
@@ -353,6 +377,16 @@ test('a station plays the folder of a playlist', async () => {
   await expect(page.getByText('1 listening')).toBeVisible({ timeout: 15_000 })
   await button('Stop listening').first().click()
   await expect(page.getByText('0 listening')).toBeVisible({ timeout: 15_000 })
+
+  // Nobody silences a station by accident.
+  const question = page.getByRole('dialog')
+  await button('Pause').click()
+  await question.getByRole('button', { name: 'Cancel' }).click()
+  await expect(button('Pause')).toBeVisible()
+  await button('Pause').click()
+  await question.getByRole('button', { name: 'Pause' }).click()
+  await button('Resume').click()
+  await expect(button('Pause')).toBeVisible()
 
   await button('Add track').click()
   await page.getByRole('dialog').getByLabel('Search by title').fill('concert')
@@ -975,6 +1009,14 @@ async function splitDownloads() {
   await found.getByLabel('Only if longer than').fill('2')
   await found.getByLabel(/^How/).selectOption('Silence between songs')
   await found.getByLabel('Shortest song').fill('30')
+  // The parts are named like other songs, until somebody wants something else.
+  const names = found.getByRole('textbox', { name: 'File names', exact: true })
+  const parted = found.getByLabel('File names of the parts')
+  await names.fill('{title}')
+  await expect(parted).toHaveValue('{title}')
+  await parted.fill('{n} {title}')
+  await names.fill('{artist} - {title}')
+  await expect(parted).toHaveValue('{n} {title}')
   await found.getByLabel('Look at the parts first').uncheck()
   await found.getByLabel('Look at the parts first').check()
   await button('Download (1)').click()

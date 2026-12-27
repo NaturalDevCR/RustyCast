@@ -1949,6 +1949,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/{track}/sound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Format and quality, as the file itself tells them. */
+        get: operations["library_sound"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/{track}/split": {
         parameters: {
             query?: never;
@@ -2586,10 +2603,10 @@ export interface components {
             longer_than: number;
             method?: components["schemas"]["SplitMethod"];
             /**
-             * @description How the files of the songs are named. The number is their place in the recording.
-             * @default {n} - {artist} - {title}
+             * @description How the files of the songs are named, if not like other downloads. The number is their
+             *     place in the recording.
              */
-            name: string;
+            name?: string | null;
             /**
              * @description Wait until somebody has looked at the parts. Otherwise that is only necessary if they are
              *     not clear.
@@ -4199,6 +4216,30 @@ export interface components {
             preset?: string | null;
             /** @description The permanent setting. */
             saved: components["schemas"]["DspSettings"];
+        };
+        /** @description What a file says about its sound. Nothing is decoded. */
+        SoundInfo: {
+            /**
+             * Format: int32
+             * @description Bits per sample. Formats that leave something out have none.
+             */
+            bit_depth?: number | null;
+            /**
+             * Format: int32
+             * @description In kbps, on average.
+             */
+            bitrate?: number | null;
+            /** Format: int32 */
+            channels?: number | null;
+            /** @description For example `MP3`, `AAC` or `FLAC`. The extension if nothing else is known. */
+            format: string;
+            /** @description Whether the format keeps everything. The sound can have lost something before. */
+            lossless?: boolean | null;
+            /**
+             * Format: int32
+             * @description In Hz.
+             */
+            sample_rate?: number | null;
         };
         SoundUpdate: {
             /** @description `false` only tries the sound out, until the next change or restart. */
@@ -8302,6 +8343,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Track"];
+                };
+            };
+        };
+    };
+    library_sound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SoundInfo"];
                 };
             };
         };

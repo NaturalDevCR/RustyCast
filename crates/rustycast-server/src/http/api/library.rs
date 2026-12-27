@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rustycast_media::{MusicalKey, TagEdit};
+use rustycast_media::{MusicalKey, SoundInfo, TagEdit};
 use rustycast_store::{CuePoints, DuplicateGroup, LibraryStats, Role, Track, TrackQuery};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -32,6 +32,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(rename_many))
         .routes(routes!(waveform))
         .routes(routes!(audio))
+        .routes(routes!(sound))
         .merge(
             OpenApiRouter::new()
                 .routes(routes!(artwork, set_artwork, delete_artwork))
@@ -403,6 +404,28 @@ async fn audio(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     Ok(response)
+}
+
+/// Format and quality, as the file itself tells them.
+#[utoipa::path(get, path = "/tracks/{track}/sound", tag = "library", params(("track" = i64, Path)),
+    responses((status = OK, body = SoundInfo)))]
+async fn sound(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<SoundInfo>> {
+    app.blocking(move |a| {
+        auth.hears(a, &[id])?;
+        let track = a.store.track(id)?;
+        if track.trashed_at.is_some() {
+            return Err(ApiError::not_found());
+        }
+        match SoundInfo::read(&a.config.media_dir.join(&track.path)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ApiError::not_found()),
+            info => Ok(Json(info?)),
+        }
+    })
+    .await
 }
 
 /// The cover as JPEG, at most 600 pixels wide.

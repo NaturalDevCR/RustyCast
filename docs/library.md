@@ -25,6 +25,12 @@ Select several tracks and choose **Rename**. The names are made from a format su
 - Only the names of the files change, not title or artist.
 - **Undo** brings the old names back. It leaves alone what has changed since then, or whose old name is taken, and says why.
 
+## Listening and details
+
+The headphones next to a song play it in the browser, and no station hears it. The slider at the bottom of the panel moves to any place in the song. With the arrow keys it moves 5 seconds.
+
+Open a song to see its format, bitrate, sampling and channels, next to its length, loudness and size. They come from the file itself. **Lossless** is about the format: a file that was made from an MP3 stays as good as that MP3. Of formats that need FFmpeg, such as WMA, only the name may be known.
+
 ## Splitting a recording into songs
 
 An album or a concert in one long file can become single songs. Open the menu of the file and choose **Split into songs**. RustyCast listens to the recording once, looks for the songs and shows what it found. Nothing changes in the library until you choose **Cut**.

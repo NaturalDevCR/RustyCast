@@ -1032,7 +1032,9 @@
         <!-- At the end, so that nothing moves between the two clicks of a double click. -->
         <div
           {@attach afterDoubleClick}
-          class="sticky bottom-3 z-10 m-3 flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel p-1.5 text-sm shadow-float"
+          class="sticky z-10 m-3 flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel p-1.5 text-sm shadow-float {monitor.open
+            ? 'bottom-21'
+            : 'bottom-3'}"
           role="toolbar"
           aria-label={t('library.selection')}
         >
