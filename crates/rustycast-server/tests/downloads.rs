@@ -822,7 +822,7 @@ fn a_folder_that_allows_no_programs_is_a_problem_and_no_damage() {
     let requests = s.fake.requests();
     let status = s.run(Job::Install);
     assert_eq!((status.state, s.problem()), (ModuleState::NotInstalled, Some("not_executable")));
-    let needed = s.app.downloads.status().system_ffmpeg.then_some(2).unwrap_or(3);
+    let needed = if s.app.downloads.status().system_ffmpeg { 2 } else { 3 };
     assert_eq!(s.fake.requests(), requests + needed, "only releases were read, no files");
     assert!(!s.folder().exists());
 }
