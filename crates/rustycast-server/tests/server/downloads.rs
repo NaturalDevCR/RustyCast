@@ -256,6 +256,7 @@ fn add_from(s: &Server, folder: &str, id: &str, source: Source, url: String) -> 
         options: &Default::default(),
         folder,
         created_by: "Boss",
+        watch: None,
     };
     s.app.store.add_downloads(&batch, &[(song.clone(), false)]).unwrap()
 }
@@ -578,5 +579,214 @@ fn songs_of_catalogues_are_found_on_youtube() {
     s.get(&admin, &spotify("track", 4), &[0], body).ok();
     let done = s.downloaded(&admin)["downloads"][0].clone();
     assert_eq!((&done["state"], &done["choice"]["title"]), (&json!("done"), &json!("Song 4")));
+    s.shut_down();
+}
+
+const W: &str = "/downloads/watches";
+
+impl Server {
+    fn watch(&self, client: &Client, link: &str, all: bool, options: Value) -> Answer {
+        let preview = self.preview(client, link).ok()["id"].clone();
+        let body = json!({ "preview": preview, "all": all, "options": options });
+        self.api(client, "POST", W, body)
+    }
+
+    fn watched(&self, client: &Client, id: &Value) -> Value {
+        let all = self.api(client, "GET", W, Value::Null).ok();
+        all.as_array().unwrap().iter().find(|w| w["id"] == *id).cloned().unwrap_or(Value::Null)
+    }
+
+    /// Looks at a playlist now, and waits for the answer.
+    fn look(&self, client: &Client, id: &Value) -> Value {
+        self.api(client, "POST", &format!("{W}/{id}/check"), Value::Null).ok();
+        self.looked(client, id)
+    }
+
+    fn looked(&self, client: &Client, id: &Value) -> Value {
+        self.wait("a look at the playlist", || {
+            let w = self.watched(client, id);
+            let due = w["paused"].is_null() && w["next_at"].as_i64() <= Some(now());
+            w["checking"] == false && !due
+        });
+        self.watched(client, id)
+    }
+}
+
+fn now() -> i64 {
+    rustycast_store::now()
+}
+
+#[test]
+fn songs_added_to_a_playlist_arrive_at_the_station() {
+    let (s, fake, admin) = installed();
+    let station = s.api(&admin, "POST", "/stations", json!({ "name": "Lobby" })).ok()["id"].clone();
+    let lists = format!("/stations/{station}/playlists");
+    let playlist = s.api(&admin, "POST", &lists, json!({ "name": "New" })).ok()["id"].clone();
+    let tracks = || s.api(&admin, "GET", &lists, Value::Null).ok()[0]["tracks"].clone();
+    let mut to = options("Hits");
+    to["subfolder"] = json!(true);
+    to["playlist"] = playlist.clone();
+
+    fake.set(|b| b.list = Some(1));
+    let list = "https://www.deezer.com/playlist/7";
+    let w = s.watch(&admin, list, false, to.clone());
+    assert_eq!(w.status, 201);
+    let w = w.ok();
+    let id = &w["id"];
+    assert_eq!((&w["options"]["folder"], &w["every"]), (&json!("Hits/Catalogue of 7"), &json!(24)));
+    assert_eq!((&w["owner"], &w["songs"]), (&json!("Boss"), &json!(1)));
+    assert_eq!(s.list(&admin, "queue")["total"], 0, "only what is added later");
+    assert_eq!(s.look(&admin, id)["songs"], 1);
+    assert_eq!(s.downloaded(&admin)["total"], 0);
+
+    fake.set(|b| b.list = Some(2));
+    assert_eq!(s.look(&admin, id)["songs"], 2);
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["done"], "{history}");
+    assert_eq!(&history["batches"][0]["watch"], id);
+    let folder = s.dir.path().join("media/Hits/Catalogue of 7");
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!(tracks(), 1);
+
+    // Nothing is taken away, and an empty answer is a mistake.
+    fake.set(|b| b.list = Some(0));
+    let w = s.look(&admin, id);
+    assert_eq!((&w["error"], &w["songs"]), (&json!("unavailable"), &json!(2)));
+    assert_eq!(tracks(), 1);
+    // What was deleted does not come back.
+    let track = &history["downloads"][0]["track"];
+    s.api(&admin, "POST", "/tracks/trash", json!({ "tracks": [track] })).ok();
+    fake.set(|b| b.list = Some(2));
+    let w = s.look(&admin, id);
+    assert_eq!((&w["error"], &w["songs"]), (&Value::Null, &json!(2)));
+    assert_eq!(s.downloaded(&admin)["total"], 1);
+
+    // A song that is there already only goes into the station playlist.
+    fake.set(|b| b.list = None);
+    s.get(&admin, "https://www.deezer.com/track/3", &[0], options("Else")).ok();
+    s.downloaded(&admin);
+    let before = tracks();
+    fake.set(|b| b.list = Some(3));
+    s.look(&admin, id);
+    let history = s.downloaded(&admin);
+    assert_eq!(history["downloads"][0]["state"], "skipped", "{history}");
+    assert_eq!(tracks().as_i64(), before.as_i64().map(|n| n + 1));
+
+    // All of it from the start, and only a part of a long one of Spotify.
+    fake.set(|b| b.list = Some(100));
+    let long = format!("https://open.spotify.com/playlist/Fake{:018}", 1);
+    s.api(&admin, "POST", &format!("{D}/pause"), Value::Null).ok();
+    let w = s.watch(&admin, &long, true, options("Long")).ok();
+    assert_eq!((&w["incomplete"], &w["songs"]), (&json!(true), &json!(100)));
+    assert_eq!(s.list(&admin, "queue")["queued"], 100);
+
+    // The module can go and come back.
+    s.api(&admin, "DELETE", MODULE, Value::Null).ok();
+    s.module_idle(&admin, "the removal");
+    assert_eq!(s.api(&admin, "GET", W, Value::Null).code().1, "module_not_installed");
+    s.api(&admin, "POST", MODULE, Value::Null).ok();
+    s.module_idle(&admin, "the installation");
+    let again = s.watched(&admin, &w["id"]);
+    assert_eq!((&again["songs"], &again["paused"]), (&json!(0), &Value::Null), "none arrived");
+    s.shut_down();
+}
+
+#[test]
+fn a_watched_playlist_acts_for_its_owner() {
+    let (s, fake, admin) = installed();
+    fake.set(|b| b.list = Some(1));
+    let station =
+        |name: &str| s.api(&admin, "POST", "/stations", json!({ "name": name })).ok()["id"].clone();
+    let (lobby, pool) = (station("Lobby"), station("Pool"));
+    let path = format!("/stations/{lobby}/playlists");
+    let playlist = s.api(&admin, "POST", &path, json!({ "name": "New" })).ok()["id"].clone();
+    std::fs::create_dir_all(s.dir.path().join("media/Lobby")).unwrap();
+    let rule = |stations: Value| {
+        let body = json!({ "path": "Lobby", "stations": stations });
+        s.api(&admin, "PUT", "/folders/stations", body).ok()
+    };
+    rule(json!([lobby]));
+    let person = |name: &str, role: &str, stations: Value| {
+        let user = json!({ "name": name, "password": PASSWORD, "role": role,
+            "stations": stations });
+        let id = s.api(&admin, "POST", "/users", user).ok()["id"].clone();
+        let login = json!({ "name": name, "password": PASSWORD });
+        (id, s.session(&s.api(&Client::default(), "POST", "/login", login)))
+    };
+    let (mia_id, mia) = person("Mia", "manager", json!([lobby]));
+    let (_, ben) = person("Ben", "manager", json!([pool]));
+    let (_, tom) = person("Tom", "operator", json!([lobby]));
+    let link = "https://www.deezer.com/playlist/7";
+    let to = |folder: &str| {
+        let mut options = options(folder);
+        options["playlist"] = playlist.clone();
+        options
+    };
+    let w = s.watch(&mia, link, false, to("Lobby")).ok();
+    let id = &w["id"];
+    let one = format!("{W}/{id}");
+    let edit = |client: &Client, body: Value| s.api(client, "PATCH", &one, body);
+
+    assert_eq!(s.watched(&ben, id), Value::Null);
+    for (method, path) in
+        [("PATCH", one.clone()), ("DELETE", one.clone()), ("POST", format!("{one}/check"))]
+    {
+        assert_eq!(s.api(&ben, method, &path, json!({})).status, 404, "{method}");
+        assert_eq!(s.api(&tom, method, &path, json!({})).status, 403, "{method}");
+        assert_eq!(s.api(&Client::default(), method, &path, json!({})).status, 401, "{method}");
+    }
+    assert_eq!(s.api(&tom, "GET", W, Value::Null).status, 403);
+    assert_eq!(s.watch(&mia, link, false, options("Else")).status, 201, "a new folder");
+    assert_eq!(s.watch(&ben, link, false, to("Lobby")).status, 404);
+    let song = s.watch(&mia, "https://www.deezer.com/track/1", false, options("Lobby"));
+    assert_eq!(song.status, 422, "a song is no playlist");
+    assert_eq!(edit(&mia, json!({ "every": 5 })).status, 422);
+    assert_eq!(edit(&mia, json!({ "take_over": true })).status, 403);
+    assert_eq!(edit(&mia, json!({ "every": 6 })).ok()["every"], 6);
+    let key = json!({ "name": "Tool", "role": "admin", "stations": null });
+    let key = s.api(&admin, "POST", "/api-keys", key).ok()["key"].as_str().unwrap().to_owned();
+    let tool = Client::default().with("authorization", &format!("Bearer {key}"));
+    assert_eq!(s.watch(&tool, link, false, options("Lobby")).status, 409);
+
+    // Paused by a person, and looked at again.
+    assert_eq!(edit(&mia, json!({ "paused": true })).ok()["paused"], "person");
+    assert_eq!(s.api(&mia, "POST", &format!("{one}/check"), Value::Null).status, 409);
+    edit(&mia, json!({ "paused": false })).ok();
+    assert_eq!(s.looked(&mia, id)["paused"], Value::Null);
+
+    // What Mia may not do any more does not happen.
+    rule(json!([pool]));
+    assert_eq!(s.look(&admin, id)["paused"], "folder");
+    rule(json!([lobby]));
+    let role = |role: &str| {
+        let user = json!({ "name": "Mia", "role": role, "stations": [lobby] });
+        s.api(&admin, "PUT", &format!("/users/{mia_id}"), user).ok();
+    };
+    role("operator");
+    fake.set(|b| b.list = Some(2));
+    edit(&admin, json!({ "paused": false })).ok();
+    assert_eq!(s.looked(&admin, id)["paused"], "owner_role");
+    role("manager");
+    s.api(&admin, "DELETE", &format!("{path}/{playlist}"), Value::Null).ok();
+    edit(&admin, json!({ "paused": false })).ok();
+    assert_eq!(s.looked(&admin, id)["paused"], "playlist");
+    edit(&admin, json!({ "options": options("Lobby") })).ok();
+    s.api(&admin, "DELETE", &format!("/users/{mia_id}"), Value::Null).ok();
+    edit(&admin, json!({ "paused": false })).ok();
+    let w = s.looked(&admin, id);
+    assert_eq!((&w["paused"], &w["owner"]), (&json!("owner_gone"), &Value::Null));
+    assert_eq!(s.list(&admin, "history")["total"], 0, "nothing was downloaded meanwhile");
+
+    let w = edit(&admin, json!({ "take_over": true, "paused": false })).ok();
+    assert_eq!(w["owner"], "Boss");
+    assert_eq!(s.looked(&admin, id)["paused"], Value::Null);
+    let history = s.downloaded(&admin);
+    assert_eq!(all(&history, "state"), ["done"]);
+    assert_eq!(history["batches"][0]["created_by"], "Boss");
+    s.api(&admin, "DELETE", &one, Value::Null).ok();
+    assert_eq!(s.watched(&admin, id), Value::Null);
+    assert_eq!(s.list(&admin, "history")["total"], 1);
+    let audit = s.api(&admin, "GET", "/audit", Value::Null).ok().to_string();
+    assert!(["watch.create", "watch.take_over", "watch.delete"].iter().all(|a| audit.contains(a)));
     s.shut_down();
 }

@@ -135,7 +135,8 @@ impl Store {
                      -- Downloads that wait make the folder again.
                      AND NOT EXISTS (SELECT 1 FROM download_batch t
                         JOIN download d ON d.batch = t.id
-                        WHERE d.finished_at IS NULL AND {LIMITED})"
+                        WHERE d.finished_at IS NULL AND {LIMITED})
+                     AND NOT EXISTS (SELECT 1 FROM watch t WHERE {LIMITED})"
                 ),
                 [folder],
             )?;

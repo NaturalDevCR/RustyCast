@@ -108,6 +108,7 @@ fn run(app: &Arc<App>, job: Job, quiet: bool) {
     tell(app, &state);
     drop(state);
     super::queue::changed(app);
+    super::watch::wake(app);
 }
 
 /// The versions in use, for the log.

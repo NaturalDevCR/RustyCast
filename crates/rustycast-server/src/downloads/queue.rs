@@ -122,6 +122,11 @@ impl Queue {
         }
     }
 
+    /// Until when a site is left alone, if it is.
+    pub fn blocked_until(&self, source: Source) -> Option<i64> {
+        lock(&self.state).blocked.get(&source).copied().filter(|until| *until > now())
+    }
+
     pub fn needs_account(&self, source: Source) -> bool {
         lock(&self.state).account.get(&source).is_some_and(|since| since.elapsed() < ACCOUNT)
     }
@@ -443,6 +448,7 @@ fn stop(app: &App, which: Which) -> Result<(), StoreError> {
 
 /// For the removal of the module. Nothing of the queue stays but its history.
 pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
+    app.store.forget_waiting()?;
     stop(app, Which::All)?;
     set_pause(app, None)?;
     {

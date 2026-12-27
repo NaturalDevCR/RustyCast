@@ -121,6 +121,7 @@ pub fn tidy_up(app: &Arc<App>) {
     }
     app.check_geoip();
     downloads::daily(app);
+    downloads::watch::wake(app);
 
     for (key, path) in [("disk-data", &app.config.data_dir), ("disk-media", &app.config.media_dir)]
     {

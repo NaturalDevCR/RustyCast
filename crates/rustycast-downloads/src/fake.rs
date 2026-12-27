@@ -49,6 +49,8 @@ pub struct Behavior {
     pub music: Vec<Found>,
     /// Every picture.
     pub picture: Vec<u8>,
+    /// How many songs every list of Spotify and Deezer has. Otherwise, their addresses say it.
+    pub list: Option<u64>,
 }
 
 /// A song that YouTube Music finds.
@@ -74,6 +76,7 @@ impl Default for Behavior {
             warning: None,
             music: Vec::new(),
             picture: Vec::new(),
+            list: None,
         }
     }
 }
@@ -219,7 +222,10 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             let rows: Vec<_> = behavior.music.iter().map(row).collect();
             Some(serde_json::json!({ "contents": rows }).to_string().into_bytes())
         }
-        ["", "spotify", "embed", kind, id] => spotify(kind, number(id), origin),
+        ["", "spotify", "embed", "track", id] => spotify("track", number(id), origin),
+        ["", "spotify", "embed", kind, id] => {
+            spotify(kind, behavior.list.unwrap_or(number(id)), origin)
+        }
         ["", "spotify", "playlist", _] => {
             Some(b"<meta name=\"music:song_count\" content=\"340\"/>".to_vec())
         }
@@ -231,14 +237,15 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             } else if kind == "track" {
                 deezer(n, origin)
             } else {
-                serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": n })
+                let songs = behavior.list.unwrap_or(n);
+                serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": songs })
             };
             Some(answer.to_string().into_bytes())
         }
         ["", "deezer", "album" | "playlist", id, tracks] => {
             let (limit, index) = tracks.strip_prefix("tracks?limit=")?.split_once("&index=")?;
             let (limit, index): (u64, u64) = (limit.parse().ok()?, index.parse().ok()?);
-            let (n, end) = (number(id), index + limit);
+            let (n, end) = (behavior.list.unwrap_or(number(id)), index + limit);
             let rows: Vec<_> = (index + 1..=end.min(n)).map(|i| deezer(i, origin)).collect();
             let next = (end < n).then_some("more");
             Some(serde_json::json!({ "data": rows, "next": next }).to_string().into_bytes())

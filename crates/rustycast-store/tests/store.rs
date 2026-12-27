@@ -352,6 +352,7 @@ mod downloads {
             options: &options,
             folder,
             created_by: "Ana",
+            watch: None,
         };
         let songs: Vec<_> = songs.iter().map(|s| (s.clone(), false)).collect();
         s.add_downloads(&new, &songs).unwrap()
@@ -511,5 +512,71 @@ mod downloads {
         assert_eq!(s.download_preference(user).unwrap(), Some(options));
         s.delete_user(user).unwrap();
         assert_eq!(s.download_preference(user).unwrap(), None);
+    }
+
+    #[test]
+    fn new_songs_of_a_watched_playlist_are_queued_once() {
+        use link::Source::Deezer;
+        let (_dir, s) = store();
+        let boss = s.create_user("Bob", "hash", Role::Admin, &None).unwrap().id;
+        let options = DownloadOptions { folder: "Top/New".into(), ..Default::default() };
+        let new = NewWatch {
+            title: "Hits",
+            link: "https://www.deezer.com/playlist/1",
+            source: Deezer,
+            options: &options,
+            every: 24,
+            owner: boss,
+            incomplete: false,
+        };
+        let songs = ["1", "2", "3"].map(|id| song(Deezer, id, "A", id));
+        let quiet = s.create_watch(&new, &songs[..2], false).unwrap();
+        assert!(ids(&s, DownloadView::Queue, None).is_empty());
+        let busy = s.create_watch(&new, &songs[..2], true).unwrap();
+        assert_eq!(ids(&s, DownloadView::Queue, None).len(), 2);
+        assert!(s.next_watch().unwrap().is_none(), "both were just read");
+
+        let twice = [songs[2].clone(), songs[0].clone(), songs[2].clone()];
+        assert_eq!(s.watch_read(quiet, &twice, true).unwrap(), 1);
+        assert_eq!(s.watch_read(quiet, &songs, true).unwrap(), 0);
+        let page = s.downloads(DownloadView::Queue, None, 10, 0).unwrap();
+        let batch = page.batches.last().unwrap();
+        assert_eq!((batch.watch, &batch.folder[..], batch.total), (Some(quiet), "Top/New", 1));
+        assert_eq!((&batch.created_by[..], &batch.title[..]), ("Bob", "Hits"));
+        let w = s.watch(quiet).unwrap();
+        assert_eq!((w.songs, w.incomplete, w.owner.as_deref()), (3, true, Some("Bob")));
+
+        // The one that waits longest is next, and paused ones are not.
+        s.postpone_watch(quiet, now() - 5).unwrap();
+        s.postpone_watch(busy, now() - 9).unwrap();
+        assert_eq!(s.next_watch().unwrap().unwrap().id, busy);
+        s.pause_watch(busy, Some(WatchPause::Person)).unwrap();
+        assert_eq!(s.next_watch().unwrap().unwrap().id, quiet);
+        let lost = Failure::new(FailureKind::Network, "no answer");
+        s.watch_failed(quiet, &lost, now() + 60).unwrap();
+        assert!(s.next_watch().unwrap().is_none());
+        assert_eq!(s.watch(quiet).unwrap().error, Some(FailureKind::Network));
+        s.pause_watch(busy, None).unwrap();
+        assert_eq!(s.next_watch().unwrap().unwrap().id, busy);
+
+        // What never arrived is new again, and folders keep their limits.
+        s.set_folder_stations("Top", Some(&[])).unwrap();
+        assert!(s.watches(Some(&[1])).unwrap().is_empty());
+        s.move_folder("Top", "Up").unwrap();
+        assert_eq!(s.watch(quiet).unwrap().options.folder, "Up/New");
+        s.forget_waiting().unwrap();
+        s.cancel_downloads(Which::All).unwrap();
+        assert_eq!((s.watch(quiet).unwrap().songs, s.watch(busy).unwrap().songs), (2, 0));
+        s.forget_folder("Up").unwrap();
+        assert_eq!(s.folder_rules().unwrap().0.len(), 1);
+
+        s.create_user("Ann", "hash", Role::Admin, &None).unwrap();
+        s.delete_user(boss).unwrap();
+        assert_eq!(s.watch(quiet).unwrap().owner_id, None);
+        s.delete_watch(quiet).unwrap();
+        s.delete_watch(busy).unwrap();
+        assert!(s.watch(quiet).is_err() && s.download_batch(batch.id).unwrap().watch.is_none());
+        s.forget_folder("Up").unwrap();
+        assert!(s.folder_rules().unwrap().0.is_empty());
     }
 }

@@ -9,6 +9,7 @@ mod page;
 mod people;
 mod playback;
 mod stations;
+mod watches;
 
 pub use db::{Store, StoreError, now};
 pub use downloads::*;
@@ -18,3 +19,4 @@ pub use model::*;
 pub use page::*;
 pub use people::*;
 pub use playback::*;
+pub use watches::*;

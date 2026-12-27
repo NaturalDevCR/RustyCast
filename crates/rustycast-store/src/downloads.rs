@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, Transaction, params};
 use rustycast_downloads::convert::Format;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
@@ -89,6 +89,8 @@ pub struct Batch {
     pub folder: String,
     pub created_by: String,
     pub created_at: i64,
+    /// The watched playlist these songs are from.
+    pub watch: Option<i64>,
     /// How many downloads it has, how many of them are over, and how many failed.
     pub total: i64,
     pub finished: i64,
@@ -128,6 +130,8 @@ pub struct NewBatch<'a> {
     pub options: &'a DownloadOptions,
     pub folder: &'a str,
     pub created_by: &'a str,
+    /// The watched playlist they are from.
+    pub watch: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, ToSchema)]
@@ -215,6 +219,7 @@ fn batch(r: &Row) -> rusqlite::Result<Batch> {
         folder: r.get("folder")?,
         created_by: r.get("created_by")?,
         created_at: r.get("created_at")?,
+        watch: r.get("watch")?,
         total: r.get("total")?,
         finished: r.get("finished")?,
         failed: r.get("failed")?,
@@ -230,50 +235,57 @@ fn batches() -> String {
     )
 }
 
-/// SQL that is true if stations may see batch `t`. `?1` holds them in JSON, or nothing for all.
-fn visible() -> String {
+/// SQL that is true if stations may see batch or watch `t`. `?1` holds them in JSON, or nothing for all.
+pub(crate) fn visible() -> String {
     format!("(?1 IS NULL OR {})", usable("IN (SELECT value FROM json_each(?1))"))
 }
 
-fn stations(limit: Option<&[i64]>) -> Result<Option<String>> {
+pub(crate) fn stations(limit: Option<&[i64]>) -> Result<Option<String>> {
     Ok(limit.map(serde_json::to_string).transpose()?)
+}
+
+pub(crate) fn insert_batch<'a>(
+    t: &Transaction,
+    new: &NewBatch,
+    songs: impl Iterator<Item = (&'a Song, bool)>,
+) -> Result<i64> {
+    t.execute(
+        "INSERT INTO download_batch
+            (title, link, source, options, folder, created_by, created_at, watch)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            new.title,
+            new.link,
+            name(&new.source),
+            Json(new.options),
+            new.folder,
+            new.created_by,
+            now(),
+            new.watch
+        ],
+    )?;
+    let id = t.last_insert_rowid();
+    let mut insert = t.prepare(
+        "INSERT INTO download (batch, position, source, source_id, song, again)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (position, (song, again)) in songs.enumerate() {
+        insert.execute(params![
+            id,
+            position as i64,
+            name(&song.source),
+            song.id,
+            Json(song),
+            again
+        ])?;
+    }
+    Ok(id)
 }
 
 impl Store {
     /// The second part of each song: whether it is wanted although it is in the library.
     pub fn add_downloads(&self, new: &NewBatch, songs: &[(Song, bool)]) -> Result<i64> {
-        self.write(|t| {
-            t.execute(
-                "INSERT INTO download_batch
-                    (title, link, source, options, folder, created_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    new.title,
-                    new.link,
-                    name(&new.source),
-                    Json(new.options),
-                    new.folder,
-                    new.created_by,
-                    now()
-                ],
-            )?;
-            let id = t.last_insert_rowid();
-            let mut insert = t.prepare(
-                "INSERT INTO download (batch, position, source, source_id, song, again)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            for (position, (song, again)) in songs.iter().enumerate() {
-                insert.execute(params![
-                    id,
-                    position as i64,
-                    name(&song.source),
-                    song.id,
-                    Json(song),
-                    again
-                ])?;
-            }
-            Ok(id)
-        })
+        self.write(|t| insert_batch(t, new, songs.iter().map(|(song, again)| (song, *again))))
     }
 
     /// Those that somebody limited to some stations may see.
