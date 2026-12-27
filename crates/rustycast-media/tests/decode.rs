@@ -265,3 +265,71 @@ fn names_are_guessed_from_files() {
     assert_eq!(guess("99 Luftballons.mp3"), (None, "99 Luftballons".into()));
     assert_eq!(guess("1979.mp3"), (None, "1979".into()));
 }
+
+#[test]
+fn tempo_and_key_are_read_from_tags() {
+    use lofty::config::WriteOptions;
+    use lofty::tag::{ItemKey, Tag, TagExt, TagType};
+
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        ("a.mp3", TagType::Id3v2, ItemKey::IntegerBpm, "124", "Am", Some(124.0), Some("8A")),
+        (
+            "a.flac",
+            TagType::VorbisComments,
+            ItemKey::Bpm,
+            "123.97",
+            "12B",
+            Some(123.97),
+            Some("12B"),
+        ),
+        ("a.m4a", TagType::Mp4Ilst, ItemKey::Bpm, "99,5", "1m", Some(99.5), Some("8A")),
+        ("b.mp3", TagType::Id3v2, ItemKey::IntegerBpm, "0", "unknown", None, None),
+    ];
+    for (name, kind, item, bpm, key, expected_bpm, expected_key) in cases {
+        let path = dir.path().join(name);
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut tag = Tag::new(kind);
+        tag.insert_text(item, bpm.into());
+        tag.insert_text(ItemKey::InitialKey, key.into());
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+        let tags = Tags::read(&path).unwrap();
+        assert_eq!(tags.bpm, expected_bpm, "{name}");
+        assert_eq!(tags.key.map(|k| k.to_string()).as_deref(), expected_key, "{name}");
+
+        // Editing other tags keeps them.
+        let edit = TagEdit { title: Some("New".into()), ..Default::default() };
+        Tags::write(&path, &edit).unwrap();
+        assert_eq!(Tags::read(&path).unwrap().bpm, expected_bpm, "{name}");
+    }
+}
+
+#[test]
+fn the_whole_number_tempo_of_an_m4a_is_read() {
+    if !ffmpeg_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.m4a");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=1"])
+        .args(["-metadata", "tmpo=128"])
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    assert_eq!(Tags::read(&path).unwrap().bpm, Some(128.0));
+
+    // Editing other tags keeps it.
+    let edit = TagEdit { title: Some("New".into()), ..Default::default() };
+    Tags::write(&path, &edit).unwrap();
+    assert_eq!(Tags::read(&path).unwrap().bpm, Some(128.0));
+}

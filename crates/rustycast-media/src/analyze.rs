@@ -1,5 +1,5 @@
-//! One pass over a file that yields everything needed to play it well: loudness, cue points, the
-//! waveform for display and a fingerprint for finding duplicates.
+//! One pass over a file that yields everything needed to play it well: loudness, cue points, tempo
+//! and key, the waveform for display and a fingerprint for finding duplicates.
 
 use std::fs::File;
 use std::io::Read;
@@ -9,6 +9,7 @@ use ebur128::{EbuR128, Mode};
 use rustycast_dsp::{KWeighting, SAMPLE_RATE_HZ, energy_to_lufs};
 
 use crate::fingerprint::FingerprintBuilder;
+use crate::rhythm::{Rhythm, RhythmBuilder};
 use crate::{DecodeError, Decoder};
 
 pub const WAVEFORM_POINTS: usize = 1000;
@@ -42,6 +43,7 @@ pub struct Analysis {
     /// Peak values from 0 to 255.
     pub waveform: Vec<u8>,
     pub fingerprint: Vec<u32>,
+    pub rhythm: Rhythm,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,11 +91,13 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
     let mut meter = EbuR128::new(2, SAMPLE_RATE_HZ, Mode::I | Mode::TRUE_PEAK)?;
     let mut weighting = KWeighting::new();
     let mut fingerprint = FingerprintBuilder::new();
+    let mut rhythm = RhythmBuilder::new();
     let mut hops: Vec<(f32, f32)> = Vec::new();
     let (mut energy, mut peak, mut frames) = (0.0f64, 0.0f32, 0usize);
     let length = read_all(path, cancelled, |audio| {
         meter.add_frames_f32(audio)?;
         fingerprint.add(audio);
+        rhythm.add(audio);
         for frame in audio.chunks_exact(2) {
             energy += weighting.energy([frame[0], frame[1]]);
             peak = peak.max(frame[0].abs()).max(frame[1].abs());
@@ -124,6 +128,8 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
         mix_at,
         waveform: waveform(&hops),
         fingerprint: fingerprint.finish(),
+        // Practically silent files are not worth the time.
+        rhythm: if lufs.is_some() { rhythm.finish() } else { Rhythm::default() },
     })
 }
 

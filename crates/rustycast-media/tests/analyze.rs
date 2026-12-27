@@ -232,3 +232,13 @@ fn what_has_no_tempo_is_left_out() {
     let song = write(dir.path(), "d.wav", &drums(120.0, 0.0, 40.0));
     assert!(matches!(detect_rhythm(&song, || true), Err(AnalysisError::Cancelled)));
 }
+
+#[test]
+fn one_pass_finds_the_tempo_as_well() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "a.wav", &drums(120.0, 0.0, 40.0));
+    let a = run(&path);
+    assert!(a.rhythm.bpm.is_some());
+    assert_eq!(a.rhythm, rhythm(&path));
+    assert_eq!(run(&write(dir.path(), "b.wav", &silence(40.0))).rhythm, Rhythm::default());
+}

@@ -2,11 +2,14 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use lofty::config::{ParseOptions, WriteOptions};
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::mp4::{AtomData, AtomIdent, Mp4File};
 use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::tag::{ItemKey, Tag, TagExt};
 use serde::{Deserialize, Serialize};
+
+use crate::MusicalKey;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tags {
@@ -15,6 +18,8 @@ pub struct Tags {
     pub album: Option<String>,
     pub genre: Option<String>,
     pub year: Option<i32>,
+    pub bpm: Option<f64>,
+    pub key: Option<MusicalKey>,
     /// As declared by the file; not always exact.
     pub duration_secs: Option<f64>,
     pub has_artwork: bool,
@@ -89,6 +94,22 @@ fn open(path: &Path) -> Result<lofty::file::TaggedFile, TagError> {
         .map_err(|e| TagError::Read(describe(&e)))
 }
 
+fn tempo(bpm: f64) -> Option<f64> {
+    (20.0..=300.0).contains(&bpm).then(|| (bpm * 100.0).round() / 100.0)
+}
+
+/// The usual tempo field of MP4, `tmpo`, is a number, and lofty's generic tags only carry texts.
+fn mp4_tempo(path: &Path) -> Option<f64> {
+    let options = ParseOptions::new().read_properties(false);
+    let file = Mp4File::read_from(&mut File::open(path).ok()?, options).ok()?;
+    let atom = file.ilst()?.get(&AtomIdent::Fourcc(*b"tmpo"))?;
+    atom.data().find_map(|data| match data {
+        AtomData::SignedInteger(bpm) => Some(f64::from(*bpm)),
+        AtomData::UnsignedInteger(bpm) => Some(f64::from(*bpm)),
+        _ => None,
+    })
+}
+
 impl Tags {
     pub fn read(path: &Path) -> Result<Self, TagError> {
         let file = open(path)?;
@@ -108,7 +129,16 @@ impl Tags {
                 let date = text(ItemKey::RecordingDate).or_else(|| text(ItemKey::Year))?;
                 date.get(..4)?.parse().ok()
             });
+            tags.bpm = tags.bpm.or_else(|| {
+                // MP3 only knows whole numbers.
+                let text = text(ItemKey::Bpm).or_else(|| text(ItemKey::IntegerBpm))?;
+                tempo(text.replace(',', ".").parse().ok()?)
+            });
+            tags.key = tags.key.or_else(|| MusicalKey::parse(&text(ItemKey::InitialKey)?));
             tags.has_artwork |= tag.pictures().iter().any(|p| image_type(p.data()).is_some());
+        }
+        if tags.bpm.is_none() && file.file_type() == FileType::Mp4 {
+            tags.bpm = mp4_tempo(path).and_then(tempo);
         }
         Ok(tags)
     }
