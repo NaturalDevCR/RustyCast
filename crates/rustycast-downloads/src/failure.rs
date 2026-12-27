@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::ToolError;
+use crate::link::LinkError;
 use crate::process::ProcessError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -181,6 +182,12 @@ impl From<ToolError> for Failure {
             _ => FailureKind::Internal,
         };
         Self::new(kind, e.to_string())
+    }
+}
+
+impl From<LinkError> for Failure {
+    fn from(e: LinkError) -> Self {
+        Self::new(FailureKind::Unavailable, e.to_string())
     }
 }
 

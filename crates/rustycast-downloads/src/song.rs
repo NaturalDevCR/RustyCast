@@ -30,6 +30,9 @@ pub struct Song {
     /// Address of a picture.
     #[serde(default)]
     pub artwork: Option<String>,
+    /// Title and artist come from a catalogue of music, not from the name of a video.
+    #[serde(default)]
+    pub exact: bool,
 }
 
 /// What a link leads to.

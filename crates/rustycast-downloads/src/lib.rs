@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod check;
+pub mod convert;
 pub mod cookies;
 pub mod failure;
 #[cfg(feature = "fake")]
@@ -14,6 +15,9 @@ pub mod process;
 pub mod release;
 pub mod song;
 pub mod tools;
+pub mod web;
+pub mod ytdlp;
+pub mod ytmusic;
 
 /// Why a tool could not be installed or used.
 #[derive(Debug, thiserror::Error)]

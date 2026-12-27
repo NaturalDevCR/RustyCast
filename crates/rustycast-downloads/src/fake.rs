@@ -45,12 +45,36 @@ pub struct Behavior {
     pub huge: bool,
     /// yt-dlp warns like this about YouTube, and goes on all the same.
     pub warning: Option<String>,
+    /// What YouTube Music finds, whatever somebody looks for.
+    pub music: Vec<Found>,
+    /// Every picture.
+    pub picture: Vec<u8>,
+}
+
+/// A song that YouTube Music finds.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Like `3:07`.
+    pub duration: String,
 }
 
 impl Default for Behavior {
     fn default() -> Self {
         let (yt_dlp, starts, youtube) = (STABLE.into(), true, true);
-        Self { yt_dlp, starts, youtube, corrupt: false, huge: false, warning: None }
+        Self {
+            yt_dlp,
+            starts,
+            youtube,
+            corrupt: false,
+            huge: false,
+            warning: None,
+            music: Vec::new(),
+            picture: Vec::new(),
+        }
     }
 }
 
@@ -113,6 +137,21 @@ fn serve(mut stream: TcpStream, state: &State, origin: &str) {
     let mut words = head.split_whitespace();
     let path = match (words.next(), words.next()) {
         (Some("GET"), Some(path)) => path,
+        (Some("POST"), Some(path)) => {
+            // Or closing would lose the answer here too.
+            let head = head.to_ascii_lowercase();
+            let (head, body) = head.split_once("\r\n\r\n").expect("read until there");
+            let length = head.lines().find_map(|l| l.strip_prefix("content-length: "));
+            let mut left = length.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+            left = left.saturating_sub(body.len());
+            while left > 0 {
+                match stream.read(&mut buffer) {
+                    Ok(n) if n > 0 => left = left.saturating_sub(n),
+                    _ => return,
+                }
+            }
+            path
+        }
         _ => "",
     };
     let behavior = state.behavior.lock().unwrap().clone();
@@ -152,7 +191,7 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             let assets: Vec<_> = files(repo, version)
                 .iter()
                 .map(|name| {
-                    let content = file(repo, version, name, behavior);
+                    let content = file(repo, version, name, behavior, origin);
                     let sum: String =
                         Sha256::digest(&content).iter().map(|b| format!("{b:02x}")).collect();
                     serde_json::json!({
@@ -168,7 +207,7 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             Some(release.to_string().into_bytes())
         }
         ["", "files" | "served", repo, version, name] if files(repo, version).contains(&name) => {
-            let mut content = file(repo, version, name, behavior);
+            let mut content = file(repo, version, name, behavior, origin);
             if behavior.corrupt
                 && let Some(last) = content.last_mut()
             {
@@ -176,8 +215,37 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             }
             Some(content)
         }
+        ["", "youtube-music", "youtubei", "v1", "search?prettyPrint=false"] => {
+            let rows: Vec<_> = behavior.music.iter().map(row).collect();
+            Some(serde_json::json!({ "contents": rows }).to_string().into_bytes())
+        }
+        ["", "pictures", _] if !behavior.picture.is_empty() => Some(behavior.picture.clone()),
         _ => None,
     }
+}
+
+/// One song in an answer of YouTube Music.
+fn row(song: &Found) -> serde_json::Value {
+    let run = |text: &str, page: &str| {
+        serde_json::json!({ "text": text, "navigationEndpoint": { "browseEndpoint": {
+            "browseEndpointContextSupportedConfigs": {
+                "browseEndpointContextMusicConfig": { "pageType": page } } } } })
+    };
+    let dot = || run(" • ", "");
+    let second = [
+        run(&song.artist, "MUSIC_PAGE_TYPE_ARTIST"),
+        dot(),
+        run(&song.album, "MUSIC_PAGE_TYPE_ALBUM"),
+        dot(),
+        run(&song.duration, ""),
+    ];
+    let column = |runs: &[serde_json::Value]| {
+        serde_json::json!({
+            "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": runs } } })
+    };
+    serde_json::json!({ "musicResponsiveListItemRenderer": {
+        "playlistItemData": { "videoId": song.id },
+        "flexColumns": [column(&[run(&song.title, "")]), column(&second)] } })
 }
 
 /// `2026.12.12` was published on `2026-12-12T00:00:00Z`.
@@ -209,9 +277,9 @@ fn files(repo: &str, version: &str) -> &'static [&'static str] {
 }
 
 /// The content of a file, the same every time for the same behavior.
-fn file(repo: &str, version: &str, name: &str, behavior: &Behavior) -> Vec<u8> {
+fn file(repo: &str, version: &str, name: &str, behavior: &Behavior, origin: &str) -> Vec<u8> {
     if let Some(program) = name.strip_suffix(".zip") {
-        zipped(program, &yt_dlp(version, behavior))
+        zipped(program, &yt_dlp(version, behavior, origin))
     } else if let Some(folder) = name.strip_suffix(".tar.xz") {
         packed(folder)
     } else {
@@ -220,34 +288,124 @@ fn file(repo: &str, version: &str, name: &str, behavior: &Behavior) -> Vec<u8> {
     }
 }
 
-fn yt_dlp(version: &str, b: &Behavior) -> String {
-    format!(
-        r#"#!/bin/sh
-{starts}
-cookies= next=
+/// Behaves like yt-dlp for the few addresses that the tests use.
+///
+/// Every song lasts 3 seconds and is made with the FFmpeg that yt-dlp is told to use. The song `N`
+/// is called `Band N - Song N (Official Video)`. The first letters of its identifier say more:
+///
+/// | Identifier | What happens |
+/// |---|---|
+/// | `song000000N` | It works |
+/// | `track00000N` | It works, and there are title, artists, album and year |
+/// | `sound00000N` | The same, as M4A |
+/// | `blocked000N`, `private000N`, `changed000N`, `full000000N` | It always fails like this |
+/// | `flaky00000N` | It works the second time |
+/// | `account000N` | It only works with cookies of an account |
+/// | `short00000N` | Half of it is missing |
+/// | `stream0000N` | It is a live stream |
+/// | `slow000000N` | It never ends |
+///
+/// The playlist `PLfakeN` has the songs 1 to `N`, and `PLmixed` one of several kinds.
+fn yt_dlp(version: &str, b: &Behavior, origin: &str) -> String {
+    const SCRIPT: &str = r#"#!/bin/sh
+@STARTS@
+cookies= next= out= print= ffmpeg= url= flat=
 for a in "$@"; do
-  if [ "$next" = cookies ]; then
-    next=
-    if [ -f "$a" ] && [ -r "$a" ] && grep -q LOGIN_INFO "$a"; then cookies=1; fi
-    continue
-  fi
+  case $next in
+    cookies) if [ -f "$a" ] && [ -r "$a" ] && grep -q LOGIN_INFO "$a"; then cookies=1; fi; next=; continue ;;
+    out) out=$a; next=; continue ;;
+    print) print=$a; next=; continue ;;
+    ffmpeg) ffmpeg=$a/ffmpeg; next=; continue ;;
+    skip) next=; continue ;;
+  esac
   case $a in
-    --version) echo "{version}"; exit 0 ;;
+    --version) echo "@VERSION@"; exit 0 ;;
     --cookies) next=cookies ;;
+    -o) next=out ;;
+    --print) next=print ;;
+    --ffmpeg-location) next=ffmpeg ;;
+    --flat-playlist) flat=1 ;;
+    -f|--match-filter|--progress-template|--extractor-args|--playlist-end|--playlist-items|--max-filesize|--fixup) next=skip ;;
     :ytwatchlater) if [ "$cookies" = 1 ]; then exit 0; fi; echo "ERROR: login required" >&2; exit 1 ;;
-    https://www.youtube.com/*) {youtube} ;;
+    http*|ytsearch*) url=$a ;;
   esac
 done
-exit 2
-"#,
-        starts = if b.starts { "" } else { "echo 'cannot start' >&2; exit 1" },
-        youtube = if b.youtube {
-            let warning = b.warning.as_ref().map(|w| format!("echo 'WARNING: {w}' >&2; "));
-            format!("{}echo opus; exit 0", warning.unwrap_or_default())
-        } else {
-            "echo 'ERROR: page changed' >&2; exit 1".into()
-        },
-    )
+fail() { echo "ERROR: [youtube] $1" >&2; exit 1; }
+# Everything about a song in one line: its identifier, and what else to say.
+tell() {
+  n=$(printf %s "$1" | tr -dc 0-9); n=$(( 1$n - 1$(printf %s "$n" | tr 0-9 0) ))
+  name="\"title\": \"Band $n - Song $n (Official Video)\", \"channel\": \"Band $n\", \"uploader\": \"Band $n\""
+  length=3
+  case $1 in
+    track*|sound*) name="\"title\": \"Song $n\", \"track\": \"Song $n\", \"artists\": [\"Band $n\", \"Guest\"], \"album\": \"Album $n\", \"release_year\": 1999" ;;
+    short*) length=60 ;;
+    stream*) name="$name, \"live_status\": \"is_live\"" ;;
+  esac
+  case $url in
+    https://soundcloud.com/*) page=$url ;;
+    https://www.youtube.com/*|ytsearch*) page="https://www.youtube.com/watch?v=$1" ;;
+    *) page=$url ;;
+  esac
+  echo "{\"id\": \"$1\", \"webpage_url\": \"$page\", \"duration\": $length, \"thumbnail\": \"@ORIGIN@/pictures/$n.jpg\", $name$2}"
+}
+id=
+case $url in
+  https://www.youtube.com/*|ytsearch*) @YOUTUBE@ ;;
+esac
+case $url in
+  "") exit 2 ;;
+  *list=PLfake*)
+    count=${url##*PLfake}
+    i=1
+    while [ $i -le "$count" ]; do
+      tell "$(printf 'song%07d' $i)" ", \"playlist_title\": \"List of $count\", \"playlist_count\": $count"
+      i=$((i + 1))
+    done
+    exit 0 ;;
+  *list=PLmixed)
+    for i in track000001 stream00002 private0003 song0000004; do
+      tell $i ", \"playlist_title\": \"Mixed\", \"playlist_count\": 4"
+    done
+    exit 0 ;;
+  *list=*) fail "x: YouTube said: The playlist does not exist." ;;
+  ytsearch*) for i in 1 2 3; do tell song000000$i; done; exit 0 ;;
+  *watch\?v=*) id=${url##*v=} ;;
+  *) id=${url##*/} ;;
+esac
+case $id in
+  blocked*) fail "$id: Sign in to confirm you’re not a bot. Use --cookies for the authentication." ;;
+  account*) if [ -z "$cookies" ]; then fail "$id: Sign in to confirm you’re not a bot. Use --cookies for the authentication."; fi ;;
+  private*) if [ -z "$flat" ]; then fail "$id: Private video. Sign in if you have been granted access to this video"; fi ;;
+  changed*) if [ -z "$flat" ]; then fail "$id: Unable to extract player version in $out"; fi ;;
+  full*) if [ -z "$flat" ]; then echo "ERROR: unable to write data: [Errno 28] No space left on device" >&2; exit 1; fi ;;
+  flaky*) if [ -z "$flat" ] && [ ! -f "$HOME/$id" ]; then : > "$HOME/$id"; fail "$id: Unable to download webpage: The read operation timed out"; fi ;;
+esac
+# The test of the tools only wants to know the codec.
+if [ -z "$flat$out" ]; then echo opus; exit 0; fi
+if [ -z "$out" ]; then tell "$id"; exit 0; fi
+case $id in stream*) exit 0 ;; esac
+echo "${print%%\%*}$(tell "$id")" | sed 's/^before_dl://'
+folder=$(printf %s "${out%/*}" | sed 's/%%/%/g')
+echo "rustycast-progress 10 100 NArustycast-progress 25 100 NA"
+case $id in
+  slow*) : > "$folder/audio.webm"; while :; do echo "rustycast-progress 50 100 NA"; sleep 0.1; done ;;
+  sound*) set -- aac "$folder/audio.m4a" ;;
+  *) set -- libopus "$folder/audio.webm" ;;
+esac
+"$ffmpeg" -nostdin -v error -f lavfi -i "sine=frequency=$((300 + n)):duration=3" -ac 2 -c:a "$1" -b:a 96k "$2" >&2 || exit 1
+echo "rustycast-progress 100 100 NA"
+"#;
+    let youtube = if b.youtube {
+        let warning = b.warning.as_ref().map(|w| format!("echo 'WARNING: {w}' >&2"));
+        warning.unwrap_or_else(|| ":".into())
+    } else {
+        "echo 'ERROR: page changed' >&2; exit 1".into()
+    };
+    SCRIPT
+        .replace("@STARTS@", if b.starts { "" } else { "echo 'cannot start' >&2; exit 1" })
+        .replace("@VERSION@", version)
+        .replace("@ORIGIN@", origin)
+        .replace("@YOUTUBE@", &youtube)
 }
 
 /// The ZIP looks like the original: a program and a folder that it needs.

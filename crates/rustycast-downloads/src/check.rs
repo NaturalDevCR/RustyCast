@@ -46,7 +46,7 @@ fn without_quickjs(line: &str) -> bool {
 
 /// yt-dlp goes on when QuickJS ends, and only tells the number of the signal that ended it.
 /// The same signals as for [`ProcessError::Killed`].
-fn quickjs_ended(stderr: &str, cancelled: Cancelled) -> Option<ToolError> {
+pub(crate) fn quickjs_ended(stderr: &str, cancelled: Cancelled) -> Option<ToolError> {
     let signals = ["(returncode: -9)", "(returncode: -15)"];
     let ended = |l: &str| l.contains("QuickJS") && signals.iter().any(|signal| l.contains(signal));
     stderr.lines().any(ended).then(|| {
