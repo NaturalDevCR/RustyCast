@@ -667,7 +667,8 @@ fn songs_added_to_a_playlist_arrive_at_the_station() {
     to["subfolder"] = json!(true);
     to["playlist"] = playlist.clone();
 
-    fake.set(|b| b.list = Some(1));
+    // It says that it has more songs than it shows, as some do.
+    fake.set(|b| (b.list, b.hidden) = (Some(1), 1));
     let list = "https://www.deezer.com/playlist/7";
     let w = s.watch(&admin, list, false, to.clone());
     assert_eq!(w.status, 201);
@@ -675,6 +676,7 @@ fn songs_added_to_a_playlist_arrive_at_the_station() {
     let id = &w["id"];
     assert_eq!((&w["options"]["folder"], &w["every"]), (&json!("Hits/Catalogue of 7"), &json!(24)));
     assert_eq!((&w["owner"], &w["songs"]), (&json!("Boss"), &json!(1)));
+    assert_eq!(w["incomplete"], false);
     assert_eq!(s.list(&admin, "queue")["total"], 0, "only what is added later");
     assert_eq!(s.look(&admin, id)["songs"], 1);
     assert_eq!(s.downloaded(&admin)["total"], 0);

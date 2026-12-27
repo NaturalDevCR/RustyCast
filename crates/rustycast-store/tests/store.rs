@@ -620,6 +620,8 @@ mod downloads {
         assert_eq!(read(quiet, "xacd", true), 1);
         assert_eq!(read(quiet, "xacdefg", false), 0, "now all of them can be read");
         assert_eq!(read(quiet, "xacdefgy", false), 1);
+        let weekly = s.create_watch(&new, &songs("abc"), false).unwrap();
+        assert_eq!(read(weekly, "def", true), 3, "all of it was replaced");
         // Whoever wants all of them wants these too.
         let all = s.create_watch(&new, &songs("abc"), true).unwrap();
         assert_eq!(read(all, "acd", true), 1);

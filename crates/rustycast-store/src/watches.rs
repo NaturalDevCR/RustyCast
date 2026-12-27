@@ -263,9 +263,10 @@ impl Store {
             if partial {
                 // What follows the last known one was there from the start, but could not be read.
                 let ids: HashSet<&str> = new.iter().map(|s| s.id.as_str()).collect();
+                // With none of them left, it is another playlist now.
                 let known = songs.iter().rposition(|s| !ids.contains(s.id.as_str()));
                 let before: HashSet<&str> =
-                    songs[..known.unwrap_or(0)].iter().map(|s| s.id.as_str()).collect();
+                    songs[..known.unwrap_or(songs.len())].iter().map(|s| s.id.as_str()).collect();
                 new.retain(|s| before.contains(s.id.as_str()));
             }
             queue(t, id, &new)?;

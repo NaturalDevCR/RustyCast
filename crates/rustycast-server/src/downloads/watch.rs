@@ -57,6 +57,11 @@ pub fn wake(app: &Arc<App>) {
     }
 }
 
+/// Whether nothing is looked at. Then nothing new comes into the queue either.
+pub(super) fn is_idle(app: &App) -> bool {
+    !lock(&app.downloads.watcher.0).running
+}
+
 fn work(app: &Arc<App>) {
     let watcher = &app.downloads.watcher.0;
     loop {
@@ -231,9 +236,7 @@ fn read(app: &App, watch: &Watch) -> Result<(Songs, bool), Refusal> {
         // Whoever empties a playlist and whoever gets no answer look the same.
         return Err(Failure::new(FailureKind::Unavailable, "there are no songs").into());
     }
-    let read = found.songs.len() + found.left_out;
-    let incomplete = found.cut || found.total.is_some_and(|total| total > read);
-    Ok((found.songs, incomplete))
+    Ok((found.songs, found.cut))
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]

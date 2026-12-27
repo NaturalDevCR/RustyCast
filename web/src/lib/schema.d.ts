@@ -3499,7 +3499,7 @@ export interface components {
         Preview: {
             /** @description To download some of these songs. Can be used for an hour. */
             id: string;
-            /** @description There are more, or could be, than those that could be read. */
+            /** @description Only the first ones could be read. Some that are missing in between do not count. */
             incomplete: boolean;
             kind?: components["schemas"]["Kind"] | null;
             /** @description Live streams, and what is longer than 4 hours. They cannot be downloaded. */
