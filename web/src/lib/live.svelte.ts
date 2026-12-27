@@ -31,6 +31,9 @@ class Live {
   requests = new SvelteMap<number, number>()
   playlists = new SvelteMap<number, number>()
   presetsVersion = $state(0)
+  /** The first also counts what has begun or ended, the second only how far downloads are. */
+  downloadsVersion = $state(0)
+  downloadsProgress = $state(0)
   libraryVersion = $state(0)
   /** Milliseconds, updated four times per second. */
   now = $state(Date.now())
@@ -185,6 +188,11 @@ class Live {
       case 'module':
         this.#moduleNews++
         this.module = e.module
+        break
+      case 'downloads':
+        if (this.status) this.status.downloads = e.ready
+        if (e.list) this.downloadsVersion++
+        else this.downloadsProgress++
         break
       case 'meters':
         if (e.station === this.metered) this.meters = e.meters

@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = DownloadSource)]
 pub enum Source {
     Youtube,
     Soundcloud,

@@ -5113,7 +5113,7 @@
             "$ref": "#/components/schemas/DownloadOptions"
           },
           "source": {
-            "$ref": "#/components/schemas/Source"
+            "$ref": "#/components/schemas/DownloadSource"
           },
           "title": {
             "type": "string",
@@ -5505,6 +5505,7 @@
           "state",
           "song",
           "candidates",
+          "has_artwork",
           "message",
           "attempts"
         ],
@@ -5553,6 +5554,10 @@
             ],
             "format": "int64"
           },
+          "has_artwork": {
+            "type": "boolean",
+            "description": "Whether that has a picture."
+          },
           "id": {
             "type": "integer",
             "format": "int64"
@@ -5583,6 +5588,17 @@
             "format": "int64"
           }
         }
+      },
+      "DownloadFormat": {
+        "type": "string",
+        "enum": [
+          "original",
+          "mp3",
+          "m4a",
+          "opus",
+          "ogg",
+          "flac"
+        ]
       },
       "DownloadList": {
         "allOf": [
@@ -5643,7 +5659,7 @@
             "description": "Empty for the top level."
           },
           "format": {
-            "$ref": "#/components/schemas/Format"
+            "$ref": "#/components/schemas/DownloadFormat"
           },
           "playlist": {
             "type": [
@@ -5733,6 +5749,14 @@
             "minimum": 0
           }
         }
+      },
+      "DownloadSource": {
+        "type": "string",
+        "enum": [
+          "youtube",
+          "soundcloud",
+          "other"
+        ]
       },
       "DownloadState": {
         "type": "string",
@@ -8341,7 +8365,7 @@
             }
           },
           "source": {
-            "$ref": "#/components/schemas/Source"
+            "$ref": "#/components/schemas/DownloadSource"
           },
           "title": {
             "type": "string",
@@ -8924,7 +8948,7 @@
             "description": "Identifies the song within its source."
           },
           "source": {
-            "$ref": "#/components/schemas/Source"
+            "$ref": "#/components/schemas/DownloadSource"
           },
           "title": {
             "type": "string"

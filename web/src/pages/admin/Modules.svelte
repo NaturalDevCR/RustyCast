@@ -167,20 +167,28 @@
     if (await act('PUT', '/cookies', t('saved'), text)) text = ''
   }
 
-  async function channel(select: HTMLSelectElement) {
-    // It stays enabled, to keep the focus.
-    if (busy) {
-      select.value = m!.channel
-      return
-    }
+  async function change(body: Partial<S['ModuleSettings']>) {
     sending = true
-    const body = { channel: select.value as S['Channel'] }
+    const full = { channel: null, settings: null, ...body }
     const changed = await attempt(
-      () => live.takeModule(() => ok(api.PATCH(PATH, { body }))),
+      () => live.takeModule(() => ok(api.PATCH(PATH, { body: full }))),
       t('saved'),
     )
     sending = false
-    if (!changed && m) select.value = m.channel
+    return changed
+  }
+  async function channel(select: HTMLSelectElement) {
+    // It stays enabled, to keep the focus.
+    if (!busy && (await change({ channel: select.value as S['Channel'] }))) return
+    if (m) select.value = m.channel
+  }
+
+  /** What has been typed, until it is saved. */
+  let edited = $state<S['DownloadSettings'] | null>(null)
+  const settings = $derived(edited ?? m?.settings)
+  const edit = (part: Partial<S['DownloadSettings']>) => (edited = { ...settings!, ...part })
+  async function saveSettings() {
+    if (edited && !busy && (await change({ settings: $state.snapshot(edited) }))) edited = null
   }
 </script>
 
@@ -334,6 +342,51 @@
             </details>
           {/if}
         </div>
+      </section>
+    {/if}
+    {#if m.state === 'ready' && settings}
+      <section class="panel grid gap-4 p-4">
+        <h2 tabindex="-1">{t('nav.downloads')}</h2>
+        <div class="grid gap-4 sm:grid-cols-2">
+          <Field label={t('module.parallel')} hint={t('module.parallel.help')}>
+            <select
+              class="input"
+              value={settings.parallel}
+              onchange={(e) => edit({ parallel: Number(e.currentTarget.value) })}
+            >
+              {#each [1, 2, 3, 4] as n (n)}<option value={n}>{n}</option>{/each}
+            </select>
+          </Field>
+          <Field label={t('module.wait')} hint={t('module.wait.help')}>
+            <input
+              class="input"
+              type="number"
+              min="0"
+              max="300"
+              value={settings.wait}
+              oninput={(e) => edit({ wait: Math.round(e.currentTarget.valueAsNumber || 0) })}
+            />
+          </Field>
+        </div>
+        <label class="flex min-h-10 items-center gap-3">
+          <input
+            type="checkbox"
+            class="switch"
+            checked={settings.other_sites}
+            onchange={(e) => edit({ other_sites: e.currentTarget.checked })}
+          />
+          <span>
+            {t('module.other_sites')}
+            <span class="hint block max-w-prose">{t('module.other_sites.help')}</span>
+          </span>
+        </label>
+        <button
+          class="btn btn-primary justify-self-start"
+          aria-disabled={!edited || busy}
+          onclick={saveSettings}
+        >
+          {t('save')}
+        </button>
       </section>
     {/if}
     <!-- They can be deleted even if the tools do not work. -->

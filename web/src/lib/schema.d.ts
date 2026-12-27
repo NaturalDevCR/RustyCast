@@ -1966,7 +1966,7 @@ export interface components {
             id: number;
             link: string;
             options: components["schemas"]["DownloadOptions"];
-            source: components["schemas"]["Source"];
+            source: components["schemas"]["DownloadSource"];
             /** @description Of the album or playlist, or what somebody was looking for. */
             title: string;
             /**
@@ -2115,6 +2115,8 @@ export interface components {
             error?: components["schemas"]["FailureKind"] | null;
             /** Format: int64 */
             finished_at?: number | null;
+            /** @description Whether that has a picture. */
+            has_artwork: boolean;
             /** Format: int64 */
             id: number;
             /** @description The same in the words of the program that failed. */
@@ -2129,6 +2131,8 @@ export interface components {
             /** Format: int64 */
             track?: number | null;
         };
+        /** @enum {string} */
+        DownloadFormat: "original" | "mp3" | "m4a" | "opus" | "ogg" | "flac";
         DownloadList: components["schemas"]["DownloadPage"] & {
             /**
              * Format: int64
@@ -2147,7 +2151,7 @@ export interface components {
         DownloadOptions: {
             /** @description Empty for the top level. */
             folder?: string;
-            format?: components["schemas"]["Format"];
+            format?: components["schemas"]["DownloadFormat"];
             /**
              * Format: int64
              * @description Also add the songs to this playlist.
@@ -2202,6 +2206,8 @@ export interface components {
              */
             wait: number;
         };
+        /** @enum {string} */
+        DownloadSource: "youtube" | "soundcloud" | "other";
         /** @enum {string} */
         DownloadState: "queued" | "matching" | "needs_choice" | "downloading" | "converting" | "done" | "skipped" | "failed" | "cancelled";
         DspSettings: {
@@ -3373,7 +3379,7 @@ export interface components {
             /** @description Live streams, and what is longer than 4 hours. They cannot be downloaded. */
             left_out: number;
             songs: components["schemas"]["PreviewSong"][];
-            source: components["schemas"]["Source"];
+            source: components["schemas"]["DownloadSource"];
             /** @description Of the album or playlist, or what somebody was looking for. */
             title: string;
             /** @description How many there are, if that is more than could be read. */
@@ -3620,7 +3626,7 @@ export interface components {
             genre?: string;
             /** @description Identifies the song within its source. */
             id: string;
-            source: components["schemas"]["Source"];
+            source: components["schemas"]["DownloadSource"];
             title: string;
             url: string;
             /** Format: int32 */

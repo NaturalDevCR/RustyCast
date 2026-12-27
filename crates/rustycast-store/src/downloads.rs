@@ -105,6 +105,8 @@ pub struct Download {
     /// What the song could be.
     pub candidates: Vec<Song>,
     pub track: Option<i64>,
+    /// Whether that has a picture.
+    pub has_artwork: bool,
     /// Why it failed, or why it waits for another attempt.
     pub error: Option<FailureKind>,
     /// The same in the words of the program that failed.
@@ -163,6 +165,10 @@ pub(crate) fn named<T: DeserializeOwned>(r: &Row, column: &str) -> rusqlite::Res
     })
 }
 
+const DOWNLOADS: &str = "SELECT d.*, coalesce(
+        (SELECT k.has_artwork FROM track k WHERE k.id = d.track), 0) AS has_artwork
+     FROM download d";
+
 const WAITING: &str = "('queued', 'matching', 'downloading', 'converting')";
 const OVER: &str = "('done', 'skipped', 'failed', 'cancelled')";
 
@@ -185,6 +191,7 @@ fn download(r: &Row) -> rusqlite::Result<Download> {
         choice: r.get::<_, Option<Json<_>>>("choice")?.map(|j| j.0),
         candidates: r.get::<_, Json<_>>("candidates")?.0,
         track: r.get("track")?,
+        has_artwork: r.get("has_artwork")?,
         error: match r.get::<_, Option<String>>("error")? {
             Some(_) => Some(named(r, "error")?),
             None => None,
@@ -297,7 +304,7 @@ impl Store {
                 _ => "d.batch, d.position",
             };
             let mut s = c.prepare_cached(&format!(
-                "SELECT d.* FROM download d JOIN download_batch t ON t.id = d.batch
+                "{DOWNLOADS} JOIN download_batch t ON t.id = d.batch
                  WHERE {} AND {visible} ORDER BY {order} LIMIT ?2 OFFSET ?3",
                 view.condition()
             ))?;
@@ -320,7 +327,7 @@ impl Store {
 
     pub fn download(&self, id: i64) -> Result<Download> {
         self.read(|c| {
-            let mut s = c.prepare_cached("SELECT * FROM download WHERE id = ?1")?;
+            let mut s = c.prepare_cached(&format!("{DOWNLOADS} WHERE d.id = ?1"))?;
             s.query_row([id], download).optional()?.ok_or(crate::StoreError::NotFound)
         })
     }
@@ -340,10 +347,12 @@ impl Store {
         self.write(|t| {
             let next = t
                 .query_row(
-                    "SELECT * FROM download WHERE state = 'queued'
+                    &format!(
+                        "{DOWNLOADS} WHERE state = 'queued'
                      AND (retry_at IS NULL OR retry_at <= ?1)
                      AND source NOT IN (SELECT value FROM json_each(?2))
-                     ORDER BY batch, position LIMIT 1",
+                     ORDER BY batch, position LIMIT 1"
+                    ),
                     params![now(), held],
                     download,
                 )

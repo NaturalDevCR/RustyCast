@@ -17,6 +17,7 @@ const CONVERT: Limits =
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = DownloadFormat)]
 pub enum Format {
     /// As the site offers it, if RustyCast can play it.
     #[default]

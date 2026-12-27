@@ -381,6 +381,54 @@ test('the public page can be designed', async ({ browser }) => {
   await guest.close()
 })
 
+/** Downloads a playlist and one song of a search. The songs are tones of the fake yt-dlp. */
+async function download() {
+  await go('Downloads')
+  const box = page.getByLabel('Link or name of a song')
+  await box.fill('https://www.youtube.com/playlist?list=PLmixed')
+  await box.press('Enter')
+  const found = page.getByRole('region', { name: 'What was found' })
+  await expect(found.getByRole('heading')).toHaveText('Mixed')
+  await expect(found.getByText('1 left out')).toBeVisible()
+  await expect(found.getByRole('checkbox', { name: 'Choose all' })).toBeChecked()
+  await found.getByLabel('Format').selectOption('MP3')
+  await found.getByLabel('Quality').selectOption('256 kbps')
+  await found.getByLabel(/^Folder/).fill('New music')
+  await found.getByLabel('In a folder of its own').check()
+  await found.getByLabel('Add to playlist').selectOption('Day')
+  await button('Download (3)').click()
+  await expect(found).toHaveCount(0)
+  await expect(page.getByText('Nothing is being downloaded')).toBeVisible({ timeout: 30_000 })
+
+  await go('History')
+  const rows = page.getByRole('main').getByRole('listitem')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.getByText('Done')).toHaveCount(2)
+  const failed = rows.filter({ hasText: 'Failed' })
+  await expect(failed).toContainText('It is private, deleted or not available in this country.')
+  await expect(page.getByText('New music/Mixed')).toBeVisible()
+
+  // What is there is not chosen again.
+  await box.fill('Band 4')
+  await button('Search').click()
+  await expect(found.getByRole('heading')).toHaveText('Band 4')
+  await expect(found.getByRole('checkbox', { checked: true })).toHaveCount(0)
+  await box.fill('https://www.youtube.com/playlist?list=PLmixed')
+  await box.press('Enter')
+  await expect(found.getByRole('heading')).toHaveText('Mixed')
+  await expect(found.getByText('In the library', { exact: true })).toHaveCount(2)
+  await expect(found.getByRole('listitem').getByRole('checkbox', { checked: true })).toHaveCount(1)
+  // The options are those of the last time.
+  await expect(found.getByLabel('Format')).toHaveValue('mp3')
+  await expect(found.getByLabel('Add to playlist')).toHaveValue('')
+  await found.getByRole('button', { name: 'Close' }).click()
+  await box.fill('https://www.youtube.com/watch?v=blocked0001')
+  await box.press('Enter')
+  await expect(page.getByText('The site wants no more requests from this server')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('502')])
+}
+
 test('the download module is installed, gets cookies and is removed', async () => {
   await go('Administration')
   await go('Modules')
@@ -424,10 +472,18 @@ test('the download module is installed, gets cookies and is removed', async () =
   await button('Test cookies').click()
   await expect(page.locator('[popover]').getByText('YouTube accepts them.')).toBeVisible()
 
+  await page.getByLabel('Seconds between downloads').fill('0')
+  await button(/^Save$/).click()
+  await expect(button(/^Save$/)).toBeDisabled()
+  await download()
+
+  await go('Administration')
+  await go('Modules')
   await button('Remove module').click()
   await confirm('Remove module')
   await expect(button('Install')).toBeVisible({ timeout: 15_000 })
   await expect(heading).toBeFocused()
+  await expect(page.getByRole('link', { name: 'Downloads', exact: true })).toHaveCount(0)
   // Back to the station, where the next test starts.
   await page.getByRole('link', { name: /^Lobby/ }).click()
 })
@@ -450,6 +506,7 @@ test('the module page answers where the administrator works', async ({ browser }
     busy: false,
     channel: 'stable',
     system_ffmpeg: true,
+    settings: { parallel: 1, wait: 3, other_sites: false },
     tools: [{ ...kept, waiting: newer, update: newer }],
     problem: { code: 'checksum', message: 'from before' },
     cookies: {
