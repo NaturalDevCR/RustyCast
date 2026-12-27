@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use axum::http::StatusCode;
 use rustycast_downloads::failure::{Failure, FailureKind};
-use rustycast_downloads::link::Source;
+use rustycast_downloads::link::{self, Kind, Link, Source, Target};
+use rustycast_downloads::song::Song;
 use rustycast_store::{
-    Batch, Download, DownloadOptions, DownloadPage, DownloadView, Next, Store, StoreError, Which,
-    now,
+    Batch, Download, DownloadOptions, DownloadPage, DownloadState, DownloadView, Next, Store,
+    StoreError, Which, now,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -32,12 +34,16 @@ const ALERT: &str = "downloads";
 const BLOCKED: i64 = 30 * 60;
 /// How long to wait before the second and the third attempt, in seconds.
 const RETRY: [i64; 2] = [60, 300];
+/// How many attempts can have failed before the last one.
+pub(super) const ATTEMPTS: i64 = RETRY.len() as i64;
 /// So many failures of the same kind, one after the other, are no coincidence.
 const TOO_MANY: u32 = 3;
 /// How long the queue rests if song after song finds no connection or memory, in seconds.
 const REST: i64 = 300;
 /// How long it goes on like that before the songs themselves count as failed.
 const OUTAGE: Duration = Duration::from_secs(24 * 3600);
+/// Without another failure for this long, it was over.
+const CALM: Duration = Duration::from_secs(3600);
 /// How often progress is told.
 const TELL: Duration = Duration::from_millis(500);
 /// An account that was needed once is used from the start for this long.
@@ -50,6 +56,12 @@ pub enum Pause {
     /// Somebody wanted it.
     Person,
     DiskFull,
+}
+
+struct Outage {
+    since: Instant,
+    last: Instant,
+    songs: HashSet<i64>,
 }
 
 struct Running {
@@ -69,8 +81,8 @@ struct State {
     blocked: HashMap<Source, i64>,
     /// Since when a site only answers with an account.
     account: HashMap<Source, Instant>,
-    /// The songs that found no connection or too little memory since the last success, and since when.
-    outage: Option<(Instant, HashSet<i64>)>,
+    /// The songs that found no connection or too little memory, one after the other.
+    outage: Option<Outage>,
     /// Until when nothing is tried because of that.
     rest: Option<i64>,
     /// How often in a row a site refused, and how often yt-dlp did not understand it.
@@ -202,7 +214,11 @@ fn next(app: &App) -> Result<Task, StoreError> {
         return Ok(Task::Sleep(state.news, seconds(until - now)));
     }
     state.blocked.retain(|_, until| *until > now);
-    let held: Vec<Source> = state.blocked.keys().copied().collect();
+    let mut held: Vec<Source> = state.blocked.keys().copied().collect();
+    if held.contains(&Source::Youtube) {
+        // Their songs come from there.
+        held.extend([Source::Spotify, Source::Deezer]);
+    }
     let task = match app.store.next_download(&held) {
         Ok(Next::Download(download)) => {
             let cancel = Arc::new(AtomicBool::new(false));
@@ -249,6 +265,10 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     let saved = match &result {
         Ok(Outcome::Done(track)) => app.store.finish_download(id, *track, false),
         Ok(Outcome::Skipped(track)) => app.store.finish_download(id, *track, true),
+        Ok(Outcome::Several(songs)) => {
+            let why = Failure::new(FailureKind::NoMatch, "no version is certainly this song");
+            app.store.ask_download(id, songs, &why)
+        }
         Ok(Outcome::Later) => app.store.requeue_download(id, None, false, Some(now() + RETRY[0])),
         Err(e) => failed(app, id, attempts, site, cancel, e),
     };
@@ -263,6 +283,8 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
         state.last = (!matches!(result, Ok(Outcome::Skipped(_)))).then(Instant::now);
         if matches!(result, Ok(Outcome::Done(_))) {
             (state.blocks, state.misreads) = (0, 0);
+        }
+        if got_answer(&result) {
             (state.outage, state.rest) = (None, None);
         }
     }
@@ -272,9 +294,24 @@ fn one(app: &App, song: Download, cancel: &AtomicBool) {
     tell(app, true);
 }
 
+/// Whether a site answered, whatever it said.
+fn got_answer(result: &Result<Outcome, Failure>) -> bool {
+    use FailureKind::{Blocked, Extractor, NeedsLogin, NoMatch, TooLong, Unavailable};
+    match result {
+        Ok(Outcome::Done(_) | Outcome::Several(_)) => true,
+        Ok(Outcome::Skipped(_) | Outcome::Later) => false,
+        Err(e) => {
+            matches!(e.kind, Blocked | Extractor | NeedsLogin | NoMatch | TooLong | Unavailable)
+        }
+    }
+}
+
 /// Where a song is downloaded from in the end.
-pub(super) fn site(download: &Download) -> Source {
-    download.choice.as_ref().unwrap_or(&download.song).source
+fn site(download: &Download) -> Source {
+    match download.choice.as_ref().unwrap_or(&download.song).source {
+        source if source.is_catalogue() => Source::Youtube,
+        source => source,
+    }
 }
 
 fn failed(
@@ -354,11 +391,15 @@ fn failed(
 /// do with them. The queue rests then.
 fn is_outage(queue: &Queue, id: i64) -> bool {
     let mut state = lock(&queue.state);
-    let (since, songs) = state.outage.get_or_insert_with(|| (Instant::now(), HashSet::new()));
-    songs.insert(id);
-    let outage = songs.len() >= TOO_MANY as usize && since.elapsed() < OUTAGE;
+    let now = Instant::now();
+    let before = state.outage.take().filter(|o| o.last.elapsed() < CALM);
+    let mut o = before.unwrap_or(Outage { since: now, last: now, songs: HashSet::new() });
+    o.last = now;
+    o.songs.insert(id);
+    let outage = o.songs.len() >= TOO_MANY as usize && o.since.elapsed() < OUTAGE;
+    state.outage = Some(o);
     if outage {
-        state.rest = Some(now() + REST);
+        state.rest = Some(rustycast_store::now() + REST);
     }
     outage
 }
@@ -410,17 +451,18 @@ pub(super) fn check(app: &App, auth: &Auth, which: Which) -> ApiResult<Batch> {
 }
 
 /// Cancels what waits or runs. What is over stays as it is.
-pub fn cancel(app: &App, auth: &Auth, which: Which) -> ApiResult<()> {
+/// `view`: only what is there.
+pub fn cancel(app: &App, auth: &Auth, which: Which, view: Option<DownloadView>) -> ApiResult<()> {
     check(app, auth, which)?;
-    stop(app, which)?;
+    stop(app, which, view)?;
     tell(app, true);
     Ok(())
 }
 
-fn stop(app: &App, which: Which) -> Result<(), StoreError> {
+fn stop(app: &App, which: Which, view: Option<DownloadView>) -> Result<(), StoreError> {
     // Held, so that none can begin between the two.
     let state = lock(&app.downloads.queue.state);
-    for id in app.store.cancel_downloads(which)? {
+    for id in app.store.cancel_downloads(which, view)? {
         if let Some(running) = state.running.get(&id) {
             running.cancel.store(true, Ordering::Release);
         }
@@ -430,12 +472,13 @@ fn stop(app: &App, which: Which) -> Result<(), StoreError> {
 
 /// For the removal of the module. Nothing of the queue stays but its history.
 pub(super) fn cancel_all(app: &App) -> Result<(), StoreError> {
-    stop(app, Which::All)?;
+    stop(app, Which::All, None)?;
     set_pause(app, None)?;
     {
         let mut state = lock(&app.downloads.queue.state);
         state.blocked.clear();
         state.account.clear();
+        (state.outage, state.rest) = (None, None);
     }
     app.downloads.queue.hurry();
     app.clear_alert(ALERT);
@@ -451,6 +494,66 @@ pub fn retry(app: &Arc<App>, auth: &Auth, which: Which) -> ApiResult<()> {
     app.store.retry_downloads(which)?;
     changed(app);
     Ok(())
+}
+
+/// Which song it is.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// One of the candidates, counted from 0.
+    Candidate(usize),
+    /// A link to a video or song of YouTube.
+    Link(String),
+}
+
+/// Says which song it is, for one that waits for a choice or that failed.
+pub fn choose(app: &Arc<App>, auth: &Auth, id: i64, answer: Answer) -> ApiResult<()> {
+    check(app, auth, Which::One(id))?;
+    let download = app.store.download(id)?;
+    if !download.song.source.is_catalogue()
+        || !matches!(download.state, DownloadState::NeedsChoice | DownloadState::Failed)
+    {
+        return Err(ApiError::conflict("there is nothing to choose for this song"));
+    }
+    let song = match answer {
+        Answer::Candidate(i) => {
+            download.candidates.get(i).cloned().ok_or_else(ApiError::not_found)?
+        }
+        Answer::Link(text) => match link::read(&text) {
+            Ok(Target::Link(link))
+                if (link.source, link.kind) == (Source::Youtube, Kind::Track) =>
+            {
+                named_by(&link)
+            }
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "choice_link",
+                    "a link to one song or video of YouTube is needed",
+                ));
+            }
+        },
+    };
+    app.store.choose_download(id, &song)?;
+    changed(app);
+    Ok(())
+}
+
+/// A song of which only the address is known.
+fn named_by(link: &Link) -> Song {
+    Song {
+        source: link.source,
+        id: link.id.clone(),
+        url: link.url(),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        genre: String::new(),
+        year: None,
+        duration: None,
+        artwork: None,
+        exact: false,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, ToSchema)]

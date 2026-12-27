@@ -22,6 +22,7 @@ They appear in the library one after the other, with title, artist, album and co
 | --- | --- |
 | YouTube and YouTube Music | Songs, albums and playlists |
 | SoundCloud | Songs, albums and playlists, also the short links of the app |
+| [Spotify and Deezer](#spotify-and-deezer) | Songs, albums and playlists. The sound comes from YouTube |
 | [Other sites](#other-sites) | Only for administrators, and only if they are allowed |
 
 A search looks in YouTube Music first and then in YouTube. Songs from YouTube Music have better names and covers.
@@ -29,6 +30,18 @@ A search looks in YouTube Music first and then in YouTube. Songs from YouTube Mu
 - One link can have up to 2000 songs. A long playlist that cannot be read in a minute is refused.
 - Live streams and recordings of more than 4 hours are left out.
 - Playlists of SoundCloud do not say the names of their songs. The page guesses them from the address, and the correct ones come with the download.
+
+### Spotify and Deezer
+
+They only tell which songs there are. RustyCast looks for each on YouTube Music, and among the videos of YouTube if it is not there. Title, artist, album and cover are those of Spotify or Deezer.
+
+A song is only taken without asking if the title is the same, an artist is the same, the length differs by no more than 10 seconds, both or none are live, a remix, acoustic, instrumental, karaoke, a cover, recorded again, sped up or slowed down, and nobody is named with "with" in only one of them. If YouTube only has something similar, the song waits under **To choose**, with up to 5 candidates. There you can also paste a link of YouTube. The menu shows how many songs wait.
+
+If nothing similar is found, the download fails. **Say where it is** in the history takes a link of YouTube for it.
+
+- Spotify shows the first 100 songs of a playlist to visitors without an account, and RustyCast reads no more than that. The page then says, for example, "100 songs of 340". Albums and shorter playlists are complete. Playlists of Deezer are always complete.
+- Private playlists cannot be read, nor those that Spotify makes for one person.
+- Short links work as long as the site leads from them to the song. Otherwise, open them in a browser and copy the address from there.
 
 ### How they are saved
 
@@ -58,6 +71,7 @@ What happens after a failure:
 | The site wants no more requests from this server | Leaves that site alone for 30 minutes and goes on with others. **Try now** does not wait |
 | There is too little disk space | Pauses until you choose **Continue** |
 | The song is private, deleted or needs an account | Goes on with the next one |
+| Nothing on YouTube is certainly the song of Spotify or Deezer | Goes on with the next one. See [above](#spotify-and-deezer) |
 
 If three downloads in a row fail because a site has changed or refuses, the panel shows an alert. The first that works ends it.
 
@@ -214,6 +228,7 @@ What a failed download means is in [The queue](#the-queue). **Details** shows th
 | A program took too long | Try again when the server has less to do. If it was the test of YouTube, check the connection. |
 | The site wants no more requests from this server | Wait half an hour. If it happens often, set more seconds between downloads, or save [cookies](#cookies). |
 | The site has changed | Look for a new version of yt-dlp, or try Nightly. |
+| Spotify or Deezer has changed | Look for a new version of RustyCast. Another version of yt-dlp does not help. |
 | Some tools are missing or do not work | Choose **Repair**. This also happens after removing the FFmpeg of the system. |
 | YouTube did not answer at the last test | Look for a new version of yt-dlp, or try Nightly. The reason can also be the address of the server. Then [cookies](#cookies) can help: save them and choose **Test YouTube**. |
 | … is installed, but YouTube did not work with it | The old version is still in use. Wait for the next one, or choose **Use … anyway**. |

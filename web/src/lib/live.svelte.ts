@@ -34,6 +34,8 @@ class Live {
   /** The first also counts what has begun or ended, the second only how far downloads are. */
   downloadsVersion = $state(0)
   downloadsProgress = $state(0)
+  /** How many downloads wait until somebody says which song it is. */
+  choices = $state(0)
   libraryVersion = $state(0)
   /** Milliseconds, updated four times per second. */
   now = $state(Date.now())

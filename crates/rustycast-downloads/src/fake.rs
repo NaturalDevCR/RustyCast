@@ -219,9 +219,82 @@ fn answer(path: &str, behavior: &Behavior, origin: &str) -> Option<Vec<u8>> {
             let rows: Vec<_> = behavior.music.iter().map(row).collect();
             Some(serde_json::json!({ "contents": rows }).to_string().into_bytes())
         }
+        ["", "spotify", "embed", kind, id] => spotify(kind, number(id), origin),
+        ["", "spotify", "playlist", _] => {
+            Some(b"<meta name=\"music:song_count\" content=\"340\"/>".to_vec())
+        }
+        ["", "deezer", kind, id] => {
+            let id = id.split('?').next()?;
+            let n = number(id);
+            let answer = if n == PRIVATE {
+                serde_json::json!({ "error": { "message": "no data", "code": 800 } })
+            } else if kind == "track" {
+                deezer(n, origin)
+            } else {
+                serde_json::json!({ "title": format!("Catalogue of {n}"), "nb_tracks": n })
+            };
+            Some(answer.to_string().into_bytes())
+        }
+        ["", "deezer", "album" | "playlist", id, tracks] => {
+            let (limit, index) = tracks.strip_prefix("tracks?limit=")?.split_once("&index=")?;
+            let (limit, index): (u64, u64) = (limit.parse().ok()?, index.parse().ok()?);
+            let (n, end) = (number(id), index + limit);
+            let rows: Vec<_> = (index + 1..=end.min(n)).map(|i| deezer(i, origin)).collect();
+            let next = (end < n).then_some("more");
+            Some(serde_json::json!({ "data": rows, "next": next }).to_string().into_bytes())
+        }
         ["", "pictures", _] if !behavior.picture.is_empty() => Some(behavior.picture.clone()),
         _ => None,
     }
+}
+
+const PRIVATE: u64 = 404;
+
+fn number(id: &str) -> u64 {
+    let digits: String = id.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// Title and artist of song `n` in a catalogue. The songs 1 to 3 are on YouTube, `9` is there only as
+/// another recording, and the others are not there.
+fn catalogue(n: u64) -> (String, String) {
+    match n {
+        9 => ("Song 1 (Live)".into(), "Band 1".into()),
+        n => (format!("Song {n}"), format!("Band {n}")),
+    }
+}
+
+/// The page of a song, or of a list with the songs 1 to `n`.
+fn spotify(kind: &str, n: u64, origin: &str) -> Option<Vec<u8>> {
+    if n == PRIVATE {
+        return None;
+    }
+    let id = |n: u64| format!("Fake{n:018}");
+    let entity = if kind == "track" {
+        let (title, artist) = catalogue(n);
+        serde_json::json!({ "title": title, "artists": [{ "name": artist }], "duration": 3000,
+            "releaseDate": { "isoString": "1999-01-01T00:00:00Z" },
+            "visualIdentity": { "image": [
+                { "url": format!("{origin}/pictures/{n}.jpg"), "maxHeight": 640 }] } })
+    } else {
+        let row = |n: u64| {
+            let (title, artist) = catalogue(n);
+            serde_json::json!({ "uri": format!("spotify:track:{}", id(n)), "title": title,
+                "subtitle": artist, "duration": 3000 })
+        };
+        let rows: Vec<_> = (1..=n).map(row).collect();
+        serde_json::json!({ "title": format!("Catalogue of {n}"), "trackList": rows })
+    };
+    let data = serde_json::json!({ "props": { "pageProps": { "state": { "data": {
+        "entity": entity } } } } });
+    Some(format!("<script id=\"__NEXT_DATA__\" type=\"x\">{data}</script>").into_bytes())
+}
+
+fn deezer(n: u64, origin: &str) -> serde_json::Value {
+    let (title, artist) = catalogue(n);
+    serde_json::json!({ "id": n, "title": title, "duration": 3, "artist": { "name": artist },
+        "album": { "id": n, "title": format!("Album {n}"),
+            "cover_xl": format!("{origin}/pictures/{n}.jpg") } })
 }
 
 /// One song in an answer of YouTube Music.

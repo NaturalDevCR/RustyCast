@@ -13,7 +13,7 @@ use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::{self, Kind, LinkError, Source, Target, check_site};
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::{Listing, Song};
-use rustycast_downloads::{web, ytdlp, ytmusic};
+use rustycast_downloads::{deezer, spotify, web, ytdlp, ytmusic};
 use rustycast_store::{Batch, DownloadOptions, NewBatch, Role};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -57,6 +57,8 @@ pub struct Preview {
     pub left_out: usize,
     /// How many there are, if not all of them could be read.
     pub total: Option<usize>,
+    /// There are more, or could be, than those that could be read.
+    pub incomplete: bool,
 }
 
 struct Found {
@@ -93,6 +95,7 @@ fn refused(e: Failure) -> ApiError {
         K::NeedsLogin => (StatusCode::UNPROCESSABLE_ENTITY, "download_needs_login"),
         K::Unavailable => (StatusCode::UNPROCESSABLE_ENTITY, "download_unavailable"),
         K::Extractor => (StatusCode::BAD_GATEWAY, "download_extractor"),
+        K::Outdated => (StatusCode::BAD_GATEWAY, "download_outdated"),
         K::NoMatch => (StatusCode::UNPROCESSABLE_ENTITY, "download_no_match"),
         K::Damaged => (StatusCode::BAD_GATEWAY, "download_damaged"),
         K::TooLong => (StatusCode::UNPROCESSABLE_ENTITY, "download_too_long"),
@@ -139,7 +142,7 @@ fn search(
         Err(e) if music.is_err() => return Err(e),
         Err(e) => tracing::warn!("YouTube: {e}"),
     }
-    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total: None })
+    Ok(Listing { title: words.to_owned(), songs: found, left_out: 0, total: None, cut: false })
 }
 
 /// Fails if somebody may not use other sites than the known ones.
@@ -192,7 +195,13 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
     };
     let (link, source, kind, listing) = match &target {
         Target::Link(link) => {
-            (link.url(), link.source, Some(link.kind), read(link.source, &link.url()))
+            let sites = &app.config.sites;
+            let listing = match link.source {
+                Source::Spotify => spotify::read(sites, link, &cancelled),
+                Source::Deezer => deezer::read(sites, link, &cancelled),
+                source => read(source, &link.url()),
+            };
+            (link.url(), link.source, Some(link.kind), listing)
         }
         Target::Site(url) | Target::Short(url) => {
             (url.clone(), Source::Other, Some(Kind::Track), read(Source::Other, url))
@@ -238,6 +247,7 @@ pub fn preview(app: &App, auth: &Auth, text: &str) -> ApiResult<Preview> {
         songs: songs.map(|(song, track)| PreviewSong { song, track }).collect(),
         left_out: listing.left_out,
         total: listing.total.filter(|total| *total > read),
+        incomplete: listing.cut || listing.total.is_some_and(|total| total > read),
     };
     let mut found = lock(&module.previews.found);
     found.retain(|f| f.at.elapsed() < EXPIRES);

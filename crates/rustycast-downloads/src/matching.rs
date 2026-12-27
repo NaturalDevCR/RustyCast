@@ -1,7 +1,8 @@
 //! Finds a song of a catalogue among what a search on YouTube gives.
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::song::{Song, is_noise};
-use rustycast_scheduler::simplify;
 
 /// Differences up to this many seconds are usual between two copies of the same recording.
 const SAFE: f64 = 10.0;
@@ -11,7 +12,7 @@ const POSSIBLE: f64 = 30.0;
 const CHOICES: usize = 5;
 
 /// Words that make another recording of a song, and what kind that is.
-const VERSIONS: [(&str, &str); 28] = [
+const VERSIONS: [(&str, &str); 31] = [
     ("live", "live"),
     ("en vivo", "live"),
     ("en directo", "live"),
@@ -40,15 +41,20 @@ const VERSIONS: [(&str, &str); 28] = [
     ("8d", "8d"),
     ("bass boosted", "bass"),
     ("a cappella", "voice"),
+    ("re recorded", "again"),
+    ("rerecorded", "again"),
+    ("re recording", "again"),
 ];
 /// Remarks that say nothing about which recording it is.
-const REMARKS: [&str; 17] = [
+const REMARKS: [&str; 20] = [
     "remaster",
     "remastered",
     "album version",
     "single version",
     "original version",
     "original mix",
+    "original motion picture soundtrack",
+    "original soundtrack",
     "radio edit",
     "radio version",
     "bonus track",
@@ -57,11 +63,38 @@ const REMARKS: [&str; 17] = [
     "clean",
     "mono",
     "stereo",
-    "from",
     "soundtrack",
     "single",
+    "anniversary",
+    "digital",
 ];
+/// Words that say nothing next to those.
+const FILLERS: [&str; 7] = ["version", "edition", "mix", "digitally", "in", "the", "and"];
 const GUESTS: [&str; 5] = ["feat", "ft", "featuring", "with", "con"];
+
+/// Lower case letters and digits without accents, whatever way they are written.
+fn simplify(text: &str) -> String {
+    let marks = '\u{300}'..='\u{36f}';
+    let plain: String = text
+        .nfkd()
+        .filter(|c| !marks.contains(c))
+        .map(|c| match c {
+            'ł' | 'Ł' => 'l',
+            'đ' | 'Đ' | 'ð' | 'Ð' => 'd',
+            'ø' | 'Ø' => 'o',
+            'ı' => 'i',
+            c => c,
+        })
+        .nfc()
+        .collect();
+    rustycast_scheduler::simplify(&plain)
+}
+
+/// Like `simplify`, but "!!!" stays what it is.
+fn simple_or_whole(text: &str) -> String {
+    let simple = simplify(text);
+    if simple.is_empty() { text.trim().to_lowercase() } else { simple }
+}
 
 /// A title in parts: the song, what kind of recording it is, and other remarks.
 #[derive(Debug, PartialEq)]
@@ -70,11 +103,45 @@ pub struct Title {
     versions: Vec<&'static str>,
     /// Of whom the remix is, or where it was played.
     details: String,
+    /// Who else is there.
+    guests: Vec<String>,
+    /// They came with "with", which is often another recording. "feat." is often left out.
+    with: bool,
 }
 
 /// Whether some words are in a text, as whole words.
 fn has(text: &str, words: &str) -> bool {
     format!(" {text} ").contains(&format!(" {words} "))
+}
+
+fn without(text: &str, words: &str) -> String {
+    format!(" {text} ").replace(&format!(" {words} "), " ").trim().to_owned()
+}
+
+/// Whether a remark says nothing about the recording: "2011 Remaster", or "From the film …".
+fn is_remark(text: &str) -> bool {
+    if text.starts_with("from ") {
+        return true;
+    }
+    let mut left = text.to_owned();
+    for known in REMARKS {
+        left = without(&left, known);
+    }
+    let year = |word: &str| {
+        let digits = word.trim_end_matches("th");
+        digits.len() <= 4 && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    left.len() < text.len() && left.split_whitespace().all(|w| FILLERS.contains(&w) || year(w))
+}
+
+/// The kinds of recording that some words name, and the other words.
+fn version(text: &str) -> (Vec<&'static str>, String) {
+    let kinds = versions(text);
+    let mut words = if kinds.is_empty() { String::new() } else { text.to_owned() };
+    for (known, _) in VERSIONS {
+        words = without(&words, known);
+    }
+    (kinds, words)
 }
 
 fn versions(text: &str) -> Vec<&'static str> {
@@ -89,7 +156,8 @@ impl Title {
     pub fn new(title: &str) -> Self {
         // Everything in brackets, and what follows a dash, is a remark.
         let (mut main, mut remarks) = (String::new(), Vec::new());
-        let mut rest = title;
+        let title = title.replace(['（', '［', '【'], " (").replace(['）', '］', '】'], ")");
+        let mut rest = title.as_str();
         while let Some(start) = rest.find(['(', '[']) {
             let close = if rest[start..].starts_with('(') { ')' } else { ']' };
             let Some(len) = rest[start..].find(close) else { break };
@@ -107,44 +175,51 @@ impl Title {
         main.push_str(rest);
         while let Some((song, remark)) = main.rsplit_once(" - ") {
             let (text, length) = (simplify(remark), song.len());
-            let known = !versions(&text).is_empty() || REMARKS.iter().any(|r| has(&text, r));
+            let known = !versions(&text).is_empty() || is_remark(&text);
             if !known || song.trim().is_empty() {
                 break;
             }
             remarks.push(remark.to_owned());
             main.truncate(length);
         }
-        let mut song = simplify(&main);
+        let mut song = simple_or_whole(&main);
+        let (mut kinds, mut details, mut guests) = (Vec::new(), Vec::new(), Vec::new());
         // "Song feat. Somebody"
         for guest in ["feat", "ft", "featuring"] {
             if let Some(at) = format!("{song} ").find(&format!(" {guest} ")) {
-                song.truncate(at);
+                let tail = song.split_off(at);
+                let tail = tail.trim_start().strip_prefix(guest).unwrap_or_default().trim();
+                let (kind, words) = version(tail);
+                if kind.is_empty() {
+                    guests.extend(artists(tail));
+                } else {
+                    details.push(words);
+                    kinds.extend(kind);
+                }
             }
         }
-        let (mut kinds, mut details) = (Vec::new(), Vec::new());
+        let mut with = false;
         for remark in remarks {
             let text = simplify(&remark);
-            let first = text.split(' ').next().unwrap_or_default();
-            if GUESTS.contains(&first) || is_noise(&remark) {
-                continue;
-            }
-            let of_it = versions(&text);
-            if !of_it.is_empty() {
-                let mut words = text;
-                for (known, _) in VERSIONS {
-                    words = format!(" {words} ").replace(&format!(" {known} "), " ").trim().into();
-                }
+            let (first, others) = text.split_once(' ').unwrap_or((&text, ""));
+            let (kind, words) = version(&text);
+            if !kind.is_empty() {
                 details.push(words);
-                kinds.extend(of_it);
-            } else if !REMARKS.iter().any(|r| has(&text, r)) {
+                kinds.extend(kind);
+            } else if GUESTS.contains(&first) && !others.is_empty() {
+                with |= matches!(first, "with" | "con");
+                // The signs between the names are needed.
+                let names = remark.trim().split_once(char::is_whitespace);
+                guests.extend(artists(names.map_or("", |(_, names)| names)));
+            } else if !is_noise(&remark) && !is_remark(&text) {
                 // Part of the title for all that is known.
-                song = format!("{song} {text}");
+                song = format!("{song} {}", simple_or_whole(&remark));
             }
         }
         kinds.sort_unstable();
         kinds.dedup();
         details.retain(|d| !d.is_empty());
-        Self { song, versions: kinds, details: details.join(" ") }
+        Self { song, versions: kinds, details: details.join(" "), guests, with }
     }
 
     fn same_recording(&self, other: &Self) -> bool {
@@ -155,7 +230,7 @@ impl Title {
     }
 
     /// Whether both name the same recording of the same song.
-    pub fn is(&self, other: &Self) -> bool {
+    fn is(&self, other: &Self) -> bool {
         self.song == other.song && self.same_recording(other)
     }
 
@@ -169,7 +244,7 @@ impl Title {
 }
 
 /// The names in "A, B & C feat. D", to compare them.
-fn artists(text: &str) -> Vec<String> {
+pub fn artists(text: &str) -> Vec<String> {
     let mut names = vec![Vec::new()];
     // Before the signs are lost.
     let text = text.replace([',', '&', '/', ';', '+', '×'], " , ");
@@ -189,14 +264,53 @@ fn artists(text: &str) -> Vec<String> {
         .map(|name| name.strip_prefix("the ").map(str::to_owned).unwrap_or(name))
         .filter(|name| !name.is_empty())
         .collect();
+    if names.is_empty() && !text.trim().is_empty() {
+        // "!!!", or somebody called "X".
+        names.push(text.trim().to_lowercase());
+    }
     names.sort_unstable();
     names.dedup();
     names
 }
 
-fn share_an_artist(a: &str, b: &str) -> bool {
-    let b = artists(b);
-    artists(a).iter().any(|name| b.contains(name))
+/// A song as people name it.
+#[derive(Debug)]
+pub struct Name {
+    artists: Vec<String>,
+    title: Title,
+}
+
+impl Name {
+    pub fn new(artist: &str, title: &str) -> Self {
+        Self::of(artists(artist), title)
+    }
+
+    /// With the result of [`artists`].
+    pub fn of(artists: Vec<String>, title: &str) -> Self {
+        Self { artists, title: Title::new(title) }
+    }
+
+    pub fn artists(&self) -> &[String] {
+        &self.artists
+    }
+
+    fn shares_an_artist(&self, other: &Self) -> bool {
+        self.artists.iter().any(|name| other.artists.contains(name))
+    }
+
+    /// Whether the other one names all guests of this one, wherever.
+    fn has_guests_of(&self, other: &Self) -> bool {
+        let named = |g| self.artists.contains(g) || self.title.guests.contains(g);
+        other.title.guests.iter().all(named)
+    }
+
+    /// Whether both name the same recording of the same song.
+    pub fn is(&self, other: &Self) -> bool {
+        self.shares_an_artist(other)
+            && self.title.is(&other.title)
+            && (!self.title.with || other.has_guests_of(self))
+            && (!other.title.with || self.has_guests_of(other))
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -209,32 +323,34 @@ pub struct Match {
 
 /// Compares a song with what a search gave.
 pub fn choose(wanted: &Song, found: &[Song]) -> Match {
-    let title = Title::new(&wanted.title);
-    let mut safe: Vec<(i64, &Song)> = Vec::new();
-    let mut possible: Vec<(bool, i64, &Song)> = Vec::new();
+    let name = Name::new(&wanted.artist, &wanted.title);
+    let mut safe: Vec<(i64, bool, &Song)> = Vec::new();
+    let mut possible: Vec<(bool, i64, bool, &Song)> = Vec::new();
     for song in found {
-        let other = Title::new(&song.title);
-        if !title.is_like(&other) || !share_an_artist(&wanted.artist, &song.artist) {
+        let other = Name::new(&song.artist, &song.title);
+        if !name.title.is_like(&other.title) || !name.shares_an_artist(&other) {
             continue;
         }
-        let same = title.is(&other);
+        let same = name.is(&other);
+        let fewer = !(name.has_guests_of(&other) && other.has_guests_of(&name));
         let difference = wanted.duration.zip(song.duration).map(|(a, b)| (a - b).abs());
         // Seconds are rounded in some places.
         let steps = difference.map_or(i64::MAX, |d| (d / 2.0) as i64);
         if same && difference.is_some_and(|d| d <= SAFE) {
-            safe.push((steps, song));
+            safe.push((steps, fewer, song));
         }
         let near = difference.is_none_or(|d| d <= POSSIBLE);
-        if near || (!same && other.song == title.song) {
-            possible.push((!same, steps, song));
+        if near || (!same && other.title.song == name.title.song) {
+            possible.push((!same, steps, fewer, song));
         }
     }
-    // Of two that are as close, that of YouTube Music, which has no other sounds in it.
-    safe.sort_by_key(|(steps, song)| (*steps, !song.exact));
-    possible.sort_by_key(|(other, steps, song)| (*other, *steps, !song.exact));
+    // Of two that are as close, the one with the same names, and then that of YouTube Music, which
+    // has no other sounds in it.
+    safe.sort_by_key(|(steps, fewer, song)| (*steps, *fewer, !song.exact));
+    possible.sort_by_key(|(other, steps, fewer, song)| (*other, *steps, *fewer, !song.exact));
     Match {
-        safe: safe.first().map(|(_, song)| (*song).clone()),
-        possible: possible.into_iter().take(CHOICES).map(|(_, _, song)| song.clone()).collect(),
+        safe: safe.first().map(|(.., song)| (*song).clone()),
+        possible: possible.into_iter().take(CHOICES).map(|(.., song)| song.clone()).collect(),
     }
 }
 
@@ -277,6 +393,16 @@ mod tests {
             ),
             (("Simon & Garfunkel", "The Boxer"), ("Simon and Garfunkel", "The Boxer")),
             (("Luis Fonsi", "Despacito ft. Daddy Yankee"), ("Luis Fonsi", "Despacito")),
+            (("JAŸ-Z", "Encore"), ("JAY-Z", "Encore (2011 Digital Remaster)")),
+            (("Dvořák", "Largo"), ("Dvorak", "Largo (From the Film)")),
+            (("Rosali\u{301}a", "Malamente"), ("ROSALÍA", "MALAMENTE")),
+            (("BTS", "봄날 (Live)"), ("BTS", "봄날（Live）")),
+            (("!!!", "Hello"), ("!!!", "Hello")),
+            (("X", "Los Angeles"), ("X", "Los Angeles")),
+            (
+                ("Sam Fender, Olivia Dean", "Rein Me In (with Olivia Dean)"),
+                ("Sam Fender & Olivia Dean", "Rein Me In"),
+            ),
         ] {
             let found = choose(&song(a.0, a.1, 200.0, true), &[song(b.0, b.1, 203.0, false)]);
             assert!(found.safe.is_some(), "{a:?} {b:?}");
@@ -297,6 +423,12 @@ mod tests {
             ("Song", "Song Instrumental"),
             ("Song", "Song (Part 2)"),
             ("Live Song", "Live Song (Live)"),
+            ("Song", "Song (Re-Recorded / Remastered)"),
+            ("Song", "Song (Piano Version from the Film)"),
+            ("Song", "Song (Clean Bandit Version)"),
+            ("Song", "Song ft. Somebody Remix"),
+            ("Song", "Song ft. Somebody Live at the Grammys 2001"),
+            ("Song", "Song (with The Royal Philharmonic Orchestra)"),
         ] {
             let found = choose(&song("Band", a, 200.0, true), &[song("Band", b, 200.0, true)]);
             assert_eq!(found.safe, None, "{a} {b}");
@@ -313,6 +445,7 @@ mod tests {
             song("Band", "Song (Part 2)", 240.0, true),
             song("Band", "Song", 240.0, true),
             song("", "Song", 200.0, true),
+            song("Band", "❤️", 200.0, true),
         ] {
             assert_eq!(
                 choose(&wanted, std::slice::from_ref(&other)),
@@ -320,6 +453,28 @@ mod tests {
                 "{other:?}"
             );
         }
+    }
+
+    #[test]
+    fn signs_and_parts_of_a_work_are_titles_too() {
+        for (a, b) in [
+            ("❤️", "💔"),
+            ("!!!", "???"),
+            ("Work - Overture from Work", "Work - Habanera from Work"),
+        ] {
+            let m = choose(&song("Band", a, 200.0, true), &[song("Band", b, 200.0, true)]);
+            assert_eq!(m, Match::default(), "{a} {b}");
+        }
+        let m = choose(&song("Band", "❤️", 200.0, true), &[song("Band", "❤️", 200.0, true)]);
+        assert!(m.safe.is_some());
+    }
+
+    #[test]
+    fn the_one_with_the_same_guests_wins() {
+        let wanted = song("Band", "Song (feat. Ann)", 200.0, true);
+        let (alone, both) =
+            (song("Band", "Song", 200.0, true), song("Band, Ann", "Song", 201.0, true));
+        assert_eq!(choose(&wanted, &[alone, both.clone()]).safe, Some(both));
     }
 
     #[test]

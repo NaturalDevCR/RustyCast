@@ -180,3 +180,41 @@ fn failures_are_told_apart() {
     let got = download(&plain, Source::Soundcloud, url, folder.path(), false, &mut |_| {}).unwrap();
     assert_eq!(got.song.url, url);
 }
+
+#[test]
+fn catalogues_are_read() {
+    use rustycast_downloads::link::{self, Link, Target};
+    use rustycast_downloads::{deezer, spotify, web::Sites};
+    let fake = Fake::start("127.0.0.1:0");
+    let sites = Sites::at(&fake.url());
+    let link = |text: &str| -> Link {
+        match link::read(text) {
+            Ok(Target::Link(link)) => link,
+            other => panic!("{text}: {other:?}"),
+        }
+    };
+    let id = |n: u32| format!("Fake{n:018}");
+    let read = |text: &str| spotify::read(&sites, &link(text), &never);
+
+    let song = read(&format!("https://open.spotify.com/track/{}", id(2))).unwrap().songs.remove(0);
+    assert_eq!((&song.title[..], &song.artist[..], song.year), ("Song 2", "Band 2", Some(1999)));
+    let list = read(&format!("spotify:playlist:{}", id(3))).unwrap();
+    assert_eq!((&list.title[..], list.songs.len(), list.total), ("Catalogue of 3", 3, Some(3)));
+    assert_eq!(list.songs[0].artwork, None);
+    let full = spotify::complete(&sites, &list.songs[0], &never).unwrap();
+    assert!(full.artwork.is_some() && full.id == list.songs[0].id);
+    // The page shows only some of a long one.
+    let list = read(&format!("spotify:playlist:{}", id(100))).unwrap();
+    assert_eq!((list.songs.len(), list.total), (100, Some(340)));
+    let gone = read(&format!("spotify:playlist:{}", id(404))).unwrap_err();
+    assert_eq!(gone.kind, FailureKind::Unavailable);
+
+    let read = |text: &str| deezer::read(&sites, &link(text), &never);
+    let list = read("https://www.deezer.com/en/playlist/250").unwrap();
+    assert_eq!((list.songs.len(), list.total), (250, Some(250)));
+    assert_eq!(list.songs[249].title, "Song 250");
+    assert_eq!(read("https://www.deezer.com/track/2").unwrap().songs[0].album, "Album 2");
+    let gone = read("https://www.deezer.com/playlist/404").unwrap_err();
+    assert_eq!(gone.kind, FailureKind::Unavailable);
+    assert_eq!(deezer::complete(&sites, &list.songs[1], &never).unwrap().title, "Song 2");
+}

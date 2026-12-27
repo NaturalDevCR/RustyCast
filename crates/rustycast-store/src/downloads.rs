@@ -6,9 +6,8 @@ use rusqlite::{OptionalExtension, Row, params};
 use rustycast_downloads::convert::Format;
 use rustycast_downloads::failure::{Failure, FailureKind};
 use rustycast_downloads::link::Source;
-use rustycast_downloads::matching::Title;
+use rustycast_downloads::matching::{Name, artists};
 use rustycast_downloads::song::Song;
-use rustycast_scheduler::artist_key;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use utoipa::ToSchema;
 
@@ -453,7 +452,7 @@ impl Store {
         self.write(|t| {
             found(t.execute(
                 "UPDATE download SET state = 'needs_choice', candidates = ?2, error = ?3,
-                    message = ?4 WHERE id = ?1",
+                    message = ?4, retry_at = NULL WHERE id = ?1",
                 params![id, Json(candidates), name(&failure.kind), failure.message],
             )?)
         })
@@ -465,24 +464,34 @@ impl Store {
             found(t.execute(
                 "UPDATE download SET state = 'queued', choice = ?2, error = NULL, message = '',
                     attempts = 0, retry_at = NULL, finished_at = NULL
-                 WHERE id = ?1 AND state IN ('needs_choice', 'failed', 'cancelled')",
+                 WHERE id = ?1 AND state IN ('needs_choice', 'failed')",
                 params![id, Json(choice)],
             )?)
         })
     }
 
-    /// Cancels what waits. What is being done stays, and is returned.
-    pub fn cancel_downloads(&self, which: Which) -> Result<Vec<i64>> {
+    /// Cancels what waits: in the queue, for a choice, or both. What is being done stays, and is
+    /// returned if it belongs to that.
+    pub fn cancel_downloads(&self, which: Which, view: Option<DownloadView>) -> Result<Vec<i64>> {
         let (condition, id) = which.condition();
+        let states = match view {
+            Some(DownloadView::Queue) => "'queued'",
+            Some(DownloadView::Choice) => "'needs_choice'",
+            Some(DownloadView::History) => return Ok(Vec::new()),
+            None => "'queued', 'needs_choice'",
+        };
         self.write(|t| {
             t.execute(
                 &format!(
                     "UPDATE download SET state = 'cancelled', error = NULL, message = '',
                         retry_at = NULL, finished_at = ?2
-                     WHERE {condition} AND state IN ('queued', 'needs_choice')"
+                     WHERE {condition} AND state IN ({states})"
                 ),
                 params![id, now()],
             )?;
+            if view == Some(DownloadView::Choice) {
+                return Ok(Vec::new());
+            }
             let mut s = t.prepare(&format!(
                 "SELECT id FROM download WHERE {condition}
                  AND state IN ('matching', 'downloading', 'converting')"
@@ -546,14 +555,19 @@ impl Store {
     /// For each song, a track that is the same: from the same source, or with the same artist and
     /// title and nearly the same duration. Only among those that some stations may use.
     pub fn known_songs(&self, songs: &[Song], limit: Option<&[i64]>) -> Result<Vec<Option<i64>>> {
-        let mut wanted: HashMap<String, Vec<(usize, f64, Title)>> = HashMap::new();
+        let mut wanted = Vec::new();
+        // By each of their artists: some places name them all, and others only the first.
+        let mut of_artist: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, song) in songs.iter().enumerate() {
             if let Some(duration) = song.duration
                 && !song.artist.is_empty()
                 && !song.title.is_empty()
             {
-                let title = Title::new(&song.title);
-                wanted.entry(artist_key(&song.artist)).or_default().push((i, duration, title));
+                let name = Name::new(&song.artist, &song.title);
+                for artist in name.artists() {
+                    of_artist.entry(artist.clone()).or_default().push(wanted.len());
+                }
+                wanted.push((i, duration, name));
             }
         }
         let (visible, limit) = (visible(), stations(limit)?);
@@ -580,12 +594,17 @@ impl Store {
             let mut rows = s.query([limit])?;
             while let Some(r) = rows.next()? {
                 let artist: String = r.get(1)?;
-                let Some(of_artist) = wanted.get(&artist_key(&artist)) else { continue };
+                let artists = artists(&artist);
+                let songs: Vec<usize> =
+                    artists.iter().filter_map(|a| of_artist.get(a)).flatten().copied().collect();
+                if songs.is_empty() {
+                    continue;
+                }
                 let (title, duration): (String, f64) = (r.get(2)?, r.get(3)?);
-                let title = Title::new(&title);
-                for (i, wanted, of_it) in of_artist {
+                let name = Name::of(artists, &title);
+                for (i, wanted, of_it) in songs.into_iter().map(|at| &wanted[at]) {
                     let close = (wanted - duration).abs() <= 5.0;
-                    if close && known[*i].is_none() && title.is(of_it) {
+                    if close && known[*i].is_none() && name.is(of_it) {
                         known[*i] = Some(r.get(0)?);
                     }
                 }

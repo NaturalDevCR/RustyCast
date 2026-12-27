@@ -1160,16 +1160,24 @@ export const texts = {
     'Buscando. Puede tardar hasta un minuto.',
   ],
   'downloads.help': [
-    'Songs, albums and playlists of YouTube, YouTube Music and SoundCloud, or words to look for.',
-    'Canciones, álbumes y listas de YouTube, YouTube Music y SoundCloud, o palabras para buscar.',
+    'Songs, albums and playlists of YouTube, YouTube Music, SoundCloud, Spotify and Deezer, or words to look for.',
+    'Canciones, álbumes y listas de YouTube, YouTube Music, SoundCloud, Spotify y Deezer, o palabras para buscar.',
   ],
   'downloads.any': [
-    'Songs, albums and playlists of YouTube, YouTube Music and SoundCloud, links of other sites, or words to look for.',
-    'Canciones, álbumes y listas de YouTube, YouTube Music y SoundCloud, enlaces de otros sitios, o palabras para buscar.',
+    'Songs, albums and playlists of YouTube, YouTube Music, SoundCloud, Spotify and Deezer, links of other sites, or words to look for.',
+    'Canciones, álbumes y listas de YouTube, YouTube Music, SoundCloud, Spotify y Deezer, enlaces de otros sitios, o palabras para buscar.',
   ],
   'downloads.found': ['What was found', 'Lo que se encontró'],
   'downloads.songs': ['Songs: {n}', 'Canciones: {n}'],
   'downloads.of_total': ['of {total}', 'de {total}'],
+  'downloads.spotify_part': [
+    'Spotify only shows the first songs of a long playlist to visitors.',
+    'Spotify solo muestra a los visitantes las primeras canciones de una lista larga.',
+  ],
+  'downloads.by_name': [
+    'The songs are looked for on YouTube by their names.',
+    'Las canciones se buscan en YouTube por su nombre.',
+  ],
   'downloads.known': ['{n} in the library', '{n} en la biblioteca'],
   'downloads.left_out': [
     '{n} left out: live or longer than 4 hours',
@@ -1224,6 +1232,17 @@ export const texts = {
     'Nothing is being downloaded. Paste a link above to begin.',
     'No se está descargando nada. Pega un enlace arriba para empezar.',
   ],
+  'downloads.choice': ['To choose', 'Por elegir'],
+  'downloads.empty.choice': [
+    'Nothing to choose. Songs of Spotify and Deezer appear here if it is not certain which one on YouTube is the same.',
+    'Nada por elegir. Aquí aparecen canciones de Spotify y Deezer cuando no es seguro cuál de YouTube es la misma.',
+  ],
+  'downloads.asks': ['Which of these is it?', '¿Cuál de estas es?'],
+  'downloads.this': ['This one', 'Esta'],
+  'downloads.listen': ['Listen on YouTube', 'Escuchar en YouTube'],
+  'downloads.answer': ['Or a link to it on YouTube', 'O un enlace a ella en YouTube'],
+  'downloads.use': ['Use', 'Usar'],
+  'downloads.other': ['Say where it is', 'Decir dónde está'],
   'downloads.empty.history': ['No downloads yet', 'Todavía no hay descargas'],
   'downloads.more': ['Show more ({n})', 'Mostrar más ({n})'],
   'downloads.of': ['{n} of {total}', '{n} de {total}'],
@@ -1247,6 +1266,8 @@ export const texts = {
   ],
   'downloads.site.youtube': ['YouTube', 'YouTube'],
   'downloads.site.soundcloud': ['SoundCloud', 'SoundCloud'],
+  'downloads.site.spotify': ['Spotify', 'Spotify'],
+  'downloads.site.deezer': ['Deezer', 'Deezer'],
   'downloads.site.other': ['Another site', 'Otro sitio'],
   'downloads.again_at': ['Next attempt at {time}.', 'Próximo intento a las {time}.'],
   'downloads.state.queued': ['Waiting', 'En espera'],
@@ -1274,6 +1295,10 @@ export const texts = {
   'downloads.error.extractor': [
     'The site has changed. A newer version of yt-dlp may help.',
     'El sitio cambió. Una versión más nueva de yt-dlp puede ayudar.',
+  ],
+  'downloads.error.outdated': [
+    'Spotify or Deezer has changed. This needs a newer version of RustyCast.',
+    'Spotify o Deezer cambió. Hace falta una versión más nueva de RustyCast.',
   ],
   'downloads.error.no_match': [
     'No version was found that is certain to be this song.',
@@ -1439,6 +1464,14 @@ export const texts = {
   'error.download_extractor': [
     'The site has changed. A newer version of yt-dlp may help.',
     'El sitio cambió. Una versión más nueva de yt-dlp puede ayudar.',
+  ],
+  'error.download_outdated': [
+    'Spotify or Deezer has changed. This needs a newer version of RustyCast.',
+    'Spotify o Deezer cambió. Hace falta una versión más nueva de RustyCast.',
+  ],
+  'error.choice_link': [
+    'A link to one song or video on YouTube is needed',
+    'Hace falta un enlace a una canción o un vídeo de YouTube',
   ],
   'error.download_no_match': ['Nothing was found', 'No se encontró nada'],
   'error.download_damaged': [

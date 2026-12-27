@@ -1,25 +1,33 @@
 <script lang="ts">
   import { RotateCw, X } from '@lucide/svelte'
   import { api, ok, type S } from '../../lib/api'
-  import { dateTime, song, time } from '../../lib/format'
+  import { clock, dateTime, song, time } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
+  import Choice from './Choice.svelte'
   import Cover from '../../ui/Cover.svelte'
 
   let { download: d, done }: { download: S['Download']; done?: number } = $props()
 
   const over = $derived(!!d.finished_at)
+  const asks = $derived(d.state === 'needs_choice')
+  // Whatever was downloaded for it, somebody may know something better.
+  const open = $derived(
+    d.state === 'failed' && (d.song.source === 'spotify' || d.song.source === 'deezer'),
+  )
   const params = $derived({ params: { path: { download: d.id } } })
   let row = $state<HTMLElement>()
-  /** The row goes away afterwards, so whoever uses the keyboard goes on with the next one. */
-  async function act(
-    path: '/api/v1/downloads/{download}/cancel' | '/api/v1/downloads/{download}/retry',
-  ) {
-    if (!(await attempt(() => ok(api.POST(path, params))))) return
+  /** The row goes away, so whoever uses the keyboard goes on with the next one. */
+  function move() {
     if (!row?.contains(document.activeElement)) return
     const next = row.nextElementSibling ?? row.previousElementSibling
     const to = next?.querySelector<HTMLElement>('button')
     ;(to ?? document.querySelector<HTMLElement>('.tabs [aria-current]'))?.focus()
+  }
+  async function act(
+    path: '/api/v1/downloads/{download}/cancel' | '/api/v1/downloads/{download}/retry',
+  ) {
+    if (await attempt(() => ok(api.POST(path, params)))) move()
   }
 </script>
 
@@ -33,13 +41,15 @@
   />
   <div class="min-w-0 grow basis-40">
     <p class="truncate font-medium">{d.song.title || d.song.url}</p>
-    <p class="hint truncate">{d.song.artist || '–'}</p>
+    <p class="hint truncate">
+      {d.song.artist || '–'}{asks && d.song.duration ? ` · ${clock(d.song.duration)}` : ''}
+    </p>
     {#if d.error}
       <p class="text-sm {over ? 'text-bad' : 'text-soft'}">
-        {t(`downloads.error.${d.error}`)}
+        {asks ? t('downloads.asks') : t(`downloads.error.${d.error}`)}
         {#if !over && d.retry_at}{t('downloads.again_at', { time: time(d.retry_at) })}{/if}
       </p>
-      {#if d.message}
+      {#if d.message && !asks}
         <details>
           <summary class="hint">{t('module.details')}</summary>
           <p class="hint break-words" lang="en">{d.message}</p>
@@ -76,5 +86,13 @@
     >
       <RotateCw size={18} />
     </button>
+  {/if}
+  {#if asks}
+    <Choice download={d} onchosen={move} />
+  {:else if open}
+    <details class="basis-full">
+      <summary class="hint">{t('downloads.other')}</summary>
+      <Choice download={d} onchosen={move} />
+    </details>
   {/if}
 </li>

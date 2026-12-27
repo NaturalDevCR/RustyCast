@@ -22,6 +22,8 @@ pub enum FailureKind {
     Unavailable,
     /// yt-dlp does not understand the site any more.
     Extractor,
+    /// RustyCast does not understand Spotify or Deezer any more.
+    Outdated,
     /// Nothing on YouTube is certainly this song.
     NoMatch,
     /// Something is missing in the file.

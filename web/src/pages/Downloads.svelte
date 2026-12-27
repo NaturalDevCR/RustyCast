@@ -14,12 +14,13 @@
   const PAGE = 100
   /** The most that one request gives. */
   const MOST = 500
-  type View = 'queue' | 'history'
+  type View = 'queue' | 'choice' | 'history'
   const views: [View, string, Key][] = [
     ['queue', '/downloads', 'downloads.queue'],
+    ['choice', '/downloads/choice', 'downloads.choice'],
     ['history', '/downloads/history', 'downloads.history'],
   ]
-  const view = $derived<View>(route.path === '/downloads/history' ? 'history' : 'queue')
+  const view = $derived<View>(views.find(([, path]) => path === route.path)?.[0] ?? 'queue')
 
   let list = $state.raw<S['DownloadList'] | null>(null)
   let limit = $state(PAGE)
@@ -59,6 +60,7 @@
         if (wanted !== view) return
         list = answer
         shown = wanted
+        live.choices = answer.choices
       })
     } while (again)
     running = false
@@ -91,7 +93,7 @@
     // New ones come first in the history, and leave from the start of the queue. There, each batch is
     // only in one place.
     for (const g of found)
-      g.key = shown === 'queue' ? `${g.batch.id}` : `${g.batch.id} ${g.downloads.at(-1)!.id}`
+      g.key = shown === 'history' ? `${g.batch.id} ${g.downloads.at(-1)!.id}` : `${g.batch.id}`
     return found
   })
 
@@ -116,12 +118,15 @@
 
   const act = (path: '/api/v1/downloads/pause' | '/api/v1/downloads/resume') =>
     attempt(() => ok(api.POST(path)))
-  const batch = (id: number, what: 'cancel' | 'retry') =>
-    attempt(() =>
-      ok(
-        api.POST(`/api/v1/downloads/batches/{batch}/${what}`, { params: { path: { batch: id } } }),
-      ),
-    )
+  /** Only of this tab: the others of the group are not seen here. */
+  const cancel = (batch: number) => {
+    const params = { path: { batch }, query: { view } }
+    return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/cancel', { params })))
+  }
+  const retry = (batch: number) => {
+    const params = { path: { batch } }
+    return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/retry', { params })))
+  }
 </script>
 
 <header class="flex flex-wrap items-center justify-between gap-3">
@@ -190,6 +195,7 @@
     <a {href} aria-current={view === name ? 'page' : undefined}>
       {t(label)}
       {#if name === 'queue' && list?.queued}<span class="num tag">{list.queued}</span>{/if}
+      {#if name === 'choice' && list?.choices}<span class="num tag">{list.choices}</span>{/if}
     </a>
   {/each}
 </nav>
@@ -206,11 +212,11 @@
               : ''}
           </p>
         </div>
-        {#if view === 'queue'}
+        {#if view !== 'history'}
           <button
             class="btn"
             aria-label="{t('downloads.cancel_all')}: {g.batch.title}"
-            onclick={() => batch(g.batch.id, 'cancel')}
+            onclick={() => cancel(g.batch.id)}
           >
             {t('downloads.cancel_all')}
           </button>
@@ -218,7 +224,7 @@
           <button
             class="btn"
             aria-label="{t('downloads.retry_all')}: {g.batch.title}"
-            onclick={() => batch(g.batch.id, 'retry')}
+            onclick={() => retry(g.batch.id)}
           >
             {t('downloads.retry_all')}
           </button>

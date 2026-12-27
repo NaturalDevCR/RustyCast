@@ -139,6 +139,8 @@ Los enlaces de fuentes conocidas nunca se pasan tal como llegan. Se extrae el id
 
 ### Spotify
 
+> **Cambiado el 2026-12-27, en la fase 3:** el lector 1 no se hace, porque necesita usar una credencial de sesión de la web de Spotify contra una API interna. Solo existe el lector público, con hasta 100 canciones por lista. Ver el [plan de la fase 3](../plans/2026-12-27-downloader-phase-3-catalogues.md).
+
 Sin cuenta ni claves. Hay dos lectores independientes:
 
 1. **Completo:** la lista entera, por los accesos anónimos que usa la web de Spotify. No están documentados y pueden dejar de funcionar.
