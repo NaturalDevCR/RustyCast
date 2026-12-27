@@ -501,6 +501,26 @@ test('the module page answers where the administrator works', async ({ browser }
   await expect(view.getByRole('button', { name: /^Update: yt-dlp/ })).toBeEnabled()
   await expect(messages).toHaveCount(0)
 
+  // The message says whether YouTube was asked at all.
+  const memory = 'there is not enough memory: 414 MB have to be free, and there are 300 MB'
+  emit({ untested: memory, tools: [kept] })
+  await expect(view.getByText('YouTube could not be tested')).toBeVisible()
+  await expect(view.getByText('Cookies or another version')).toHaveCount(0)
+  await view.getByText('Details').click()
+  await expect(view.getByText(memory)).toBeVisible()
+  emit({ untested: null })
+  // A version that waits because of this says so, and so does the problem of its update.
+  await click('Update: yt-dlp')
+  await job({
+    tools: [{ ...kept, waiting: newer, untested: memory }],
+    problem: { code: 'memory', message: memory },
+  })
+  await expect(messages.getByText('There is too little memory')).toBeVisible()
+  await expect(view.getByText('too little memory to test it with YouTube')).toBeVisible()
+  await expect(view.getByText('YouTube did not work with it')).toHaveCount(0)
+  await dismiss()
+  emit({ tools: [kept], problem: null })
+
   // Twice clicked is once done, whether or not the answer has arrived in between.
   for (delay of [0, 500]) {
     sent.length = 0

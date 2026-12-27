@@ -405,7 +405,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Use the version that is waiting, although YouTube did not work with it. */
+        /** Use the version that is waiting, although YouTube did not work with it or was not asked. */
         post: operations["modules_activate"];
         delete?: never;
         options?: never;
@@ -2589,6 +2589,11 @@ export interface components {
             /** @description FFmpeg belongs to the system and is not updated here. */
             system_ffmpeg: boolean;
             tools: components["schemas"]["ToolStatus"][];
+            /**
+             * @description Why YouTube could not be asked at that test: too little memory. This says nothing about
+             *     YouTube.
+             */
+            untested?: string | null;
             work?: components["schemas"]["Work"] | null;
             /**
              * @description Why YouTube did not answer at the last test of the versions in use. This can have to do with
@@ -3534,6 +3539,8 @@ export interface components {
             active: components["schemas"]["Version"];
             previous?: components["schemas"]["Version"] | null;
             tool: components["schemas"]["Tool"];
+            /** @description Why YouTube could not be asked with the version that is waiting: too little memory. */
+            untested?: string | null;
             update?: components["schemas"]["Version"] | null;
             waiting?: components["schemas"]["Version"] | null;
         };

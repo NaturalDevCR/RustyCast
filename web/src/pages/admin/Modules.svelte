@@ -24,6 +24,10 @@
   let sending = $state(false)
   const m = $derived(live.module)
   const busy = $derived(sending || !!m?.busy)
+  /** What the last test of YouTube says about the versions in use, if it is not good. */
+  const youtube = $derived(
+    m?.untested ? t('module.untested') : m?.youtube ? t('module.youtube') : null,
+  )
   const problem = $derived.by(() => {
     if (!m?.problem) return null
     const key = `module.problem.${m.problem.code}`
@@ -238,7 +242,8 @@
                   {/if}
                 </p>
                 {#if x.waiting}
-                  <p class="hint">{t('module.waiting', { version: x.waiting.name })}</p>
+                  {const text = $derived(x.untested ? 'module.waiting_untested' : 'module.waiting')}
+                  <p class="hint">{t(text, { version: x.waiting.name })}</p>
                 {/if}
               </div>
               <div class="flex flex-wrap gap-2">
@@ -309,11 +314,11 @@
               <span class="hint">{t('module.checked', { time: dateTime(m.checked_at) })}</span>
             {/if}
           </div>
-          {#if m.youtube}
-            <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{t('module.youtube')}</p>
+          {#if youtube}
+            <p class="rounded-lg bg-warn-soft px-3 py-2 text-sm">{youtube}</p>
             <details>
               <summary class="hint">{t('module.details')}</summary>
-              <p class="hint break-words" lang="en">{m.youtube}</p>
+              <p class="hint break-words" lang="en">{m.untested ?? m.youtube}</p>
             </details>
           {/if}
         </div>

@@ -45,6 +45,8 @@ struct Stored {
     checked_at: Option<i64>,
     /// Why YouTube did not answer at the last test of the versions in use.
     youtube: Option<String>,
+    /// Why there was no such test: too little memory.
+    untested: Option<String>,
     cookies: StoredCookies,
 }
 
@@ -52,7 +54,7 @@ struct Stored {
 struct StoredTool {
     active: Version,
     previous: Option<Kept>,
-    /// Installed, but YouTube did not work with it.
+    /// Installed, but YouTube did not work with it, or there was too little memory to find out.
     waiting: Option<Kept>,
     latest: Option<Version>,
 }
@@ -64,6 +66,8 @@ struct Kept {
     /// Why YouTube did not answer at its last test. Only known for yt-dlp and with the QuickJS in
     /// use.
     youtube: Option<String>,
+    /// Why there was no such test. This stays with another QuickJS: there is still none.
+    untested: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -105,6 +109,9 @@ pub struct ModuleStatus {
     /// Why YouTube did not answer at the last test of the versions in use. This can have to do with
     /// the address of the server.
     pub youtube: Option<String>,
+    /// Why YouTube could not be asked at that test: too little memory. This says nothing about
+    /// YouTube.
+    pub untested: Option<String>,
     /// FFmpeg belongs to the system and is not updated here.
     pub system_ffmpeg: bool,
     pub cookies: CookieStatus,
@@ -115,8 +122,10 @@ pub struct ToolStatus {
     pub tool: Tool,
     pub active: Version,
     pub previous: Option<Version>,
-    /// Installed, but not in use because YouTube did not work with it.
+    /// Installed, but not in use because YouTube did not work with it, or could not be asked.
     pub waiting: Option<Version>,
+    /// Why YouTube could not be asked with the version that is waiting: too little memory.
+    pub untested: Option<String>,
     /// Set if there is something newer.
     pub update: Option<Version>,
 }
@@ -214,21 +223,29 @@ impl Stored {
     fn switch(&mut self, tool: Tool, to: Kept) {
         let Some(t) = self.tools.get_mut(&tool) else { return };
         let version = std::mem::replace(&mut t.active, to.version);
-        t.previous = Some(Kept { version, youtube: None });
-        match tool {
-            Tool::YtDlp => {
-                let youtube = std::mem::replace(&mut self.youtube, to.youtube);
-                t.previous.iter_mut().for_each(|k| k.youtube.clone_from(&youtube));
+        let mut before = Kept { version, youtube: None, untested: None };
+        if tool == Tool::YtDlp {
+            before.youtube = std::mem::replace(&mut self.youtube, to.youtube);
+            before.untested = std::mem::replace(&mut self.untested, to.untested);
+            t.previous = Some(before);
+        } else {
+            t.previous = Some(before);
+            if tool == Tool::Quickjs {
+                self.forget_youtube();
+                self.untested = to.untested;
             }
-            Tool::Quickjs => self.forget_youtube(),
-            Tool::Ffmpeg => {}
         }
+    }
+
+    /// Remembers how the test of YouTube ended with the versions in use.
+    fn tested(&mut self, refused: Option<&ToolError>) {
+        (self.youtube, self.untested) = why(refused);
     }
 
     /// With another QuickJS, the test of YouTube could end differently for every version of yt-dlp.
     /// FFmpeg has no part in it.
     fn forget_youtube(&mut self) {
-        self.youtube = None;
+        self.tested(None);
         for t in self.tools.values_mut() {
             t.previous.iter_mut().chain(&mut t.waiting).for_each(|k| k.youtube = None);
         }
@@ -248,7 +265,8 @@ impl Module {
             Stored { installed: true, ..Stored::default() }
         });
         Self {
-            tools: Tools::new(folder.join("tools"), config.releases.clone(), None, unpacker),
+            tools: Tools::new(folder.join("tools"), config.releases.clone(), None, unpacker)
+                .with_memory(config.memory.clone()),
             cookies: Cookies::new(folder.join("cookies.txt")),
             modules,
             folder,
@@ -312,16 +330,17 @@ impl Module {
     fn view(&self, s: &State) -> ModuleStatus {
         let stored = &s.stored;
         let there = |tool, kept: &Option<Kept>| {
-            let version = kept.as_ref().map(|k| k.version.clone());
-            version.filter(|v| self.tools.has(tool, &v.name))
+            kept.clone().filter(|k| self.tools.has(tool, &k.version.name))
         };
         let tools = self.tools.needed().into_iter().filter_map(|tool| {
             let t = stored.tools.get(&tool)?;
+            let waiting = there(tool, &t.waiting);
             Some(ToolStatus {
                 tool,
                 active: t.active.clone(),
-                previous: there(tool, &t.previous),
-                waiting: there(tool, &t.waiting),
+                previous: there(tool, &t.previous).map(|k| k.version),
+                untested: waiting.as_ref().and_then(|k| k.untested.clone()),
+                waiting: waiting.map(|k| k.version),
                 update: t.latest.clone().filter(|latest| is_news(tool, &t.active, latest)),
             })
         });
@@ -342,6 +361,7 @@ impl Module {
             tools: tools.collect(),
             checked_at: stored.checked_at,
             youtube: stored.youtube.clone(),
+            untested: stored.untested.clone(),
             system_ffmpeg: self.tools.system_ffmpeg(),
             cookies,
         }
@@ -402,6 +422,17 @@ fn try_lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     }
 }
 
+/// Why YouTube did not work, and why it was not even asked. At most one of them.
+fn why(refused: Option<&ToolError>) -> (Option<String>, Option<String>) {
+    match refused {
+        None => (None, None),
+        Some(e @ ToolError::Memory(_)) => (None, Some(e.to_string())),
+        // Without what is the same every time.
+        Some(ToolError::Test(why)) => (Some(why.clone()), None),
+        Some(e) => (Some(e.to_string()), None),
+    }
+}
+
 fn is_news(tool: Tool, active: &Version, latest: &Version) -> bool {
     // FFmpeg is built almost every day.
     let wait = if tool == Tool::Ffmpeg { 90 * DAY } else { 0 };
@@ -455,8 +486,7 @@ pub fn rollback(app: &App, tool: Tool) -> ApiResult<()> {
     use_kept(app, tool, |t| &mut t.previous)
 }
 
-/// Uses a version although YouTube did not work with it. Touches the disk and the database, so not
-/// for async workers.
+/// Uses the version that is waiting. Touches the disk and the database, so not for async workers.
 pub fn accept(app: &App, tool: Tool) -> ApiResult<()> {
     use_kept(app, tool, |t| &mut t.waiting)
 }
@@ -567,7 +597,7 @@ mod tests {
         let mut s = Stored { youtube: Some("old".into()), ..Stored::default() };
         s.tools.insert(Tool::YtDlp, StoredTool::new(version("1", 0)));
         s.tools.insert(Tool::Ffmpeg, StoredTool::new(version("1", 0)));
-        s.switch(Tool::YtDlp, Kept { version: version("2", 1), youtube: None });
+        s.switch(Tool::YtDlp, Kept { version: version("2", 1), youtube: None, untested: None });
         assert_eq!(s.youtube, None);
         let t = &s.tools[&Tool::YtDlp];
         let before = t.previous.clone().unwrap();
@@ -575,13 +605,16 @@ mod tests {
         s.switch(Tool::YtDlp, before);
         assert_eq!(s.youtube.as_deref(), Some("old"));
         // It has no part in the test.
-        s.switch(Tool::Ffmpeg, Kept { version: version("2", 1), youtube: None });
+        s.switch(Tool::Ffmpeg, Kept { version: version("2", 1), youtube: None, untested: None });
         assert_eq!(s.youtube.as_deref(), Some("old"));
         // Another QuickJS could give another result, with every version of yt-dlp.
         s.tools.insert(Tool::Quickjs, StoredTool::new(version("1", 0)));
         s.tools.get_mut(&Tool::YtDlp).unwrap().previous.as_mut().unwrap().youtube =
             Some("other".into());
-        s.switch(Tool::Quickjs, Kept { version: version("2", 1), youtube: Some("x".into()) });
+        s.switch(
+            Tool::Quickjs,
+            Kept { version: version("2", 1), youtube: Some("x".into()), untested: None },
+        );
         assert_eq!(s.youtube, None);
         assert_eq!(s.tools[&Tool::YtDlp].previous.as_ref().unwrap().youtube, None);
         assert_eq!(s.tools[&Tool::Quickjs].previous.as_ref().unwrap().youtube, None);

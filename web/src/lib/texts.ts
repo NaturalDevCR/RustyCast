@@ -988,6 +988,10 @@ export const texts = {
     '{version} is installed, but YouTube did not work with it.',
     '{version} está instalada, pero YouTube no funcionó con ella.',
   ],
+  'module.waiting_untested': [
+    '{version} is installed but not in use: there was too little memory to test it with YouTube.',
+    '{version} está instalada pero no en uso: faltó memoria para probarla con YouTube.',
+  ],
   'module.activate': ['Use {version} anyway', 'Usar {version} de todas formas'],
   'module.rollback': ['Return to {version}', 'Volver a {version}'],
   'module.system_ffmpeg': [
@@ -1006,6 +1010,10 @@ export const texts = {
   'module.youtube': [
     'YouTube did not answer at the last test. Cookies or another version can help.',
     'YouTube no respondió en la última prueba. Pueden ayudar las cookies u otra versión.',
+  ],
+  'module.untested': [
+    'YouTube could not be tested: there was too little memory.',
+    'No se pudo probar YouTube: faltó memoria.',
   ],
   'module.details': ['Details', 'Detalles'],
   'module.no_news': ['No new versions', 'No hay versiones nuevas'],
@@ -1029,6 +1037,7 @@ export const texts = {
     'The system stopped a program, perhaps because there is too little memory',
     'El sistema detuvo un programa, quizá porque falta memoria',
   ],
+  'module.problem.memory': ['There is too little memory', 'Falta memoria'],
   'module.problem.unsupported': [
     'There are no tools for this platform',
     'No hay herramientas para esta plataforma',

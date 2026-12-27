@@ -11,7 +11,12 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group, setpriority_pgrp};
 
-const STEP: Duration = Duration::from_millis(100);
+use crate::memory::{Memory, ended_with};
+
+/// How often to look at the program and at the memory that is left. See [`KEEP`].
+///
+/// [`KEEP`]: crate::memory::KEEP
+const STEP: Duration = Duration::from_millis(50);
 /// How long to wait for more output after the end of the program.
 const GRACE: Duration = Duration::from_secs(2);
 const CHUNK: usize = 64 << 10;
@@ -43,6 +48,9 @@ pub enum ProcessError {
     /// With SIGKILL, usually by the kernel when there is not enough memory.
     #[error("the system stopped it, perhaps because there is not enough memory")]
     Killed,
+    /// Ended here, with this many bytes left, before the radio suffers.
+    #[error("{}", ended_with(*.0))]
+    Memory(u64),
     #[error("cancelled")]
     Cancelled,
     #[error("it wrote too much")]
@@ -199,7 +207,7 @@ fn text(bytes: Vec<u8>) -> String {
 
 fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
     // Another thread that starts a program right now can hold a file open that was just written.
-    for _ in 0..20 {
+    for _ in 0..40 {
         match command.spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                 std::thread::sleep(STEP)
@@ -210,17 +218,23 @@ fn spawn(command: &mut Command) -> Result<Child, ProcessError> {
     command.spawn().map_err(ProcessError::Start)
 }
 
-/// Waits for the end. `on_line` receives each line of the standard output without its end.
+/// Waits for the end. `on_line` receives each line of the standard output without its end. Nobody
+/// looks at the memory while it works, so it must not take long.
 ///
-/// Nothing is started if `cancelled` says so already.
+/// Nothing is started if `cancelled` says so already, or if there is too little memory. The program
+/// ends when there is too little left.
 pub fn run(
     mut command: Command,
     limits: Limits,
+    memory: &Memory,
     cancelled: Cancelled,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Output, ProcessError> {
     if cancelled() {
         return Err(ProcessError::Cancelled);
+    }
+    if let Some(left) = memory.short() {
+        return Err(ProcessError::Memory(left));
     }
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut group = Group { child: spawn(&mut command)?, reaped: false };
@@ -232,6 +246,7 @@ pub fn run(
 
     let start = Instant::now();
     let mut heard = start;
+    let mut looked = start;
     let mut stdout = Stdout::default();
     let mut stderr = Vec::new();
     // The result of the program, and when it was seen.
@@ -279,6 +294,13 @@ pub fn run(
             None if start.elapsed() > limits.total || heard.elapsed() > limits.silence => {
                 return Err(ProcessError::TimedOut);
             }
+            // Not for every chunk of a program that writes much.
+            None if looked.elapsed() >= STEP => {
+                if let Some(left) = memory.short() {
+                    return Err(ProcessError::Memory(left));
+                }
+                looked = Instant::now();
+            }
             None => {}
         }
     }
@@ -287,12 +309,23 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::set_memory;
     use rustix::process::{kill_process, test_kill_process};
     use std::panic::AssertUnwindSafe;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const LIMITS: Limits =
         Limits { total: Duration::from_secs(20), silence: Duration::from_secs(20) };
+
+    /// On a machine that does not say how much memory is left.
+    fn run(
+        command: Command,
+        limits: Limits,
+        cancelled: Cancelled,
+        on_line: &mut dyn FnMut(&str),
+    ) -> Result<Output, ProcessError> {
+        super::run(command, limits, &Memory::at(Path::new("/not/there")), cancelled, on_line)
+    }
 
     fn sh(script: &str) -> Command {
         sh_in(&std::env::temp_dir(), script)
@@ -359,6 +392,31 @@ mod tests {
         };
         assert!(matches!(end("KILL"), ProcessError::Killed));
         assert!(matches!(end("SEGV"), ProcessError::Failed { code: None, .. }));
+    }
+
+    /// The script takes the memory away by writing the file that tells how much is left.
+    #[test]
+    fn a_program_ends_before_it_takes_the_last_memory() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let memory = set_memory(root, 1000);
+        let run =
+            |script: &str| super::run(sh_in(root, script), LIMITS, &memory, &|| false, &mut |_| {});
+        run("echo ran > ran").unwrap();
+        std::fs::remove_file(root.join("ran")).unwrap();
+        let start = Instant::now();
+        // It also writes all the time, which must not keep anybody from looking.
+        let script = format!(
+            "{LEAVE_ONE}; echo 'MemAvailable: 40960 kB' > proc/meminfo; while :; do echo x; done"
+        );
+        let e = run(&script).unwrap_err();
+        assert!(matches!(e, ProcessError::Memory(left) if left == 40 << 20), "{e:?}");
+        assert_eq!(e.to_string(), "only 40 MB were left, and the radio needs 64 MB");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        assert_gone(&root.join("pid"));
+        // Nor does another one start.
+        assert!(matches!(run("echo ran > ran"), Err(ProcessError::Memory(_))));
+        assert!(!root.join("ran").exists());
     }
 
     #[test]

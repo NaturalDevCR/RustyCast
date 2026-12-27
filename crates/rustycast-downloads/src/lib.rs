@@ -7,6 +7,7 @@ pub mod cookies;
 #[cfg(feature = "fake")]
 #[doc(hidden)]
 pub mod fake;
+pub mod memory;
 pub mod process;
 pub mod release;
 pub mod tools;
@@ -30,6 +31,8 @@ pub enum ToolError {
     TimedOut,
     #[error("the system stopped a program, perhaps because there is not enough memory")]
     Killed,
+    #[error("there is not enough memory: {0}")]
+    Memory(String),
     #[error("this platform is not supported")]
     Unsupported,
     #[error("cancelled")]
@@ -50,6 +53,7 @@ impl ToolError {
             Self::Test(_) => "test",
             Self::TimedOut => "timeout",
             Self::Killed => "killed",
+            Self::Memory(_) => "memory",
             Self::Unsupported => "unsupported",
             Self::Cancelled => "cancelled",
             Self::Io(_) => "io",
@@ -83,6 +87,7 @@ impl From<process::ProcessError> for ToolError {
             P::Cancelled => Self::Cancelled,
             P::TimedOut => Self::TimedOut,
             P::Killed => Self::Killed,
+            P::Memory(left) => Self::Memory(memory::ended_with(left)),
             e => Self::Test(e.to_string()),
         }
     }

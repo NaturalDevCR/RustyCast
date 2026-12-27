@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use rustycast_downloads::ToolError;
-use rustycast_downloads::fake::Fake;
+use rustycast_downloads::fake::{Fake, set_memory};
 use rustycast_downloads::tools::{Channel, Tool};
 use rustycast_server::app::{App, Event};
 use rustycast_server::config::Config;
@@ -39,7 +39,10 @@ fn open(dir: &Path, fake: &Fake) -> Arc<App> {
 
 fn open_at(dir: &Path, url: String) -> Arc<App> {
     let env = |name: &str| (name == "RUSTYCAST_RELEASES_URL").then(|| url.clone());
-    App::new(Config::load(dir, env).unwrap()).unwrap()
+    let mut config = Config::load(dir, env).unwrap();
+    // Not that of this computer. See `Server::memory`.
+    config.memory = set_memory(&dir.join("machine"), 1000);
+    App::new(config).unwrap()
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -102,6 +105,11 @@ impl Server {
 
     fn folder(&self) -> PathBuf {
         self.dir.path().join("modules/downloader")
+    }
+
+    /// From now on, this many megabytes are left.
+    fn memory(&self, left: u64) {
+        set_memory(&self.dir.path().join("machine"), left);
     }
 
     fn versions(&self) -> Vec<String> {
@@ -625,6 +633,63 @@ fn problems_of_the_machine_are_not_damage() {
     assert_eq!(s.versions(), [OLD]);
     s.fake.set(|b| b.huge = false);
     assert_eq!((s.run(Job::Install).state, s.problem()), (ModuleState::Ready, None));
+}
+
+#[test]
+fn too_little_memory_for_youtube_is_no_failure() {
+    let s = Server::new();
+    s.memory(300);
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, None));
+    assert_eq!(status.youtube, None, "YouTube was not asked");
+    let why = "there is not enough memory: 414 MB have to be free, and there are 300 MB";
+    assert_eq!(status.untested.as_deref(), Some(why));
+    // It is remembered, and a repair finds the same.
+    let s = s.restart();
+    assert_eq!(s.status().untested.as_deref(), Some(why));
+    s.memory(300);
+    let status = s.run(Job::Install);
+    assert_eq!((s.problem(), status.untested.as_deref()), (None, Some(why)));
+}
+
+#[test]
+fn an_update_that_could_not_be_tested_waits() {
+    let s = Server::installed();
+    s.memory(300);
+    s.fake.set(|b| b.yt_dlp = NEW.into());
+    let status = s.run(Job::Update(Tool::YtDlp));
+    // The version in use is known to work. The new one stays on the disk.
+    assert_eq!(three(&status), [Some(OLD), None, Some(NEW)]);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, Some("memory")));
+    assert!(yt_dlp(&status).untested.as_ref().unwrap().contains("300 MB"));
+    assert_eq!((&status.youtube, &status.untested), (&None, &None), "that is the one in use");
+
+    // An administrator can use it all the same, and then it is this one that is not tested.
+    accept(&s.app, Tool::YtDlp).unwrap();
+    let status = s.status();
+    assert_eq!(three(&status), [Some(NEW), Some(OLD), None]);
+    assert!(status.untested.is_some() && yt_dlp(&status).untested.is_none());
+    rollback(&s.app, Tool::YtDlp).unwrap();
+    assert_eq!(s.status().untested, None);
+
+    // With memory, another attempt needs no download.
+    s.memory(1000);
+    let requests = s.fake.requests();
+    let status = s.run(Job::Update(Tool::YtDlp));
+    assert_eq!((three(&status), s.problem()), ([Some(NEW), Some(OLD), None], None));
+    assert_eq!((status.untested, s.fake.requests()), (None, requests + 1));
+}
+
+#[test]
+fn memory_that_runs_out_damages_nothing() {
+    let s = Server::installed();
+    s.memory(40);
+    s.recover();
+    assert_eq!((s.status().state, s.problem()), (ModuleState::Ready, None));
+    let requests = s.fake.requests();
+    let status = s.run(Job::Install);
+    assert_eq!((status.state, s.problem()), (ModuleState::Ready, Some("memory")));
+    assert_eq!((s.versions(), s.fake.requests()), (vec![OLD.to_owned()], requests));
 }
 
 #[test]

@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,11 +11,24 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 
+use crate::memory::Memory;
+
 const STABLE: &str = "2026.12.12";
 const NIGHTLY: &str = "2026.12.22.232701";
 /// The newest build of FFmpeg that has a date in its name.
 const DATED: &str = "autobuild-2026-12-12-18-48";
 const QUICKJS: &str = "v0.11.0";
+
+/// What yt-dlp warned when the kernel had ended QuickJS, on 2026-12-26.
+pub const QUICKJS_KILLED: &str = "[youtube] [jsc] Error solving n challenge request using \"quickjs\" provider: Error running QuickJS process (returncode: -9).";
+
+/// A machine that has this many megabytes left. A script can change `proc/meminfo` in this folder.
+pub fn set_memory(root: &Path, left: u64) -> Memory {
+    std::fs::create_dir_all(root.join("proc")).unwrap();
+    let text = format!("MemAvailable: {} kB\n", left << 10);
+    std::fs::write(root.join("proc/meminfo"), text).unwrap();
+    Memory::at(root)
+}
 
 /// How the releases and the programs inside them behave. Applies to each request as it arrives.
 #[derive(Clone, Debug)]

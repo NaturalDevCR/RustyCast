@@ -96,7 +96,7 @@ async fn update(State(app): State<Arc<App>>, auth: Auth, Path(tool): Path<Tool>)
     begin(app, auth, Job::Update(tool), "module.update").await
 }
 
-/// Use the version that is waiting, although YouTube did not work with it.
+/// Use the version that is waiting, although YouTube did not work with it or was not asked.
 #[utoipa::path(post, path = "/modules/downloader/tools/{tool}/activate", tag = "modules",
     params(("tool" = Tool, Path)), responses((status = OK, body = ModuleStatus)))]
 async fn activate(State(app): State<Arc<App>>, auth: Auth, Path(tool): Path<Tool>) -> Now {

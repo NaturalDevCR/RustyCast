@@ -15,7 +15,7 @@ use rustycast_store::{StoreError, now};
 
 use super::{
     CookieState, DAY, Job, Kept, Problem, Stored, StoredTool, Version, Work, announce, busy,
-    not_installed, remember,
+    not_installed, remember, why,
 };
 use crate::app::{App, lock};
 use crate::error::{ApiError, ApiResult};
@@ -147,7 +147,12 @@ fn try_youtube(app: &App, set: &Toolbox) -> Result<Option<ToolError>, ToolError>
     match check::youtube(set, &|| app.is_stopping()) {
         Ok(()) => Ok(None),
         Err(ToolError::Cancelled) => Err(ToolError::Cancelled),
-        Err(e) => Ok(Some(e)),
+        Err(e) => {
+            if let ToolError::Memory(_) = e {
+                tracing::warn!("YouTube could not be tested: {e}");
+            }
+            Ok(Some(e))
+        }
     }
 }
 
@@ -243,7 +248,7 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
                 continue;
             }
             match tool {
-                Tool::YtDlp => s.youtube = None,
+                Tool::YtDlp => s.tested(None),
                 Tool::Quickjs => s.forget_youtube(),
                 Tool::Ffmpeg => {}
             }
@@ -261,21 +266,13 @@ fn install_tools(app: &App) -> Result<(), ToolError> {
             }
         }
         if let Ok(refused) = youtube {
-            s.youtube = refused.as_ref().map(reason);
+            s.tested(refused.as_ref());
         }
     })
     .map_err(not_saved)?;
     lock(&module.state).broken = false;
     needed.into_iter().for_each(|tool| module.keep_known(tool));
     Ok(())
-}
-
-/// The explanation without what is the same every time.
-fn reason(e: &ToolError) -> String {
-    match e {
-        ToolError::Test(why) => why.clone(),
-        e => e.to_string(),
-    }
 }
 
 /// Leaves versions on the disk that are not remembered.
@@ -306,12 +303,15 @@ fn update(app: &App, tool: Tool) -> Result<(), ToolError> {
     let Some(e) = refused else {
         return remember(app, |s| {
             known(s, &|t| t.waiting = None);
-            s.switch(tool, Kept { version: new, youtube: None });
+            s.switch(tool, Kept { version: new, youtube: None, untested: None });
         })
         .map_err(not_saved);
     };
-    let youtube = (tool == Tool::YtDlp).then(|| reason(&e));
-    let waiting = Kept { version: new.clone(), youtube };
+    // Without a test, the one in use stays too: that one is known to work. The new one waits, so
+    // that another attempt needs no download, and an administrator can decide.
+    let (youtube, untested) = why(Some(&e));
+    let youtube = youtube.filter(|_| tool == Tool::YtDlp);
+    let waiting = Kept { version: new.clone(), youtube, untested };
     remember(app, |s| {
         known(s, &|t| {
             // It can be the one before, after returning to an older one.

@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use rustycast_downloads::memory::Memory;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +19,8 @@ pub struct Config {
     /// This program, if it can be run as `rustycast unpack`. Without it, the server itself unpacks
     /// archives, which can take 256 MB of memory.
     pub unpacker: Option<PathBuf>,
+    /// Tells how much memory is left for the tools for downloads. Tests have their own.
+    pub memory: Memory,
 }
 
 #[derive(Default, Deserialize)]
@@ -67,6 +70,7 @@ impl Config {
             releases: variable(&env, "RUSTYCAST_RELEASES_URL")?
                 .unwrap_or_else(|| "https://api.github.com".to_owned()),
             unpacker: None,
+            memory: Memory::system(),
         })
     }
 

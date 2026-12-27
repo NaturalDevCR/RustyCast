@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rustycast_downloads::ToolError;
 use rustycast_downloads::check;
 use rustycast_downloads::cookies::{Cookies, Site};
-use rustycast_downloads::fake::Fake;
+use rustycast_downloads::fake::{Fake, QUICKJS_KILLED, set_memory};
 use rustycast_downloads::release::{Asset, Release, fetch, latest};
 use rustycast_downloads::tools::{Channel, Tool, Toolbox, Tools};
 use sha2::{Digest, Sha256};
@@ -481,13 +481,17 @@ fn the_unpacker_tells_why_it_failed() {
         script(&unpacker, body, 0o755);
         t.install(Tool::YtDlp, &release, &|| false, &mut |_, _| {}).unwrap_err()
     };
-    for signal in ["KILL", "SEGV"] {
-        let e = why(&format!("kill -{signal} $$"));
-        assert!(
-            matches!(&e, ToolError::Archive(w) if w.contains("perhaps") && w.contains("memory")),
-            "{e}"
-        );
+    // Without memory, Rust says so and ends itself with a signal.
+    let aborted = "echo 'memory allocation of 268435456 bytes failed' >&2; kill -ABRT $$";
+    for body in ["kill -KILL $$", aborted] {
+        let e = why(body);
+        assert!(e.code() == "memory" && !e.is_damage(), "{body}: {e}");
     }
+    let e = why("kill -SEGV $$");
+    assert!(
+        matches!(&e, ToolError::Archive(w) if w.contains("perhaps") && w.contains("memory")),
+        "{e}"
+    );
     let e = why("echo 'the disk is full' >&2; exit 1");
     assert!(matches!(e, ToolError::DiskFull), "{e}");
     let e = why("echo noise >&2; echo 'the archive is not as expected: bad entry' >&2; exit 1");
@@ -773,7 +777,83 @@ fn youtube_needs_quickjs() {
         let e = check(&format!("2026.12.2{i}"), warning).unwrap_err();
         assert!(matches!(&e, ToolError::Test(w) if w.contains("QuickJS")), "{warning}: {e}");
     }
+    // What yt-dlp really writes when a signal has ended QuickJS.
+    let e = check("2026.12.24", QUICKJS_KILLED).unwrap_err();
+    assert_eq!(e.code(), "memory", "{e}");
     check("2026.12.29", "[youtube] x: Some formats are missing for another reason").unwrap();
+}
+
+/// Nothing that has to do with memory speaks against a tool or against YouTube.
+#[test]
+fn too_little_memory_is_told_before_it_hurts() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let memory = |left| set_memory(dir.path(), left);
+    let system = system_ffmpeg(dir.path(), 0o755);
+    let t = Tools::new(dir.path().join("tools"), fake.url(), Some(system.into()), None)
+        .with_memory(memory(1000));
+    let (yt_dlp, quickjs) = (install(&t, Tool::YtDlp).version, install(&t, Tool::Quickjs).version);
+    let version = |x| Some(if x == Tool::YtDlp { yt_dlp.clone() } else { quickjs.clone() });
+    let set = t.toolbox(&version).unwrap();
+
+    // Enough for all that the tools need, except for YouTube.
+    memory(413);
+    let e = check::youtube(&set, &|| false).unwrap_err();
+    let text = "there is not enough memory: 414 MB have to be free, and there are 413 MB";
+    assert_eq!((e.code(), e.to_string().as_str()), ("memory", text));
+    check::basic(Tool::YtDlp, &set, &|| false).unwrap();
+    memory(414);
+    check::youtube(&set, &|| false).unwrap();
+
+    // It was enough at the start.
+    let file = dir.path().join("proc/meminfo");
+    let take = format!("echo 'MemAvailable: 1024 kB' > {}; sleep 60", file.display());
+    script(&set.yt_dlp, &take, 0o755);
+    let start = Instant::now();
+    for youtube in [true, false] {
+        memory(1000);
+        let result = if youtube {
+            check::youtube(&set, &|| false)
+        } else {
+            check::basic(Tool::YtDlp, &set, &|| false)
+        };
+        let e = result.unwrap_err();
+        assert!(e.code() == "memory" && !e.is_damage(), "{e:?}");
+    }
+    assert!(start.elapsed() < Duration::from_secs(10));
+
+    // The kernel was faster.
+    memory(1000);
+    script(&set.yt_dlp, "kill -KILL $$", 0o755);
+    assert_eq!(check::youtube(&set, &|| false).unwrap_err().code(), "memory");
+    // yt-dlp can also give up after it has lost QuickJS.
+    script(&set.yt_dlp, &format!("echo 'WARNING: {QUICKJS_KILLED}' >&2; exit 1"), 0o755);
+    assert_eq!(check::youtube(&set, &|| false).unwrap_err().code(), "memory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ffmpeg_is_not_even_downloaded_without_memory() {
+    let fake = Fake::start("127.0.0.1:0");
+    let dir = tempfile::tempdir().unwrap();
+    let t = tools(&fake, dir.path()).with_memory(set_memory(dir.path(), 320));
+    let release = t.latest(Tool::Ffmpeg, Channel::Stable, &|| false).unwrap();
+    let requests = fake.requests();
+    for result in [
+        t.room_for(Tool::Ffmpeg, &release),
+        t.install(Tool::Ffmpeg, &release, &|| false, &mut |_, _| {}),
+    ] {
+        assert_eq!(result.unwrap_err().code(), "memory");
+    }
+    assert_eq!(fake.requests(), requests);
+    // Something else takes it during the download.
+    set_memory(dir.path(), 321);
+    let mut less = |_, _| drop(set_memory(dir.path(), 300));
+    let e = t.install(Tool::Ffmpeg, &release, &|| false, &mut less).unwrap_err();
+    assert!(e.code() == "memory" && fake.requests() > requests, "{e}");
+    assert_eq!(inside(&dir.path().join("tools/ffmpeg")), [""; 0]);
+    // The others are small.
+    install(&t, Tool::YtDlp);
 }
 
 #[test]

@@ -12,6 +12,7 @@ use utoipa::ToSchema;
 
 use crate::ToolError;
 use crate::archive::unpack;
+use crate::memory::{Memory, UNPACK_FFMPEG};
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
 use crate::release::{self, Asset, Release, fetch, is_version};
 
@@ -52,6 +53,7 @@ pub struct Toolbox {
     pub ffprobe: PathBuf,
     pub quickjs: PathBuf,
     pub home: PathBuf,
+    pub memory: Memory,
 }
 
 pub struct Tools {
@@ -59,6 +61,7 @@ pub struct Tools {
     origin: String,
     system: Option<PathBuf>,
     unpacker: Option<PathBuf>,
+    memory: Memory,
     /// Held while the folder is changed: installations share the one that they work in, and
     /// nothing may be deleted under them.
     busy: Mutex<()>,
@@ -207,12 +210,20 @@ fn unpacking_failed(e: ProcessError) -> ToolError {
                 ToolError::Io(std::io::Error::other(line))
             }
         }
-        // A signal ended it. A library can also react to a lack of memory with one of its own.
-        ProcessError::Killed | ProcessError::Failed { code: None, .. } => ToolError::Archive(
+        ProcessError::Killed => ToolError::Memory("the system stopped the unpacking".into()),
+        // Rust says this before it ends the program with a signal.
+        ProcessError::Failed { code: None, stderr } if stderr.contains("memory allocation of") => {
+            ToolError::Memory("unpacking needs more".into())
+        }
+        // Another signal. A library can also react to a lack of memory with one of its own.
+        ProcessError::Failed { code: None, .. } => ToolError::Archive(
             "unpacking was stopped, perhaps because there is not enough memory".into(),
         ),
         ProcessError::Failed { .. } => ToolError::Archive(format!("the unpacker failed: {e}")),
-        ProcessError::Start(_) | ProcessError::Wait(_) | ProcessError::Cancelled => e.into(),
+        ProcessError::Start(_)
+        | ProcessError::Wait(_)
+        | ProcessError::Memory(_)
+        | ProcessError::Cancelled => e.into(),
         e => ToolError::Archive(e.to_string()),
     }
 }
@@ -249,8 +260,13 @@ impl Tools {
     ) -> Self {
         let path = path.or_else(|| std::env::var_os("PATH")).unwrap_or_default();
         let (system, root) = (find_ffmpeg(&path), absolute(root));
-        let unpacker = unpacker.map(absolute);
-        Self { system, root, origin, unpacker, busy: Mutex::new(()) }
+        let (unpacker, memory) = (unpacker.map(absolute), Memory::system());
+        Self { system, root, origin, unpacker, memory, busy: Mutex::new(()) }
+    }
+
+    /// Looks at the memory somewhere else than on this machine.
+    pub fn with_memory(self, memory: Memory) -> Self {
+        Self { memory, ..self }
     }
 
     /// The folder of a version. A version is only ever one name, so this stays inside the folder of
@@ -305,9 +321,10 @@ impl Tools {
         result
     }
 
-    /// Whether there is enough space to install a release. What could be deleted for it does not
-    /// count.
+    /// Whether there is enough space and memory to install a release. Space that could be made by
+    /// deleting something does not count.
     pub fn room_for(&self, tool: Tool, release: &Release) -> Result<(), ToolError> {
+        self.enough_memory(tool)?;
         self.room(find_asset(tool, release)?)
     }
 
@@ -320,6 +337,11 @@ impl Tools {
         Ok(())
     }
 
+    /// Whether there is enough to unpack a tool. The others need next to nothing.
+    fn enough_memory(&self, tool: Tool) -> Result<(), ToolError> {
+        if tool == Tool::Ffmpeg { self.memory.need(UNPACK_FFMPEG) } else { Ok(()) }
+    }
+
     fn build(
         &self,
         tool: Tool,
@@ -329,6 +351,7 @@ impl Tools {
         cancelled: Cancelled,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), ToolError> {
+        self.enough_memory(tool)?;
         self.room(asset)?;
         let (_, program) = tool.asset().ok_or(ToolError::Unsupported)?;
         let file = work.join(&asset.name);
@@ -336,15 +359,17 @@ impl Tools {
         // Unpacking in this process cannot be interrupted, so it is asked before and after.
         let go_on = || if cancelled() { Err(ToolError::Cancelled) } else { Ok(()) };
         go_on()?;
+        // The download took a while.
+        self.enough_memory(tool)?;
         let out = work.join("out");
         if !asset.name.contains('.') {
             std::fs::create_dir(&out)?;
             std::fs::rename(&file, out.join(program))?;
         } else if let Some(unpacker) = &self.unpacker {
-            // FFmpeg needs 256 MB of memory to unpack. The kernel may end this process, not the radio.
+            // FFmpeg needs 256 MB of memory to unpack. This process may be ended, not the radio.
             let mut c = command(unpacker, work);
             c.arg("unpack").arg(&file).arg(&out);
-            run(c, UNPACK, cancelled, &mut |_| {}).map_err(unpacking_failed)?;
+            run(c, UNPACK, &self.memory, cancelled, &mut |_| {}).map_err(unpacking_failed)?;
         } else {
             unpack(&file, &out)?;
         }
@@ -378,7 +403,7 @@ impl Tools {
         let (yt_dlp, quickjs) = (find(Tool::YtDlp)?.0, find(Tool::Quickjs)?.0);
         let home = self.home();
         std::fs::create_dir_all(&home)?;
-        Ok(Toolbox { yt_dlp, quickjs, ffmpeg, ffprobe, home })
+        Ok(Toolbox { yt_dlp, quickjs, ffmpeg, ffprobe, home, memory: self.memory.clone() })
     }
 
     /// Whether a version is there and complete. See [`install`](Self::install) for what that means.

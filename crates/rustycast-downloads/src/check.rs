@@ -9,6 +9,7 @@ use rustix::io::Errno;
 
 use crate::ToolError;
 use crate::cookies::CookieCopy;
+use crate::memory::YOUTUBE;
 use crate::process::{Cancelled, Limits, ProcessError, command, run};
 use crate::tools::{Tool, Toolbox, is_program};
 
@@ -40,6 +41,16 @@ fn without_quickjs(line: &str) -> bool {
         ]
         .iter()
         .any(|warning| line.contains(warning))
+}
+
+/// yt-dlp goes on when QuickJS ends, and only tells the number of the signal that ended it.
+fn quickjs_ended(stderr: &str) -> Option<ToolError> {
+    let by = |signal| stderr.lines().any(|l| l.contains("QuickJS") && l.contains(signal));
+    if by("(returncode: -9)") {
+        Some(ToolError::Memory("the system stopped QuickJS".into()))
+    } else {
+        None
+    }
 }
 
 /// yt-dlp with everything turned off that could load foreign code or settings.
@@ -89,7 +100,7 @@ fn verdict(program: &Path, e: ProcessError) -> ToolError {
 pub fn basic(tool: Tool, tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
     writable(&tools.home)?;
     let quick = |program: &Path, c: Command| {
-        run(c, QUICK, cancelled, &mut |_| {}).map_err(|e| verdict(program, e))
+        run(c, QUICK, &tools.memory, cancelled, &mut |_| {}).map_err(|e| verdict(program, e))
     };
     match tool {
         Tool::YtDlp => {
@@ -169,7 +180,7 @@ pub fn youtube_login(
     let mut c = yt_dlp(tools);
     c.arg("--cookies").arg(cookies.path());
     c.args(["--flat-playlist", "--playlist-items", "1", "--simulate", "--", ":ytwatchlater"]);
-    let (succeeded, stderr) = match run(c, ONLINE, cancelled, &mut |_| {}) {
+    let (succeeded, stderr) = match run(c, ONLINE, &tools.memory, cancelled, &mut |_| {}) {
         Ok(out) => (true, out.stderr),
         Err(ProcessError::Failed { stderr, .. }) => (false, stderr),
         Err(e) => return Err(e.into()),
@@ -187,11 +198,20 @@ pub fn youtube_login(
     }
 }
 
-/// Reads the formats of a video. Can also fail because of the address of this server.
+/// Reads the formats of a video. Can also fail because of the address of this server. With
+/// [`ToolError::Memory`], nothing is known about YouTube.
 pub fn youtube(tools: &Toolbox, cancelled: Cancelled) -> Result<(), ToolError> {
+    tools.memory.need(YOUTUBE)?;
     let mut c = yt_dlp(tools);
     c.args(["--simulate", "-f", "bestaudio", "--print", "%(acodec)s", "--", VIDEO]);
-    let out = run(c, ONLINE, cancelled, &mut |_| {})?;
+    let out = run(c, ONLINE, &tools.memory, cancelled, &mut |_| {}).map_err(|e| match e {
+        ProcessError::Killed => ToolError::Memory("the system stopped yt-dlp".into()),
+        ProcessError::Failed { ref stderr, .. } => quickjs_ended(stderr).unwrap_or(e.into()),
+        e => e.into(),
+    })?;
+    if let Some(e) = quickjs_ended(&out.stderr) {
+        return Err(e);
+    }
     if let Some(line) = out.stderr.lines().find(|line| without_quickjs(line)) {
         return Err(ToolError::Test(format!("yt-dlp could not use QuickJS: {line}")));
     }
