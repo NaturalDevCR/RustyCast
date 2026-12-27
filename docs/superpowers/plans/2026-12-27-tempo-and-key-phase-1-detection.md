@@ -510,7 +510,8 @@ impl RhythmBuilder {
             resampler: Resampler::new(SAMPLE_RATE_HZ, RATE as u32)
                 .expect("both rates are supported"),
             stereo: Vec::new(),
-            mono: Vec::new(),
+            // Always the same size. macOS keeps freed blocks of every other size.
+            mono: Vec::with_capacity(MAX_SAMPLES),
             given_up: false,
         }
     }
@@ -1923,4 +1924,14 @@ git commit -m "docs: tempo and key"
 
 ## Medición
 
-Motores originales, el 2026-12-27: ver la [especificación](../specs/2026-12-27-tempo-and-key-design.md#precisión-medida). El motor copiado y la prueba real se anotan en las tareas 3 y 9.
+Motores originales, el 2026-12-27: ver la [especificación](../specs/2026-12-27-tempo-and-key-design.md#precisión-medida).
+
+Motor copiado, el mismo día, en un Mac con Apple Silicon:
+
+- Con las mismas muestras de audio, los 921 resultados son idénticos bit a bit a los del original.
+- Con `detect_rhythm`, que decodifica y convierte por su cuenta, en 684 fragmentos de Ballroom de al menos 30 segundos: BPM 66,8 % (original 67,1 %), con doble y mitad 91,8 % (92,1 %), beats 77,9 % (78,0 %). En 223 canciones de FMAK la tonalidad coincide en todas.
+- Otros 14 fragmentos duran algo menos de 30 segundos y quedan sin resultado, como está previsto.
+- Decodificar y analizar una canción tarda unos 0,5 s.
+- Memoria máxima del proceso con seis canciones distintas, de hasta 8 minutos: 29 MB en Linux, estable al repetirlas. En macOS crecía unos 10 MB por canción, porque el sistema retiene los bloques liberados de tamaños distintos. Reservar siempre el mismo tamaño lo deja en 30 MB.
+
+La prueba real se anota en la tarea 9.
