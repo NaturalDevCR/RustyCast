@@ -116,6 +116,14 @@ Songs without a genre are decided by energy and tempo. A song can have several m
 
 A mood that a rule of a playlist uses cannot be deleted. Your files are not changed.
 
+### Artist separation and start times
+
+The auto-DJ checks each artist in a collaboration. After “Karol G & Shakira”, the separation applies to both Karol G and Shakira. Commas, ampersands, semicolons and credits such as “feat.” separate names. This can also split a band name that contains one of these marks.
+
+If every eligible song in a playlist would repeat an artist too soon, the auto-DJ prefers the longest gap. For a collaboration, the most recent appearance of any of its artists counts.
+
+The auto-DJ checks the schedule for the expected start of the next track. **Up next** allows for the overlap between songs, including any mix point you set. Jingles play without overlap. The times are estimates.
+
 ### Songs that fit together
 
 Turn on **Mix by tempo, key and energy** in the settings of a station, under **Auto-DJ and playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.

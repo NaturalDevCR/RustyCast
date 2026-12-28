@@ -380,6 +380,39 @@ fn interruptions_happen_once_and_on_time() {
 }
 
 #[test]
+fn the_program_is_chosen_for_the_start_of_playback() {
+    let day = playlist(1, PlaylistKind::Rotation { weight: 1 }, 2, 2);
+    let mut night = playlist(2, PlaylistKind::Scheduled, 2, 2);
+    night.windows = vec![window(&[], "20:00", "23:00")];
+    let mut sim = Sim::new(rules(vec![day, night]), monday().date().at(19, 59, 57, 0));
+    let mut earlier = sim.planner.clone();
+    let mix = sim.now + 4.seconds();
+    let end = sim.now + 8.seconds();
+    let f = sim.planner.next_at(&sim.rules, &mut sim.inputs, mix, end).unwrap();
+    assert_eq!(f.at, mix);
+    assert_eq!(f.decision.source, Source::Scheduled { playlist: 2 });
+
+    // The fade would start before 20:00. The file ending after it does not change the choice.
+    let mix = sim.now + 2.seconds();
+    let f = earlier.next_at(&sim.rules, &mut sim.inputs, mix, end).unwrap();
+    assert_eq!(f.decision.source, Source::Rotation { playlist: 1 });
+}
+
+#[test]
+fn jingles_wait_for_the_end_without_consuming_two_places() {
+    let mut jingle = playlist(1, PlaylistKind::Scheduled, 2, 1);
+    jingle.jingle = true;
+    jingle.order = Order::Sequential;
+    let mut sim = Sim::new(rules(vec![jingle]), monday());
+    for id in [1000, 1001] {
+        let end = sim.now + 4.seconds();
+        let f = sim.planner.next_at(&sim.rules, &mut sim.inputs, sim.now, end).unwrap();
+        assert_eq!((f.at, f.decision.track), (end, id));
+        sim.now = end + 2.minutes();
+    }
+}
+
+#[test]
 fn the_forecast_is_what_happens() {
     let mut jingles = playlist(2, PlaylistKind::EveryMinutes { minutes: 15 }, 3, 1);
     jingles.jingle = true;
@@ -387,12 +420,13 @@ fn the_forecast_is_what_happens() {
     let r = rules(vec![songs, jingles]);
     let mut sim = Sim::new(Rules { harmonic: Some(0.06), ..r }, monday());
     sim.run(2);
-    let forecast: Vec<Decision> = sim
-        .planner
-        .forecast(&sim.rules, &sim.inputs, sim.now, 20)
-        .into_iter()
-        .map(|f| f.decision)
-        .collect();
+    let (mut planner, mut inputs, mut at) = (sim.planner.clone(), sim.inputs.clone(), sim.now);
+    let mut forecast = Vec::new();
+    for _ in 0..20 {
+        let f = planner.next_at(&sim.rules, &mut inputs, at, at).unwrap();
+        forecast.push(f.decision);
+        at = f.at + SignedDuration::from_secs(f.decision.seconds as i64);
+    }
     let from = sim.log.len();
     (0..20).for_each(|_| sim.step());
     let real: Vec<Decision> = sim.log[from..].iter().map(|l| l.1).collect();

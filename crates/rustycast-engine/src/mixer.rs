@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::beats::{beat_match, earliest};
 use crate::deck::Deck;
 use crate::{
-    BLOCK_SAMPLES, BeatMatch, TrackRequest, TrackSource, frames_to_secs, lock, secs_to_frames,
+    BLOCK_SAMPLES, BeatMatch, StartDelay, TrackRequest, TrackSource, frames_to_secs, lock,
+    secs_to_frames,
 };
 
 /// Audio kept in memory on top of the crossfade.
@@ -115,7 +116,7 @@ impl Mixing {
 
 enum LoaderRequest {
     /// Choose and open a track. It follows this one, whose speed is steady from a position on.
-    Next(Option<(Arc<TrackRequest>, f64)>),
+    Next(Option<(Arc<TrackRequest>, f64)>, Instant, StartDelay),
     Dropped(TrackRequest),
     Failed(TrackRequest, String),
 }
@@ -290,7 +291,15 @@ impl Mixer {
         if self.wants_next() {
             let playing = self.current.as_ref();
             let before = playing.map(|p| (p.track.clone(), p.deck.steady_from()));
-            self.loading = self.to_loader.send(LoaderRequest::Next(before)).is_ok();
+            let delay = playing.filter(|_| !self.skip).map_or_else(StartDelay::default, |p| {
+                p.track.next_start(
+                    p.deck.position(),
+                    p.deck.remaining().map(frames_to_secs),
+                    frames_to_secs(self.mixing.crossfade()),
+                )
+            });
+            let request = LoaderRequest::Next(before, Instant::now(), delay);
+            self.loading = self.to_loader.send(request).is_ok();
         }
         // Beats have to meet exactly, also in the middle of a block.
         let wait = self.match_in().map_or(0, |(wait, _)| wait as usize * 2);
@@ -386,7 +395,7 @@ fn load_tracks(
         match request {
             LoaderRequest::Dropped(track) => lock(source).track_dropped(&track),
             LoaderRequest::Failed(track, reason) => lock(source).track_failed(&track, &reason),
-            LoaderRequest::Next(before) => loop {
+            LoaderRequest::Next(before, requested, delay) => loop {
                 // Notices about dropped tracks come first: they influence the decision.
                 while let Ok(other) = requests.try_recv() {
                     match other {
@@ -394,10 +403,16 @@ fn load_tracks(
                         LoaderRequest::Failed(track, why) => {
                             lock(source).track_failed(&track, &why)
                         }
-                        LoaderRequest::Next(_) => {}
+                        LoaderRequest::Next(..) => {}
                     }
                 }
-                let Some(track) = lock(source).next_track() else {
+                // Retrying an empty source or a failed file must not push the start into the future.
+                let elapsed = requested.elapsed();
+                let left = StartDelay {
+                    mix: delay.mix.saturating_sub(elapsed),
+                    end: delay.end.saturating_sub(elapsed),
+                };
+                let Some(track) = lock(source).next_track_in(left) else {
                     match wait(requests, source, Duration::from_millis(500)) {
                         true => continue,
                         false => return,
@@ -444,7 +459,7 @@ fn wait(
     match requests.recv_timeout(time) {
         Ok(LoaderRequest::Dropped(track)) => lock(source).track_dropped(&track),
         Ok(LoaderRequest::Failed(track, reason)) => lock(source).track_failed(&track, &reason),
-        Ok(LoaderRequest::Next(_)) | Err(RecvTimeoutError::Timeout) => {}
+        Ok(LoaderRequest::Next(..)) | Err(RecvTimeoutError::Timeout) => {}
         Err(RecvTimeoutError::Disconnected) => return false,
     }
     true
@@ -506,11 +521,16 @@ mod tests {
         failed: Vec<(i64, String)>,
         dropped: Vec<i64>,
         exhausted: bool,
+        delays: Vec<StartDelay>,
     }
 
     struct List(Vec<TrackRequest>, Arc<Mutex<Log>>);
 
     impl TrackSource for List {
+        fn next_track_in(&mut self, delay: StartDelay) -> Option<TrackRequest> {
+            lock(&self.1).delays.push(delay);
+            self.next_track()
+        }
         fn next_track(&mut self) -> Option<TrackRequest> {
             lock(&self.1).exhausted = self.0.is_empty();
             (!self.0.is_empty()).then(|| self.0.remove(0))
@@ -601,6 +621,9 @@ mod tests {
         let b = track(2, constant(dir.path(), "b.wav", 0.5, 10.0));
         let mut rig = Rig::new(vec![a, b], 4.0);
         rig.run(18.0);
+        let delay = lock(&rig.log).delays[1];
+        assert!(delay.mix.as_secs_f64() > 3.0);
+        assert_eq!(delay.end - delay.mix, Duration::from_secs(4));
         let t0 = rig.onset();
         assert!((rig.started()[1].1 - t0 - 6.0).abs() < 0.03, "{:?}", rig.started());
         // Equal power: the middle of the fade has both at 0.707.

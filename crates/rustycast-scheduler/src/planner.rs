@@ -349,24 +349,26 @@ impl Planner {
         Some(decision)
     }
 
-    /// The next `count` tracks as they would be chosen if nothing changed.
-    pub fn forecast(
-        &self,
+    /// Choose for the expected start of playback. Jingles wait for the outgoing track to
+    /// finish, so recheck the program at that time without advancing the rotation twice.
+    pub fn next_at(
+        &mut self,
         rules: &Rules,
-        inputs: &Inputs,
-        from: Timestamp,
-        count: usize,
-    ) -> Vec<Forecast> {
-        let (mut planner, mut inputs, mut at) = (self.clone(), inputs.clone(), from);
-        let mut result = Vec::with_capacity(count);
-        while result.len() < count {
-            let Some(decision) = planner.next(rules, &mut inputs, at) else { break };
-            result.push(Forecast { at, decision });
-            at += SignedDuration::from_millis(
-                (decision.seconds.clamp(1.0, 36_000.0) * 1000.0) as i64,
-            );
+        inputs: &mut Inputs,
+        mix: Timestamp,
+        end: Timestamp,
+    ) -> Option<Forecast> {
+        let before = (mix < end && rules.playlists.iter().any(|p| p.jingle)).then(|| self.clone());
+        let decision = self.next(rules, inputs, mix)?;
+        if decision.jingle
+            && let Some(before) = before
+        {
+            // A jingle always comes from a playlist, so the inputs are still untouched.
+            *self = before;
+            let decision = self.next(rules, inputs, end)?;
+            return Some(Forecast { at: end, decision });
         }
-        result
+        Some(Forecast { at: mix, decision })
     }
 
     fn suits_mood(&self, p: &Playlist) -> bool {

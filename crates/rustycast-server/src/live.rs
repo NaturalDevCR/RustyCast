@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use jiff::{Timestamp, tz::TimeZone};
 use rustycast_dsp::{DspSettings, Preset};
 use rustycast_engine::{
-    self as engine, Beats, EndReason, Format, MixerEvent, StationConfig, StationEvent,
+    self as engine, Beats, EndReason, Format, MixerEvent, StartDelay, StationConfig, StationEvent,
     StationState, TrackRequest, TrackSource, beat_match,
 };
 use rustycast_media::Energy;
@@ -948,54 +948,82 @@ impl Live {
     /// What is going to play. Blocks on the database.
     pub fn upcoming(&self, count: usize) -> ApiResult<Vec<UpcomingTrack>> {
         let app = self.app().ok_or_else(ApiError::not_found)?;
+        let settings = &self.station().settings;
         let mut at = Timestamp::now();
+        let mut delay = StartDelay::default();
+        let mut before = None;
         let mut on_air = None;
-        if let Some(current) = &*lock(&self.current)
-            && let Some(engine) = self.engine()
-        {
-            on_air = Some(current.instance);
-            let left = current.now.duration.unwrap_or(0.0) - engine.now().borrow().position;
-            at += jiff::SignedDuration::from_millis((left.clamp(0.0, 36_000.0) * 1000.0) as i64);
+        if let Some(engine) = self.engine() {
+            let now = engine.now().borrow().clone();
+            if let Some(track) = &now.track {
+                on_air = Some(track.id);
+                let left = lock(&self.current)
+                    .as_ref()
+                    .filter(|c| c.instance == track.id)
+                    .and_then(|c| c.now.duration)
+                    .map(|end| end - now.position);
+                delay = track.next_start(
+                    now.position,
+                    track.cue_out.map(|end| end - now.position).or(left),
+                    settings.crossfade_secs,
+                );
+                before = Some((track.clone(), now.position));
+            }
         }
-        let (planned, names) = self.with_program(&app, |p| {
-            let mut planned = Vec::new();
+        let (mut planner, rules, names, mut prepared) = self.with_program(&app, |p| {
             let waiting = p.waiting(on_air);
             let planner = waiting.filter(|w| w.stale).map_or(&p.planner, |w| &w.before);
-            if let Some(Prepared { instance, stale: false, .. }) = waiting
-                && let Some((_, play)) = lock(&self.plays).iter().find(|(i, _)| i == instance)
-            {
-                planned.push((at, play.decision));
-                at += jiff::SignedDuration::from_millis(
-                    (play.decision.seconds as f64 * 1000.0) as i64,
-                );
-            }
-            let mut inputs = inputs(&app.store, self.id);
-            // What is prepared is still in the database until it starts.
-            if let Some((_, d)) = planned.first() {
+            let prepared = waiting.filter(|w| !w.stale).and_then(|w| {
+                lock(&self.plays)
+                    .iter()
+                    .find(|(i, _)| *i == w.instance)
+                    .map(|(_, play)| play.decision)
+            });
+            Ok((planner.clone(), p.rules.clone(), p.names.clone(), prepared))
+        })?;
+        let mut inputs = inputs(&app.store, self.id);
+        let mut result = Vec::with_capacity(count);
+        for _ in 0..count {
+            let previous = at;
+            let (mix, end) = start_times(previous, delay);
+            let d = if let Some(d) = prepared.take() {
+                // What is prepared is still in the database until it starts.
                 match d.source {
                     Source::Queue { item } => inputs.queue.retain(|q| q.id != item),
                     Source::Request { request } => inputs.requests.retain(|r| r.id != request),
                     _ => {}
                 }
-            }
-            let forecast =
-                planner.forecast(&p.rules, &inputs, at, count.saturating_sub(planned.len()));
-            planned.extend(forecast.into_iter().map(|f| (f.at, f.decision)));
-            Ok((planned, p.names.clone()))
-        })?;
-        let settings = &self.station().settings;
-        let mut before = settings.beat_match.then(|| {
-            let play = lock(&self.plays).iter().find(|(i, _)| Some(*i) == on_air)?.1.clone();
-            Some(self.request(&app, 0, play.track, play.decision.jingle))
-        });
-        let mut result = Vec::with_capacity(planned.len());
-        for (at, d) in planned {
-            let Ok(track) = app.store.track(d.track) else { continue };
-            let beat_match = before.as_mut().is_some_and(|before| {
-                let next = self.request(&app, 0, track.clone(), d.jingle);
-                let before = before.replace(next.clone());
-                before.is_some_and(|b| beat_match(&b, &next, settings.crossfade_secs).is_some())
+                at = if d.jingle { end } else { mix };
+                d
+            } else {
+                let Some(f) = planner.next_at(&rules, &mut inputs, mix, end) else { break };
+                at = f.at;
+                f.decision
+            };
+            let Ok(track) = app.store.track(d.track) else { break };
+            let seconds = f64::from(d.seconds).clamp(1.0, 36_000.0);
+            let cue = track.cue();
+            let cue_in = cue.cue_in.unwrap_or_default();
+            let next = if settings.beat_match {
+                self.request(&app, 0, track.clone(), d.jingle)
+            } else {
+                TrackRequest {
+                    cue_in,
+                    mix_at: cue.mix_at,
+                    crossfade: !d.jingle,
+                    ..Default::default()
+                }
+            };
+            // Once both songs are known, use the same beat as the mixer for the displayed time.
+            let matched = before.as_ref().and_then(|(b, position)| {
+                let m = beat_match(b, &next, settings.crossfade_secs)?;
+                (m.start >= *position).then(|| Duration::from_secs_f64(m.start - position))
             });
+            if let Some(wait) = matched {
+                at = previous + wait;
+            }
+            delay = next.next_start(cue_in, Some(seconds), settings.crossfade_secs);
+            before = settings.beat_match.then(|| (Arc::new(next), cue_in));
             result.push(UpcomingTrack {
                 at: at.as_second(),
                 track: d.track,
@@ -1006,7 +1034,7 @@ impl Live {
                 bpm: track.tempo.value,
                 key: track.key.value.map(String::from),
                 energy: track.energy.value,
-                beat_match,
+                beat_match: matched.is_some(),
                 source: d.source,
                 playlist: d
                     .source
@@ -1251,8 +1279,9 @@ impl Live {
         }
     }
 
-    fn choose(&self) -> ApiResult<Option<(i64, Play)>> {
+    fn choose(&self, delay: StartDelay) -> ApiResult<Option<(i64, Play)>> {
         let Some(app) = self.app() else { return Ok(None) };
+        let (mix, end) = start_times(Timestamp::now(), delay);
         self.with_program(&app, |p| {
             // Being asked again means that the previous choice went on air.
             p.prepared = None;
@@ -1263,9 +1292,10 @@ impl Live {
             inputs.queue.retain(|q| !used.contains(&Source::Queue { item: q.id }));
             inputs.requests.retain(|r| !used.contains(&Source::Request { request: r.id }));
             let before = p.planner.clone();
-            let Some(decision) = p.planner.next(&p.rules, &mut inputs, Timestamp::now()) else {
+            let Some(choice) = p.planner.next_at(&p.rules, &mut inputs, mix, end) else {
                 return Ok(None);
             };
+            let decision = choice.decision;
             let track = app.store.track(decision.track)?;
             let playlist = decision.source.playlist().and_then(|id| p.names.get(&id)).cloned();
             let play = Play { track, decision, playlist: playlist.unwrap_or_default() };
@@ -1279,6 +1309,10 @@ impl Live {
             Ok(Some((instance, play)))
         })
     }
+}
+
+fn start_times(at: Timestamp, delay: StartDelay) -> (Timestamp, Timestamp) {
+    (at + delay.mix, at + delay.end)
 }
 
 fn artwork_url(track: i64) -> String {
@@ -1298,9 +1332,13 @@ struct ProgramSource(Arc<Live>);
 
 impl TrackSource for ProgramSource {
     fn next_track(&mut self) -> Option<TrackRequest> {
+        self.next_track_in(StartDelay::default())
+    }
+
+    fn next_track_in(&mut self, delay: StartDelay) -> Option<TrackRequest> {
         let live = &self.0;
         let app = live.app()?;
-        let (id, play) = live.choose().unwrap_or_else(|e| {
+        let (id, play) = live.choose(delay).unwrap_or_else(|e| {
             tracing::error!(station = live.id, "choosing a track: {}", e.message);
             None
         })?;

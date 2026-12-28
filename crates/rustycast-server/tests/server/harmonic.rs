@@ -64,6 +64,35 @@ fn the_auto_dj_prefers_songs_that_fit() {
 }
 
 #[test]
+fn upcoming_times_include_each_overlap_but_keep_the_song_length() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let songs = s.api(&admin, "GET", "/tracks", Value::Null).ok();
+    for song in songs["tracks"].as_array().unwrap() {
+        let path = format!("/tracks/{}/cue", song["id"]);
+        let cue = json!({ "cue_in": 1.0, "cue_out": 7.0, "mix_at": 5.0 });
+        s.api(&admin, "PUT", &path, cue).ok();
+    }
+    let path = format!("/stations/{id}/settings");
+    for (fade, step) in [(2.0, 4), (0.0, 6)] {
+        let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+        station["settings"]["beat_match"] = json!(false);
+        station["settings"]["crossfade_secs"] = json!(fade);
+        s.api(&admin, "PUT", &path, station).ok();
+        let queue = format!("/stations/{id}/queue?count=16");
+        let items = s.api(&admin, "GET", &queue, Value::Null).ok();
+        let tracks = items.as_array().unwrap();
+        assert_eq!(tracks.len(), 16);
+        assert!(tracks.iter().all(|t| t["seconds"] == 6.0));
+        assert_eq!(
+            tracks[15]["at"].as_i64().unwrap() - tracks[0]["at"].as_i64().unwrap(),
+            15 * step
+        );
+    }
+}
+
+#[test]
 fn the_queue_says_where_beats_will_match() {
     let s = Server::new();
     let admin = s.admin();
