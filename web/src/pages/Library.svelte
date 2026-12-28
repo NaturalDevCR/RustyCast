@@ -1005,11 +1005,13 @@
                     track.tempo.doubtful,
                   )}
                 </td>
-                <td
-                  class="num max-md:hidden"
-                  title={track.key.value ? keyName(track.key.value, lang.code) : undefined}
-                >
+                <td class="num whitespace-nowrap max-md:hidden">
                   {@render detected(track.key.value ?? '–', track.key.doubtful)}
+                  {#if track.key.value}
+                    <span class="block text-xs text-soft">
+                      {keyName(track.key.value, lang.code)}
+                    </span>
+                  {/if}
                 </td>
                 <td class="num text-right max-lg:hidden">
                   {track.energy.value == null ? '–' : Math.round(track.energy.value)}

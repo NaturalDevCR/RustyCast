@@ -84,6 +84,11 @@ pub struct NowPlaying {
     /// Seconds from the beginning of the file.
     pub position: f64,
     pub duration: Option<f64>,
+    pub bpm: Option<f64>,
+    /// For example `8A`.
+    pub key: Option<String>,
+    /// From 1 (very calm) to 10.
+    pub energy: Option<f32>,
     pub started_at: i64,
     pub source: Source,
     pub playlist: String,
@@ -591,6 +596,25 @@ impl Live {
         self.refresh();
         if let Some(app) = self.app() {
             app.emit(Event::Playlists { station: self.id });
+        }
+    }
+
+    /// The song on air may have been analyzed or corrected since it began.
+    pub fn check_song(&self) {
+        let Some(app) = self.app() else { return };
+        let Some(id) = lock(&self.current).as_ref().map(|c| c.now.track) else { return };
+        let Ok(track) = app.store.track(id) else { return };
+        let new = (track.tempo.value, track.key.value.map(String::from), track.energy.value);
+        let changed = match &mut *lock(&self.current) {
+            Some(Current { now, .. }) if now.track == id => {
+                let old = (now.bpm, now.key.clone(), now.energy);
+                (now.bpm, now.key, now.energy) = new.clone();
+                old != new
+            }
+            _ => false,
+        };
+        if changed {
+            self.announce();
         }
     }
 
@@ -1148,6 +1172,9 @@ impl Live {
             artwork: play.track.has_artwork.then(|| artwork_url(d.track)),
             position: play.track.manual.cue_in.or(play.track.auto.cue_in).unwrap_or(0.0),
             duration: play.track.duration,
+            bpm: play.track.tempo.value,
+            key: play.track.key.value.map(String::from),
+            energy: play.track.energy.value,
             started_at: now(),
             source: d.source,
             playlist: play.playlist,

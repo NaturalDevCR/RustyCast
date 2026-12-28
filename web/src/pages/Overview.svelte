@@ -9,6 +9,7 @@
   import Ambient from '../ui/Ambient.svelte'
   import Cover from '../ui/Cover.svelte'
   import Empty from '../ui/Empty.svelte'
+  import SongValues from '../ui/SongValues.svelte'
   import StateDot from '../ui/StateDot.svelte'
 
   let { oncreate }: { oncreate: () => void } = $props()
@@ -63,6 +64,7 @@
               {s.now?.title ?? '–'}
             </span>
             <span class="block truncate text-soft">{s.now?.artist}</span>
+            {#if s.now}<SongValues song={s.now} class="block text-xs text-soft" />{/if}
             {#if s.manual ?? s.mood}<span class="tag mt-1">{s.manual?.name ?? s.mood}</span>{/if}
           </span>
         </a>

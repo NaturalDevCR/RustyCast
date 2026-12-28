@@ -123,7 +123,7 @@ Within the first group that has songs, chance decides, and the weight of the son
 - Playlists in a fixed order, jingles, requests and songs from the queue play as before. The song after a request adapts to the request.
 - The more songs a playlist has, the better they fit. In a shuffled playlist every song still plays once before any is repeated, so the last ones of a round may not fit.
 
-**Up next** shows the tempo, key and energy of the songs, except on narrow screens.
+The song on air shows its tempo, key and energy below its title. So does **Up next** for the following songs, except on narrow screens.
 
 ### Matching beats
 

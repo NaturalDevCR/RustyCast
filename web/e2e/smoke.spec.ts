@@ -554,8 +554,11 @@ test('the auto-DJ mixes by tempo and key', async () => {
   // Up next says what fits together.
   const { tracks } = await (await page.request.get('/api/v1/tracks?search=concert')).json()
   expect(tracks[0].title).toBe('Concert pitch')
-  const correct = async (data: { bpm?: number; key?: string; energy?: number }) => {
-    const path = `/api/v1/tracks/${tracks[0].id}/rhythm`
+  const correct = async (
+    data: { bpm?: number; key?: string; energy?: number },
+    id = tracks[0].id,
+  ) => {
+    const path = `/api/v1/tracks/${id}/rhythm`
     const answer = await page.request.put(path, { headers: { 'X-RustyCast': '1' }, data })
     expect(answer.ok()).toBe(true)
   }
@@ -563,8 +566,36 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await go('On air')
   const song = page.locator('ol > li', { hasText: 'Concert pitch' }).first()
   await expect(song.getByTitle('BPM')).toHaveText('124')
-  await expect(song.getByTitle('A minor')).toHaveText('8A')
+  await expect(song.getByTitle('A minor')).toHaveText('8A (A minor)')
   await expect(song.getByTitle('Energy')).toHaveText('E7')
+  // So does the song on air. All of them, because the next one may begin at any time.
+  const all = (await (await page.request.get('/api/v1/tracks')).json()).tracks
+  const correctAll = async (data: { bpm?: number; key?: string; energy?: number }) => {
+    for (const { id } of all) await correct(data, id)
+  }
+  await correctAll({ bpm: 123.6, key: '8A', energy: 6.8 })
+  const values = /124 BPM · 8A \(A minor\) · Energy 7/
+  const onAir = page.getByRole('region', { name: 'Now playing' })
+  await expect(onAir).toContainText(values, { timeout: 15_000 })
+  await page.getByRole('link', { name: 'Overview' }).click()
+  await expect(page.locator('main li').first()).toContainText(values)
+  // The version of the server is always in sight.
+  await expect(page.getByRole('navigation', { name: 'Menu' })).toContainText(
+    /RustyCast Version \d+\.\d+\.\d+/,
+  )
+  await go('Music library')
+  await expect(
+    button(/^Tone 262/)
+      .or(page.getByRole('row', { name: /Tone 262/ }))
+      .first(),
+  ).toBeVisible()
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toContainText('A minor')
+  await page
+    .getByRole('link', { name: /^Lobby/ })
+    .first()
+    .click()
+  await correctAll({})
+  await correct({ bpm: 123.6, key: '8A', energy: 6.8 })
   // The songs of this test have no beats, so the answer is changed.
   await page.route('**/api/v1/stations/*/queue*', async (route) => {
     const answer = await route.fetch()

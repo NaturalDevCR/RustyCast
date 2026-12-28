@@ -3749,13 +3749,22 @@ export interface components {
             /** @description Address of the cover, if there is one. */
             artwork?: string | null;
             /** Format: double */
+            bpm?: number | null;
+            /** Format: double */
             duration?: number | null;
+            /**
+             * Format: float
+             * @description From 1 (very calm) to 10.
+             */
+            energy?: number | null;
             /**
              * Format: int64
              * @description Id of the history entry.
              */
             history: number;
             jingle: boolean;
+            /** @description For example `8A`. */
+            key?: string | null;
             playlist: string;
             /**
              * Format: double
