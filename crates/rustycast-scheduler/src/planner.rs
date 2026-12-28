@@ -104,7 +104,7 @@ pub struct Pick {
 #[derive(Clone, Debug, Default)]
 pub struct TrackFacts {
     pub id: i64,
-    pub artist: Arc<str>,
+    pub artists: Arc<[String]>,
     pub title: Arc<str>,
     pub seconds: f32,
     pub mix: Mix,
@@ -122,7 +122,7 @@ pub struct Inputs {
 pub struct Played {
     pub at: Timestamp,
     pub track: i64,
-    pub artist: Arc<str>,
+    pub artists: Arc<[String]>,
     pub title: Arc<str>,
 }
 
@@ -179,15 +179,20 @@ pub struct Planner {
 #[derive(Default)]
 struct Blocked<'a> {
     tracks: HashSet<i64>,
-    artists: HashSet<&'a str>,
+    artists: HashMap<&'a str, Timestamp>,
     titles: HashSet<&'a str>,
 }
 
 impl Blocked<'_> {
+    /// The most recent appearance of anyone on the track within the separation window.
+    fn last_artist(&self, c: &Candidate) -> Option<Timestamp> {
+        c.artists.iter().filter_map(|a| self.artists.get(a.as_str())).copied().max()
+    }
+
     fn allows(&self, c: &Candidate, relaxed: Relaxed) -> bool {
         (relaxed >= Relaxed::Everything || !self.tracks.contains(&c.id))
             && (relaxed >= Relaxed::ArtistAndTitle || !self.titles.contains(&*c.title))
-            && (relaxed >= Relaxed::Artist || !self.artists.contains(&*c.artist))
+            && (relaxed >= Relaxed::Artist || self.last_artist(c).is_none())
     }
 }
 
@@ -258,7 +263,7 @@ impl Planner {
     /// Keeps a track from being chosen as if it had just been played.
     pub fn veto(&mut self, track: i64, now: Timestamp) {
         let nothing: Arc<str> = "".into();
-        self.recent.push_back(Played { at: now, track, artist: nothing.clone(), title: nothing });
+        self.recent.push_back(Played { at: now, track, artists: Arc::default(), title: nothing });
     }
 
     pub fn is_closed(rules: &Rules, now: Timestamp) -> bool {
@@ -271,7 +276,7 @@ impl Planner {
         let blocked = self.blocked(rules, now);
         let candidate = Candidate {
             id: track.id,
-            artist: track.artist.clone(),
+            artists: track.artists.clone(),
             title: track.title.clone(),
             weight: 1,
             seconds: 0.0,
@@ -398,8 +403,10 @@ impl Planner {
             if minutes < rules.separation.track_minutes as i64 {
                 blocked.tracks.insert(p.track);
             }
-            if minutes < rules.separation.artist_minutes as i64 && !p.artist.is_empty() {
-                blocked.artists.insert(&p.artist);
+            if minutes < rules.separation.artist_minutes as i64 {
+                for artist in p.artists.iter() {
+                    blocked.artists.insert(artist, p.at);
+                }
             }
             if minutes < rules.separation.title_minutes as i64 && !p.title.is_empty() {
                 blocked.titles.insert(&p.title);
@@ -441,7 +448,6 @@ impl Planner {
         let blocked = if p.jingle { Blocked::default() } else { self.blocked(rules, now) };
         let mut allowed: Vec<usize> =
             (0..count).filter(|i| blocked.allows(&p.tracks[*i], relaxed)).collect();
-        drop(blocked);
         // Even without any anti-repetition, nothing plays twice in a row.
         if let Some((_, last)) = self.state.positions.get(&p.id)
             && relaxed < Relaxed::Everything
@@ -455,24 +461,27 @@ impl Planner {
             allowed.sort_by_key(|i| heard.get(&p.tracks[*i].id));
             allowed.truncate(allowed.len().div_ceil(2));
         }
-        match p.order {
-            Order::Weighted => {
-                let allowed = self.fitting(rules, p, allowed);
-                let weights: Vec<u64> =
-                    allowed.iter().map(|i| p.tracks[*i].weight as u64).collect();
-                self.state.choose_weighted(&weights).map(|i| allowed[i])
+        if p.order == Order::Shuffled
+            && let Some(round) = self.state.rounds.get(&p.id)
+        {
+            let fresh = |i: &usize| !round.contains(&p.tracks[*i].id);
+            if allowed.iter().any(fresh) {
+                allowed.retain(fresh);
             }
-            _ => {
-                let round = self.state.rounds.get(&p.id);
-                let fresh: Vec<usize> = allowed
-                    .iter()
-                    .copied()
-                    .filter(|i| round.is_none_or(|r| !r.contains(&p.tracks[*i].id)))
-                    .collect();
-                let pool = if fresh.is_empty() { allowed } else { fresh };
-                let pool = self.fitting(rules, p, pool);
-                (!pool.is_empty()).then(|| pool[self.state.random(pool.len() as u64) as usize])
+        }
+        // When no artist clears the window, keep the longest gap. Weights and mixing break ties.
+        if relaxed >= Relaxed::Artist && !blocked.artists.is_empty() {
+            let last = |i: &usize| blocked.last_artist(&p.tracks[*i]);
+            if let Some(oldest) = allowed.iter().map(last).min() {
+                allowed.retain(|i| last(i) == oldest);
             }
+        }
+        let pool = self.fitting(rules, p, allowed);
+        if p.order == Order::Weighted {
+            let weights: Vec<u64> = pool.iter().map(|i| p.tracks[*i].weight as u64).collect();
+            self.state.choose_weighted(&weights).map(|i| pool[i])
+        } else {
+            (!pool.is_empty()).then(|| pool[self.state.random(pool.len() as u64) as usize])
         }
     }
 
@@ -517,7 +526,7 @@ impl Planner {
         self.state.songs_since.insert(p.id, 0);
         let facts = TrackFacts {
             id: c.id,
-            artist: c.artist.clone(),
+            artists: c.artists.clone(),
             title: c.title.clone(),
             seconds: c.seconds,
             mix: c.mix,
@@ -537,7 +546,7 @@ impl Planner {
         self.recent.push_back(Played {
             at: now,
             track: track.id,
-            artist: track.artist.clone(),
+            artists: track.artists.clone(),
             title: track.title.clone(),
         });
     }

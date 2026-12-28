@@ -422,7 +422,7 @@ fn load_planner(store: &Store, id: i64) -> Result<Planner, StoreError> {
     let recent = store.recent_plays(id, now() - week)?.into_iter().map(|p| Played {
         at: Timestamp::from_second(p.at).unwrap_or(time),
         track: p.track,
-        artist: p.artist.into(),
+        artists: p.artists,
         title: p.title.into(),
     });
     let mut planner = Planner::new(state, recent);

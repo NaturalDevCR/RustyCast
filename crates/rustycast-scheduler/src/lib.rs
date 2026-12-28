@@ -9,7 +9,7 @@ mod planner;
 mod rules;
 mod time;
 
-pub use keys::{artist_key, simplify, title_key};
+pub use keys::{artist_key, artist_keys, simplify, title_key};
 pub use planner::{
     Decision, Forecast, Inputs, Pick, Planner, Played, Relaxed, Source, State, TrackFacts,
 };

@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 use rustycast_media::{
     Anchor, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, MusicalKey, RHYTHM_VERSION, Rhythm,
 };
-use rustycast_scheduler::{Candidate, Mix, artist_key, title_key};
+use rustycast_scheduler::{Candidate, Mix, artist_keys, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -1126,7 +1126,7 @@ impl Store {
             let rows = s.query_map([playlist], |r| {
                 Ok(Candidate {
                     id: r.get(0)?,
-                    artist: Arc::from(artist_key(r.get_ref(1)?.as_str()?)),
+                    artists: artist_keys(r.get_ref(1)?.as_str()?),
                     title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
                     weight: r.get(3)?,
                     seconds: r.get(4)?,

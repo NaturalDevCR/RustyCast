@@ -139,8 +139,8 @@ pub fn same_mood(a: &str, b: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
     pub id: i64,
-    /// See [`crate::artist_key`]. Empty when unknown.
-    pub artist: Arc<str>,
+    /// See [`crate::artist_keys`]. Empty when unknown.
+    pub artists: Arc<[String]>,
     /// See [`crate::title_key`].
     pub title: Arc<str>,
     pub weight: u32,

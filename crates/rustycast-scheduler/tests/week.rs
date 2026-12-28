@@ -14,7 +14,7 @@ fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playl
     let tracks = (0..tracks as i64)
         .map(|i| Candidate {
             id: id * 1000 + i,
-            artist: format!("a{}-{}", id, i % artists as i64).into(),
+            artists: artist_keys(&format!("a{}-{}", id, i % artists as i64)),
             title: format!("t{id}-{i}").into(),
             weight: 1,
             seconds: 150.0 + (i * 37 % 120) as f32,
@@ -205,6 +205,51 @@ fn rules_are_relaxed_in_order_instead_of_falling_silent() {
 }
 
 #[test]
+fn a_collaboration_blocks_each_artist_in_both_directions() {
+    let mut sim = Sim::new(rules(vec![]), monday());
+    for (played, requested) in [
+        ("Karol G, Shakira", "Karol G"),
+        ("Karol G & Shakira", "Shakira"),
+        ("Shakira", "Karol G feat. Shakira"),
+    ] {
+        let mut queued = pick(1, 10);
+        queued.track.artists = artist_keys(played);
+        sim.inputs.queue.push_back(queued);
+        sim.step();
+        let facts = TrackFacts { id: 11, artists: artist_keys(requested), ..Default::default() };
+        assert_eq!(sim.planner.conflict(&sim.rules, &facts, sim.now), Some(Relaxed::Artist));
+        sim.now += 45.minutes();
+        assert_eq!(sim.planner.conflict(&sim.rules, &facts, sim.now), None);
+    }
+}
+
+#[test]
+fn relaxing_artist_separation_favours_the_longest_gap() {
+    for order in [Order::Shuffled, Order::Weighted] {
+        let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
+        p.order = order;
+        let tracks = std::sync::Arc::make_mut(&mut p.tracks);
+        tracks[0].artists = artist_keys("A & B");
+        tracks[1].artists = artist_keys("B");
+        tracks[2].artists = artist_keys("A");
+        let r = rules(vec![p]);
+        let now = r.timezone.to_timestamp(monday()).unwrap();
+        let played = |artist, mins| Played {
+            at: now - SignedDuration::from_mins(mins),
+            track: mins,
+            artists: artist_keys(artist),
+            title: "".into(),
+        };
+        for seed in 0..12 {
+            let history = [played("B", 35), played("A", 29), played("B", 3)];
+            let mut planner = Planner::new(State::new(seed, now), history);
+            let d = planner.next(&r, &mut Inputs::default(), now).unwrap();
+            assert_eq!((d.track, d.relaxed), (1002, Relaxed::Artist));
+        }
+    }
+}
+
+#[test]
 fn little_music_is_not_repeated_at_once() {
     for order in [Order::Shuffled, Order::Weighted] {
         // Two playlists with the same tracks, and one with a single track of them.
@@ -227,7 +272,7 @@ fn little_music_is_not_repeated_at_once() {
 fn pick(id: i64, track: i64) -> Pick {
     let facts = TrackFacts {
         id: track,
-        artist: format!("r{track}").into(),
+        artists: artist_keys(&format!("r{track}")),
         title: "".into(),
         seconds: 200.0,
         mix: Mix::default(),
@@ -364,15 +409,15 @@ fn requests_are_checked_against_repetition() {
         sim.rules.playlists[0].tracks.iter().find(|c| c.id == sim.log[0].1.track).unwrap().clone();
     let facts = |id, artist: &str, title: &str| TrackFacts {
         id,
-        artist: artist.into(),
+        artists: artist_keys(artist),
         title: title.into(),
         seconds: 1.0,
         mix: Mix::default(),
     };
     let check = |f: TrackFacts| sim.planner.conflict(&sim.rules, &f, sim.now);
-    assert_eq!(check(facts(c.id, &c.artist, &c.title)), Some(Relaxed::Everything));
+    assert_eq!(check(facts(c.id, &c.artists[0], &c.title)), Some(Relaxed::Everything));
     assert_eq!(check(facts(99, "x", &c.title)), Some(Relaxed::ArtistAndTitle));
-    assert_eq!(check(facts(99, &c.artist, "x")), Some(Relaxed::Artist));
+    assert_eq!(check(facts(99, &c.artists[0], "x")), Some(Relaxed::Artist));
     assert_eq!(check(facts(99, "x", "y")), None);
     sim.planner.veto(99, sim.now);
     assert_eq!(
@@ -524,7 +569,7 @@ fn songs_fit_together_without_breaking_a_rule() {
 fn the_best_group_with_songs_is_used() {
     let song = |id: i64, bpm: Option<f32>, key: Option<u8>| Candidate {
         id,
-        artist: format!("{id}").into(),
+        artists: artist_keys(&id.to_string()),
         title: format!("{id}").into(),
         weight: 1,
         seconds: 200.0,
@@ -549,7 +594,7 @@ fn the_best_group_with_songs_is_used() {
                 let c = &songs[0];
                 let track = TrackFacts {
                     id: c.id,
-                    artist: c.artist.clone(),
+                    artists: c.artists.clone(),
                     title: c.title.clone(),
                     seconds: c.seconds,
                     mix: c.mix,
@@ -573,7 +618,7 @@ fn the_best_group_with_songs_is_used() {
 fn a_step_in_energy_counts_more_than_the_tempo() {
     let song = |id: i64, bpm: f32, energy: Option<(f32, f32)>| Candidate {
         id,
-        artist: format!("{id}").into(),
+        artists: artist_keys(&id.to_string()),
         title: format!("{id}").into(),
         weight: 1,
         seconds: 200.0,
@@ -603,7 +648,7 @@ fn a_step_in_energy_counts_more_than_the_tempo() {
             let c = first.clone();
             let track = TrackFacts {
                 id: c.id,
-                artist: c.artist,
+                artists: c.artists,
                 title: c.title,
                 seconds: c.seconds,
                 mix: c.mix,

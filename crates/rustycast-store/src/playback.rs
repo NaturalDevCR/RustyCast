@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Row, params};
-use rustycast_scheduler::{Pick, Relaxed, Source, TrackFacts, artist_key, title_key};
+use rustycast_scheduler::{Pick, Relaxed, Source, TrackFacts, artist_keys, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -80,7 +80,7 @@ pub struct NewHistory<'a> {
 pub struct RecentPlay {
     pub at: i64,
     pub track: i64,
-    pub artist: String,
+    pub artists: Arc<[String]>,
     pub title: String,
 }
 
@@ -138,7 +138,7 @@ fn pick(r: &Row) -> rusqlite::Result<Pick> {
         id: r.get(0)?,
         track: TrackFacts {
             id: r.get(1)?,
-            artist: Arc::from(artist_key(r.get_ref(2)?.as_str()?)),
+            artists: artist_keys(r.get_ref(2)?.as_str()?),
             title: Arc::from(title_key(r.get_ref(3)?.as_str()?)),
             seconds: r.get(4)?,
             mix: mix(r)?,
@@ -372,7 +372,7 @@ impl Store {
                 Ok(RecentPlay {
                     at: r.get(0)?,
                     track: r.get(1)?,
-                    artist: artist_key(r.get_ref(2)?.as_str()?),
+                    artists: artist_keys(r.get_ref(2)?.as_str()?),
                     title: title_key(r.get_ref(3)?.as_str()?),
                 })
             })?;
