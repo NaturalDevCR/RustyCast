@@ -722,6 +722,7 @@ export const texts = {
     'Analyzing songs: {done} of {total}',
     'Analizando canciones: {done} de {total}',
   ],
+  'analysis.details': ['Details of the analysis', 'Detalles del análisis'],
   'analysis.left': ['about {time} left', 'quedan cerca de {time}'],
   'analysis.soon': ['less than a minute left', 'queda menos de un minuto'],
   'analysis.new': ['New or changed: {n}', 'Nuevas o cambiadas: {n}'],

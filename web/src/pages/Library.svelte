@@ -716,14 +716,19 @@
   }}
 >
   <header class="flex flex-wrap items-center gap-3">
-    <div class="grow">
+    <!-- A fixed width to begin with: what is written here must not move the buttons. -->
+    <div class="min-w-0 grow basis-60">
       <h1>{t('nav.library')}</h1>
-      {#if live.library && (everywhere || live.can('admin'))}
-        <p class="hint">
-          {count(live.library.tracks)} · {span(live.library.seconds)} · {bytes(live.library.bytes)}
-          {#if live.library.missing}
-            · {t('library.missing', { n: live.library.missing })}{/if}
-        </p>
+      {#if everywhere || live.can('admin')}
+        <AnalysisStatus>
+          {#if live.library}
+            {count(live.library.tracks)} · {span(live.library.seconds)} · {bytes(
+              live.library.bytes,
+            )}
+            {#if live.library.missing}
+              · {t('library.missing', { n: live.library.missing })}{/if}
+          {/if}
+        </AnalysisStatus>
       {/if}
     </div>
     {#if manager}
@@ -736,7 +741,7 @@
         <RefreshCw size={18} />
       </button>
       <SplitsLink />
-      {#if everywhere}
+      {#if everywhere || live.can('admin')}
         <button class="btn" onclick={() => (dialog = 'moods')}>
           <Smile size={18} />{t('moods')}
         </button>
@@ -768,7 +773,6 @@
   </header>
 
   <UploadList />
-  {#if everywhere || live.can('admin')}<AnalysisStatus />{/if}
 
   <div class="panel grid items-start lg:grid-cols-[15rem_minmax(0,1fr)]">
     <aside
