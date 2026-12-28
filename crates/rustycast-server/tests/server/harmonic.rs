@@ -155,3 +155,35 @@ fn the_queue_says_where_beats_will_match() {
     let pairs: Vec<_> = now.windows(2).filter(meet).collect();
     assert!(pairs.len() >= 4 && pairs.iter().all(|w| w[1]["beat_match"] == true), "{pairs:?}");
 }
+
+#[test]
+fn the_song_on_air_shows_its_values() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let now = || {
+        for _ in 0..200 {
+            let all = s.api(&admin, "GET", "/stations", Value::Null).ok();
+            let station = all.as_array().unwrap().iter().find(|x| x["id"] == id).unwrap().clone();
+            if station["now"].is_object() {
+                return station["now"].clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("nothing is on air");
+    };
+    // All songs, because the next one may begin at any time.
+    let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    let correct = |body: Value| {
+        for song in songs.as_array().unwrap() {
+            let path = format!("/tracks/{}/rhythm", song["id"]);
+            s.api(&admin, "PUT", &path, body.clone()).ok();
+        }
+    };
+    let values = |x: Value| [x["bpm"].clone(), x["key"].clone(), x["energy"].clone()];
+    now();
+    correct(json!({ "bpm": 123.6, "key": "8A", "energy": 6.5 }));
+    assert_eq!(values(now()), [json!(123.6), json!("8A"), json!(6.5)]);
+    correct(json!({ "bpm": 61.8, "key": "8A", "energy": 6.5 }));
+    assert_eq!(values(now())[0], 61.8, "a correction shows at once");
+}

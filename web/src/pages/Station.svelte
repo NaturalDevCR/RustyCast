@@ -28,6 +28,7 @@
   import Cover from '../ui/Cover.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
+  import SongValues from '../ui/SongValues.svelte'
   import Range from '../ui/Range.svelte'
   import { sourceText, stateText } from '../ui/state'
   import Strip from '../ui/Strip.svelte'
@@ -156,6 +157,10 @@
             {s.now?.title ?? stateText(s)}
           </h1>
           <p class="truncate text-lg text-soft">{s.now?.artist}</p>
+          {#if s.now}<SongValues
+              song={s.now}
+              class="mt-1 block text-sm font-medium text-soft"
+            />{/if}
         </div>
         <div>
           <div class="h-1.5 overflow-hidden rounded-full bg-ink/12">
@@ -257,7 +262,12 @@
               <span class="num hint whitespace-nowrap max-sm:hidden">
                 {#if u.bpm != null}<span title={t('track.bpm')}>{Math.round(u.bpm)}</span>{/if}
                 {#if u.bpm != null && u.key}·{/if}
-                {#if u.key}<span title={keyName(u.key, lang.code)}>{u.key}</span>{/if}
+                {#if u.key}
+                  {const name = $derived(keyName(u.key, lang.code))}
+                  <span title={name}>
+                    {u.key}<span class="max-2xl:hidden">&nbsp;({name})</span>
+                  </span>
+                {/if}
                 {#if u.energy != null}
                   {#if u.bpm != null || u.key}·{/if}
                   <span title={t('track.energy')}>E{Math.round(u.energy)}</span>
