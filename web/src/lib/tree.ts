@@ -17,6 +17,8 @@ export type Branch = {
   path: string
   /** Tracks here and in all folders inside. */
   total: number
+  /** How long they last together. */
+  seconds: number
   stations: number[] | null
   inside: Branch[]
 }
@@ -27,7 +29,7 @@ export function tree(folders: S['Folder'][]): Map<string, Branch> {
   const branch = (path: string): Branch => {
     let b = found.get(path)
     if (!b) {
-      b = { path, total: 0, stations: null, inside: [] }
+      b = { path, total: 0, seconds: 0, stations: null, inside: [] }
       found.set(path, b)
       if (path) branch(parent(path)).inside.push(b)
     }
@@ -36,7 +38,10 @@ export function tree(folders: S['Folder'][]): Map<string, Branch> {
   branch('')
   for (const f of folders) {
     branch(f.path).stations = f.stations ?? null
-    for (const path of trail(f.path)) branch(path).total += f.tracks
+    for (const path of trail(f.path)) {
+      branch(path).total += f.tracks
+      branch(path).seconds += f.seconds
+    }
   }
   const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
   for (const b of found.values()) b.inside.sort((x, y) => order.compare(leaf(x.path), leaf(y.path)))

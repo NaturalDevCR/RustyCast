@@ -67,6 +67,7 @@ export const messages: Record<string, string> = {
   'the lowest tempo must not be above the highest':
     'El tempo mínimo no puede ser mayor que el máximo',
   'at most 100 tracks at once': 'Como máximo 100 canciones a la vez',
+  'at most 10000 entries at once': 'Máximo 10000 entradas a la vez',
   'at most 10000 tracks at once': 'Como máximo 10000 canciones a la vez',
   'cannot access the file: {}': 'No se puede acceder al archivo: {}',
   'cannot read the tags: {}': 'No se pueden leer las etiquetas: {}',

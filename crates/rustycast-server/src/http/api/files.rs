@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
-use rustycast_store::{Folder, Role};
-use serde::Deserialize;
+use rustycast_store::{Folder, FolderConnections, Role, TrackConnections};
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -25,6 +25,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(rename_folder))
         .routes(routes!(delete_folder))
         .routes(routes!(limit_folder))
+        .routes(routes!(connections))
         .routes(routes!(begin_upload))
         .routes(routes!(upload_state, cancel_upload))
         .merge(
@@ -42,8 +43,8 @@ async fn folders(
     Query(q): Query<ForStation>,
 ) -> ApiResult<Json<Vec<Folder>>> {
     app.blocking(move |a| {
-        let mut all: BTreeMap<String, i64> =
-            library::list_folders(a)?.into_iter().map(|f| (f, 0)).collect();
+        let mut all: BTreeMap<String, (i64, f64)> =
+            library::list_folders(a)?.into_iter().map(|f| (f, (0, 0.0))).collect();
         all.extend(a.store.track_folders()?);
         all.entry(String::new()).or_default();
         let mut rules = a.store.folder_rules()?;
@@ -53,7 +54,12 @@ async fn folders(
         });
         let mut all: Vec<Folder> = all
             .into_iter()
-            .map(|(path, tracks)| Folder { stations: rules.0.remove(&path), path, tracks })
+            .map(|(path, (tracks, seconds))| Folder {
+                stations: rules.0.remove(&path),
+                path,
+                tracks,
+                seconds,
+            })
             .collect();
         // Folders come right before those inside.
         all.sort_by_cached_key(|f| f.path.to_lowercase().replace('/', "\0"));
@@ -67,6 +73,49 @@ async fn folders(
 struct ForStation {
     /// Only folders that this station may use.
     station: Option<i64>,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct Entries {
+    #[serde(default)]
+    tracks: Vec<i64>,
+    #[serde(default)]
+    folders: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Connections {
+    tracks: Vec<TrackConnections>,
+    folders: Vec<FolderConnections>,
+}
+
+/// The playlists that songs and folders belong to, and why.
+///
+/// Leaves out what the login may not see. Up to 10000 entries at once.
+#[utoipa::path(post, path = "/library/playlists", tag = "files", responses((status = OK, body = Connections)))]
+async fn connections(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(mut body): Json<Entries>,
+) -> ApiResult<Json<Connections>> {
+    if body.tracks.len() + body.folders.len() > 10_000 {
+        return Err(ApiError::invalid("at most 10000 entries at once"));
+    }
+    app.blocking(move |a| {
+        let stations = auth.limit();
+        if let Some(s) = stations {
+            let hidden: HashSet<i64> =
+                a.store.unusable_tracks(&body.tracks, s, true)?.into_iter().collect();
+            body.tracks.retain(|t| !hidden.contains(t));
+            let rules = a.store.folder_rules()?;
+            body.folders.retain(|f| rules.allow(f, s));
+        }
+        ApiResult::Ok(Json(Connections {
+            tracks: a.store.track_playlists(&body.tracks, stations)?,
+            folders: a.store.folder_playlists(&body.folders, stations)?,
+        }))
+    })
+    .await
 }
 
 #[derive(Deserialize, ToSchema)]

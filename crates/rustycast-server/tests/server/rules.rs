@@ -149,3 +149,70 @@ fn suggestions_and_rules_respect_folders_of_other_stations() {
     let all = json!({ "rules": [{ "type": "added", "days": 30 }] });
     assert_eq!(s.api(&manager, "PUT", &path, all).ok()["tracks"], 0);
 }
+
+#[test]
+fn songs_and_folders_tell_their_playlists() {
+    let s = Server::new();
+    let admin = s.admin();
+    let station = s.station(&admin);
+    let other = s.api(&admin, "POST", "/stations", json!({ "slug": "bar", "name": "Bar" })).ok();
+    let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    let song = songs[0]["id"].clone();
+    let base = format!("/stations/{station}/playlists");
+    let list = s.api(&admin, "POST", &base, json!({ "name": "Extra" })).ok();
+    let path = format!("{base}/{}/tracks", list["id"]);
+    s.api(&admin, "POST", &path, json!({ "tracks": [song] })).ok();
+
+    let ask = |who: &Client| {
+        let body = json!({ "tracks": [song, 9999], "folders": ["", "Nowhere"] });
+        s.api(who, "POST", "/library/playlists", body).ok()
+    };
+    let found = ask(&admin);
+    let named = |x: &Value| {
+        let all = x["playlists"].as_array().unwrap().clone();
+        all.into_iter().find(|p| p["name"] == "Extra")
+    };
+    let extra = named(&found["tracks"][0]).expect("a playlist of the song");
+    assert_eq!((&extra["listed"], &extra["rules"]), (&json!(true), &json!(false)));
+    assert_eq!((&extra["station"], &extra["folder"]), (&json!(station), &Value::Null));
+    assert_eq!(named(&found["folders"][0]).expect("a playlist of the folder")["tracks"], 1);
+    assert_eq!(found["tracks"][1], json!({ "track": 9999, "playlists": [] }));
+
+    // Playlists of other stations are nobody's business.
+    let guest = invite(&s, &admin, "guest", "viewer", json!([other["id"]]));
+    let found = ask(&guest);
+    assert_eq!(found["tracks"][0]["playlists"], json!([]));
+    assert_eq!(found["folders"][0]["playlists"], json!([]));
+
+    let folders = s.api(&admin, "GET", "/folders", Value::Null).ok();
+    let sum = |all: &Value, key: &str| -> f64 {
+        all.as_array().unwrap().iter().map(|x| x[key].as_f64().unwrap()).sum()
+    };
+    let (known, shown) = (sum(&songs, "duration"), sum(&folders, "seconds"));
+    assert!(known > 0.0 && (known - shown).abs() < 0.01, "{folders}");
+}
+
+#[test]
+fn songs_from_folders_can_be_taken_out() {
+    let s = Server::new();
+    let admin = s.admin();
+    let station = s.station(&admin);
+    let base = format!("/stations/{station}/playlists");
+    let list = s.api(&admin, "POST", &base, json!({ "name": "All" })).ok();
+    let path = format!("{base}/{}", list["id"]);
+    let body = json!({ "folders": [""] });
+    let before = s.api(&admin, "PUT", &format!("{path}/folders"), body).ok()["tracks"].clone();
+    let song = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"][0].clone();
+    let send = |who: &Client, what: &str| {
+        s.api(who, "POST", &format!("{path}/tracks/{what}"), json!({ "tracks": [song["id"]] }))
+    };
+    let out = || s.api(&admin, "GET", &format!("{path}/tracks/excluded"), Value::Null).ok();
+
+    let less = send(&admin, "remove").ok()["tracks"].clone();
+    assert_eq!(less.as_i64().unwrap(), before.as_i64().unwrap() - 1);
+    assert_eq!((&out()[0]["id"], out().as_array().unwrap().len()), (&song["id"], 1));
+    let guest = invite(&s, &admin, "guest", "operator", Value::Null);
+    assert_eq!(send(&guest, "readmit").status, 403);
+    assert_eq!(send(&admin, "readmit").ok()["tracks"], before);
+    assert_eq!(out(), json!([]));
+}

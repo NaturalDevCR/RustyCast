@@ -10,6 +10,8 @@ It works like the file manager of a computer:
 - Drag tracks and folders to another folder: in the list, in the tree on the left, or in the path at the top. **Undo** takes back the last move.
 - Drop files or whole folders from your computer to upload them where you drop them.
 - The right mouse button, or the three dots, opens a menu with everything else: rename, add to a playlist, edit details, move to the trash.
+- The button with the list icon says how many playlists a song or folder belongs to. Click it to see which ones and why: added by hand, through a folder, or because of rules.
+- Folders show the length of all their songs, including those in the folders inside.
 - Keys: arrows, Enter, Backspace for the folder above, F2 to rename one file or all selected ones, Delete, Ctrl+A and Ctrl+Z.
 
 Playlists, cue points and history follow a file when it moves. Deleted tracks wait in the trash for 30 days. A folder that also contains other files, such as pictures, cannot be deleted from the panel.
@@ -30,6 +32,17 @@ Select several tracks and choose **Rename**. The names are made from a format su
 The headphones next to a song play it in the browser, and no station hears it. The slider at the bottom of the panel moves to any place in the song. With the arrow keys it moves 5 seconds.
 
 Open a song to see its format, bitrate, sampling and channels, next to its length, loudness and size. They come from the file itself. **Lossless** is about the format: a file that was made from an MP3 stays as good as that MP3. Of formats that need FFmpeg, such as WMA, only the name may be known.
+
+## The songs of a playlist
+
+Open a playlist to work with its songs. The headphones play one, and the three dots or the right mouse button show everything else. Use the boxes to do the same with several.
+
+- **Remove from this playlist** leaves the file alone. It also works for songs that come from a folder or fulfil the rules: they wait under **Removed songs**, from where they can come back.
+- **Move to another playlist** adds the songs there and removes them here.
+- **Move to another folder** moves the files. Songs that are in the playlist because of their folder leave it if the new folder does not belong to it.
+- **Move to the trash** takes the songs away from all stations. They can be restored for 30 days.
+
+A playlist can get more hours in the schedule than it has music for. RustyCast then says how long it lasts and asks first, because its songs will repeat. It compares the hours of the day on which the playlist plays most. Announcements that play every so many songs or minutes are not checked.
 
 ## Splitting a recording into songs
 
@@ -105,7 +118,7 @@ A mood that a rule of a playlist uses cannot be deleted. Your files are not chan
 
 ### Songs that fit together
 
-Turn on **Mix by tempo, key and energy** in the settings of a station, under **Playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
+Turn on **Mix by tempo, key and energy** in the settings of a station, under **Auto-DJ and playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
 
 Playlists, hours, clockwheels, moods and the rules against repetitions decide first which songs may play. Among those, the auto-DJ looks for songs in this order:
 

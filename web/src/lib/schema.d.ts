@@ -505,6 +505,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/playlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The playlists that songs and folders belong to, and why.
+         * @description Leaves out what the login may not see. Up to 10000 entries at once.
+         */
+        post: operations["files_connections"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/scan": {
         parameters: {
             query?: never;
@@ -1545,6 +1565,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/excluded": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tracks that somebody took out, although the folders or rules of the playlist bring them. */
+        get: operations["playlists_excluded_tracks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/readmit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Let the folders and rules of the playlist decide about these tracks again. */
+        post: operations["playlists_readmit_tracks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stations/{station}/playlists/{playlist}/tracks/remove": {
         parameters: {
             query?: never;
@@ -1554,6 +1608,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Take tracks out of a playlist. Those from its folders or because of its rules stay out, until
+         *     somebody adds them or takes this back.
+         */
         post: operations["playlists_remove_tracks"];
         delete?: never;
         options?: never;
@@ -2515,6 +2573,10 @@ export interface components {
             /** Format: float */
             threshold_db: number;
         };
+        Connections: {
+            folders: components["schemas"]["FolderConnections"][];
+            tracks: components["schemas"]["TrackConnections"][];
+        };
         /** @enum {string} */
         CookieState: "untested" | "accepted" | "rejected";
         CookieStatus: {
@@ -2993,6 +3055,10 @@ export interface components {
             /** Format: int64 */
             track: number;
         };
+        Entries: {
+            folders?: string[];
+            tracks?: number[];
+        };
         EqBand: {
             dynamic?: components["schemas"]["EqDynamics"];
             enabled: boolean;
@@ -3286,6 +3352,11 @@ export interface components {
         Folder: {
             path: string;
             /**
+             * Format: double
+             * @description How long they last together, as far as it is known.
+             */
+            seconds: number;
+            /**
              * @description The only stations that may use this folder and those inside. Without a value, the folder has
              *     no limit of its own.
              */
@@ -3296,6 +3367,10 @@ export interface components {
              */
             tracks: number;
         };
+        FolderConnections: {
+            folder: string;
+            playlists: components["schemas"]["FolderPlaylist"][];
+        };
         FolderLimit: {
             path: string;
             /** @description The only stations that may use the folder and those inside. `null` shares it with all. */
@@ -3303,6 +3378,25 @@ export interface components {
         };
         FolderPath: {
             path: string;
+        };
+        /** @description A playlist that contains songs of a folder. */
+        FolderPlaylist: {
+            enabled: boolean;
+            /**
+             * @description The folder of the playlist that brings all songs, now and later: this one, or one around
+             *     it. An empty text is the main folder.
+             */
+            folder?: string | null;
+            name: string;
+            /** Format: int64 */
+            playlist: number;
+            /** Format: int64 */
+            station: number;
+            /**
+             * Format: int64
+             * @description Songs from here and from folders inside that belong to the playlist, for whatever reason.
+             */
+            tracks: number;
         };
         Folders: {
             folders: string[];
@@ -5080,6 +5174,11 @@ export interface components {
             /** Format: int32 */
             year?: number | null;
         };
+        TrackConnections: {
+            playlists: components["schemas"]["TrackPlaylist"][];
+            /** Format: int64 */
+            track: number;
+        };
         /** @description How energetic a song is, from 1 (very calm) to 10. */
         TrackEnergy: {
             /** Format: float */
@@ -5147,6 +5246,21 @@ export interface components {
              */
             total: number;
             tracks: components["schemas"]["Track"][];
+        };
+        /** @description A playlist that contains a song. */
+        TrackPlaylist: {
+            enabled: boolean;
+            /** @description The folder of the playlist that contains the song. An empty text is the main folder. */
+            folder?: string | null;
+            /** @description Somebody added the song itself. */
+            listed: boolean;
+            name: string;
+            /** Format: int64 */
+            playlist: number;
+            /** @description The song fulfils the rules of the playlist. */
+            rules: boolean;
+            /** Format: int64 */
+            station: number;
         };
         /**
          * @description One condition. A song must fulfil all rules of a playlist, and one value of each rule is
@@ -6181,6 +6295,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnalysisProgress"];
+                };
+            };
+        };
+    };
+    files_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Entries"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connections"];
                 };
             };
         };
@@ -8072,6 +8209,54 @@ export interface operations {
         };
     };
     playlists_add_tracks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrackIds"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+        };
+    };
+    playlists_excluded_tracks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Track"][];
+                };
+            };
+        };
+    };
+    playlists_readmit_tracks: {
         parameters: {
             query?: never;
             header?: never;

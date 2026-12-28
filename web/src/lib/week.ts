@@ -22,17 +22,39 @@ export function weekday(date: string): number {
 /** One opening of a window. It can begin in the week before and end in the next one. */
 export type Block = { window: number; day: number; from: number; to: number }
 
+/** In minutes. The same time twice is a whole day. */
+const length = (w: S['Window']) => ((minutes(w.to) - minutes(w.from) + DAY - 1) % DAY) + 1
+
+/**
+ * How many minutes windows are open on the day on which they are open longest. Hours past midnight
+ * count for the day on which they begin.
+ */
+export function busiest(windows: S['Window'][]): number {
+  // Periods of dates that overlap do so when one of them begins.
+  const dates = new Set(windows.map((w) => w.first_date ?? ''))
+  const sums = [...dates].flatMap((date) => {
+    const valid = windows.filter(
+      (w) => (w.first_date ?? '') <= date && (!w.last_date || w.last_date >= date),
+    )
+    return [1, 2, 3, 4, 5, 6, 7].map((day) =>
+      valid.reduce(
+        (sum, w) => (w.days?.length && !w.days.includes(day) ? sum : sum + length(w)),
+        0,
+      ),
+    )
+  })
+  return Math.max(0, ...sums)
+}
+
 export function blocks(windows: S['Window'][], monday: string): Block[] {
   return windows.flatMap((w, window) => {
     const begin = minutes(w.from)
-    // The same time twice is a whole day.
-    const length = ((minutes(w.to) - begin + DAY - 1) % DAY) + 1
     return [-1, 0, 1, 2, 3, 4, 5, 6].flatMap((day) => {
       if (w.days?.length && !w.days.includes(((day + 7) % 7) + 1)) return []
       const date = addDays(monday, day)
       if ((w.first_date && date < w.first_date) || (w.last_date && date > w.last_date)) return []
       const from = day * DAY + begin
-      return from + length > 0 ? [{ window, day, from, to: from + length }] : []
+      return from + length(w) > 0 ? [{ window, day, from, to: from + length(w) }] : []
     })
   })
 }

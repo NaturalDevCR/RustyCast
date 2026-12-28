@@ -12,6 +12,7 @@
   import { api, ok, type S } from '../lib/api'
   import { lang, presetName, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
+  import { span } from '../lib/format'
   import { route } from '../lib/route.svelte'
   import { attempt, toasts } from '../lib/toast.svelte'
   import {
@@ -29,6 +30,7 @@
   } from '../lib/week'
   import { ask } from '../ui/ask.svelte'
   import Calendar, { type Item, type Point, type Shown, type Times } from '../ui/Calendar.svelte'
+  import { enough, excess } from '../ui/enough'
   import { dayNames, hours, kindText } from '../ui/kind'
   import { colorOf } from '../ui/state'
   import BlockDialog from './BlockDialog.svelte'
@@ -117,7 +119,10 @@
         name: p.name,
         color: colorOf(p),
         soft: kind.type === 'rotation',
-        note: [...timed, ...when].join(' · '),
+        // Announcements are not about how long they last.
+        note: [...timed, ...when, ...(timed.length || !p.tracks ? [] : [span(p.seconds)])].join(
+          ' · ',
+        ),
         warning: p.tracks ? undefined : t('schedule.no_tracks'),
         priority,
         kind: kind.type,
@@ -263,6 +268,13 @@
     return ask(t('schedule.only_ask', { name: e.name }), t('schedule.only'))
   }
 
+  const playlistOf = (key: string) => playlists.find((p) => `p${p.id}` === key)
+  /** Whether a playlist has enough songs for its new hours, or somebody accepts that it has not. */
+  async function fits(key: string, windows: S['Window'][]): Promise<boolean> {
+    const p = playlistOf(key)
+    return !p || enough(p, windows)
+  }
+
   /** Which days a change is meant for. */
   let choice = $state.raw<{ at: Point; day: string; answer: (all: boolean | null) => void } | null>(
     null,
@@ -291,16 +303,16 @@
     const { key } = block.item
     const windows = windowsOf(key)
     const rest = copy ? windows : remove(windows, block, all)
-    await store({ [key]: insert(rest, moved(windows, block, times, all)) })
+    const next = insert(rest, moved(windows, block, times, all))
+    if (await fits(key, next)) await store({ [key]: next })
   }
   async function assign(block: Shown, key: string, at: Point) {
     const all = await which(block, at)
     if (all === null || !(await agree(key))) return
     const windows = windowsOf(block.item.key)
-    await store({
-      [block.item.key]: remove(windows, block, all),
-      [key]: insert(windowsOf(key), moved(windows, block, block, all)),
-    })
+    const next = insert(windowsOf(key), moved(windows, block, block, all))
+    if (!(await fits(key, next))) return
+    await store({ [block.item.key]: remove(windows, block, all), [key]: next })
   }
   const windowAt = ({ from, to }: Times): S['Window'] => ({
     from: clock(from),
@@ -310,18 +322,34 @@
   async function add(key: string | null, times: Times) {
     const window = windowAt(times)
     if (!key) editing = { block: null, window }
-    else if (await agree(key)) await store({ [key]: insert(windowsOf(key), window) })
+    else if (await agree(key)) {
+      const next = insert(windowsOf(key), window)
+      if (await fits(key, next)) await store({ [key]: next })
+    }
   }
-  /** From the dialog, for all days of the window. */
-  async function change(key: string, window: S['Window']) {
+  /** All hours of a list with those from the dialog. */
+  function withHours(key: string, window: S['Window']): S['Window'][] {
     const block = editing?.block
-    if (key !== block?.item.key && !(await agree(key))) return
+    const own = windowsOf(key)
+    const rest = block?.item.key === key ? own.filter((_, i) => i !== block.window) : own
+    return insert(rest, window)
+  }
+  /** From the dialog, for all days of the window. Tells whether nobody changed their mind. */
+  async function change(key: string, window: S['Window']): Promise<boolean> {
+    const block = editing?.block
+    if (key !== block?.item.key && !(await agree(key))) return false
+    const next = withHours(key, window)
+    if (!(await fits(key, next))) return false
     const old = block && windowsOf(block.item.key).filter((_, i) => i !== block.window)
-    if (block && block.item.key === key) return store({ [key]: insert(old!, window) })
-    await store({
-      ...(block && { [block.item.key]: old! }),
-      [key]: insert(windowsOf(key), window),
-    })
+    void store({ ...(block && { [block.item.key]: old! }), [key]: next })
+    return true
+  }
+  /** What the dialog says about a playlist and its hours. */
+  function about(key: string, window: S['Window']) {
+    const p = playlistOf(key)
+    if (!p?.tracks) return null
+    const time = excess(p, withHours(key, window))
+    return { seconds: p.seconds, warning: time && t('schedule.too_long', { hours: span(time) }) }
   }
 </script>
 
@@ -468,6 +496,7 @@
     {lists}
     onclose={() => (editing = null)}
     onsave={change}
+    {about}
     onremove={() =>
       e.block && store({ [e.block.item.key]: remove(windowsOf(e.block.item.key), e.block, true) })}
     onedit={open}

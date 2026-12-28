@@ -28,16 +28,21 @@ pub(crate) fn belongs() -> String {
     format!(
         "EXISTS (SELECT 1 FROM playlist o WHERE o.id = coalesce(p.source, p.id) AND (
             EXISTS (SELECT 1 FROM playlist_track l WHERE l.playlist = o.id AND l.track = t.id)
-            OR EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
-            OR {})
+            OR (EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
+                OR {}) AND NOT {EXCLUDED})
          AND {})",
         accepted("o.rules"),
         usable("= o.station")
     )
 }
 
+/// SQL that is true if somebody took track `t` out of playlist `o`. That only matters for songs
+/// that nobody added by hand.
+pub(crate) const EXCLUDED: &str =
+    "EXISTS (SELECT 1 FROM playlist_excluded e WHERE e.playlist = o.id AND e.track = t.id)";
+
 /// SQL that is true if track `t` is somewhere in folder `f`.
-const IN_FOLDER: &str = "(f.folder = '' OR t.folder = f.folder
+pub(crate) const IN_FOLDER: &str = "(f.folder = '' OR t.folder = f.folder
      OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/')";
 
 /// SQL that is true if track `t` fulfils rules, given as an expression. The moods are only looked
@@ -65,6 +70,7 @@ pub(crate) fn members() -> String {
          WHERE o.id = {OWNER} AND {usable}
          AND (EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
             OR {accepted})
+         AND NOT {EXCLUDED}
          AND t.id NOT IN (SELECT track FROM playlist_track WHERE playlist = {OWNER})"
     )
 }
