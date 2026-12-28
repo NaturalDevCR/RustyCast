@@ -66,7 +66,7 @@ If silence finds too many cuts, ask for a longer silence or a longer song. If it
 
 ## Analysis
 
-Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
+Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, a line below the title of the library shows how many songs are ready. Click it to see roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
 
 It uses a quarter of the processor cores, so that the stations are not disturbed. `RUSTYCAST_ANALYSIS_THREADS` sets another number, which helps with a large library.
 

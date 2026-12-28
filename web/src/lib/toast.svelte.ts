@@ -1,19 +1,32 @@
 import { ApiError } from './api'
 import { errorText, t } from './i18n.svelte'
 
-type Toast = { id: number; text: string; bad: boolean }
+type Toast = { id: number; text: string; bad: boolean; times: number }
 
 class Toasts {
   list = $state<Toast[]>([])
+  /** Grows with every message, because a repeated one has to come to the front again. */
+  raised = $state(0)
   #next = 1
+  #timers = new Map<number, ReturnType<typeof setTimeout>>()
 
+  /** A message that is still in sight is counted and stays longer, instead of covering more. */
   show(text: string, bad = false) {
-    const id = this.#next++
-    this.list.push({ id, text, bad })
-    setTimeout(() => this.close(id), bad ? 8000 : 3500)
+    const same = this.list.find((t) => t.text === text && t.bad === bad)
+    const id = same?.id ?? this.#next++
+    if (same) same.times++
+    else this.list.push({ id, text, bad, times: 1 })
+    this.raised++
+    clearTimeout(this.#timers.get(id))
+    this.#timers.set(
+      id,
+      setTimeout(() => this.close(id), bad ? 8000 : 3500),
+    )
   }
 
   close(id: number) {
+    clearTimeout(this.#timers.get(id))
+    this.#timers.delete(id)
     this.list = this.list.filter((t) => t.id !== id)
   }
 }

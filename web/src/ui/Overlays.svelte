@@ -25,7 +25,7 @@
   </dialog>
 {/if}
 
-{#key toasts.list.length}
+{#key toasts.raised}
   {#if toasts.list.length}
     <div
       popover="manual"
@@ -39,7 +39,8 @@
             ? 'bg-bad-soft text-ink'
             : 'bg-ink text-bg'}"
         >
-          <span class="grow break-words">{toast.text}</span>
+          <span class="min-w-0 grow break-words">{toast.text}</span>
+          {#if toast.times > 1}<span class="num shrink-0 opacity-70">×{toast.times}</span>{/if}
           <button class="icon-btn" aria-label={t('close')} onclick={() => toasts.close(toast.id)}>
             <X size={18} />
           </button>

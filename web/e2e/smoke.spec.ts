@@ -162,6 +162,31 @@ test('songs are found by tempo and key', async () => {
   await dialog.getByRole('button', { name: 'Close' }).click()
 })
 
+test('equal messages are counted instead of covering the page', async () => {
+  await go('Music library')
+  await button(/^Tone 262/).dblclick()
+  const dialog = page.getByRole('dialog')
+  const energy = dialog.getByRole('spinbutton', { name: 'Energy' })
+  const messages = page.locator('[popover]')
+  await expect(messages).toHaveCount(0)
+  for (const [i, value] of ['3', '4', '5'].entries()) {
+    await energy.fill(value)
+    await dialog.getByRole('button', { name: 'Save values' }).click()
+    await expect(messages.getByText('Saved')).toHaveCount(1)
+    if (i) await expect(messages).toContainText(`×${i + 1}`)
+  }
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await messages.getByRole('button', { name: 'Close' }).click()
+  await expect(messages).toHaveCount(0)
+  await button(/^Tone 262/).dblclick()
+  await dialog
+    .getByRole('form', { name: 'Tempo, key and energy' })
+    .getByRole('button', { name: 'Back to automatic' })
+    .click()
+  await expect(dialog.getByText('From 1, very calm, to 10')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+})
+
 test('a tempo limit covers what the list shows as that number', async () => {
   const found = await page.request.get('/api/v1/tracks?search=Tone%20262')
   const [{ id }] = (await found.json()).tracks
@@ -251,8 +276,15 @@ test('a new folder is in sight although songs were filtered', async () => {
 })
 
 test('the library shows how far the analysis is', async () => {
-  const card = page.getByRole('region', { name: 'Analysis of songs' })
-  await expect(card).toHaveCount(0)
+  const line = button('Details of the analysis')
+  const table = page.getByRole('table')
+  await expect(line).toHaveCount(0)
+  // Moods do not need a station.
+  await expect(page.getByRole('button', { name: 'Moods', exact: true })).toBeVisible()
+  // Without the list of finished uploads.
+  await page.reload()
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  const place = await table.boundingBox()
   // The songs of this test are ready too soon to look at it.
   const progress = {
     done: 30,
@@ -272,17 +304,24 @@ test('the library shows how far the analysis is', async () => {
     })
   })
   await page.reload()
-  await expect(card).toContainText('Analyzing songs: 30 of 100')
+  await expect(line).toContainText('Analyzing songs: 30 of 100 · 30 %')
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  // Nothing moves because of it.
+  expect(await table.boundingBox()).toEqual(place)
+  await line.click()
+  const card = page.getByRole('dialog', { name: 'Analysis of songs' })
   await expect(card).toContainText('30 % · about 25 min left')
   await expect(card).toContainText('New or changed: 10')
   await expect(card).toContainText('can be played already: 60')
   await expect(card).toContainText('Now: One.mp3')
   await expect(card.getByRole('progressbar')).toHaveAttribute('value', '30')
+  await card.getByRole('button', { name: 'Close' }).click()
   real = true
   await page.unroute('**/api/v1/library/analysis')
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Music library' })).toBeVisible()
-  await expect(card).toHaveCount(0)
+  await expect(page.getByText(/^6 tracks · /)).toBeVisible()
+  await expect(line).toHaveCount(0)
+  expect(await table.boundingBox()).toEqual(place)
 })
 
 test('a list that cannot be loaded says why', async () => {
