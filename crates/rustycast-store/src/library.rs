@@ -12,6 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 
 use crate::db::{Result, found, unique};
 use crate::folders::{belongs, members, usable};
+use crate::moods::{TrackMood, add_moods, has_mood};
 use crate::{Store, StoreError, now};
 
 /// Condition for tracks that can go on air.
@@ -66,6 +67,7 @@ pub struct Track {
     pub tempo: Tempo,
     pub key: TrackKey,
     pub energy: TrackEnergy,
+    pub moods: Vec<TrackMood>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -208,6 +210,7 @@ pub(crate) fn mix(r: &Row) -> rusqlite::Result<Mix> {
     Ok(Mix { bpm: r.get("mix_bpm")?, key: r.get("mix_key")?, energy_start: start, energy_end: end })
 }
 
+/// Without the moods, which `add_moods` fills in.
 pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
     let analysis: String = r.get("analysis")?;
     Ok(Track {
@@ -246,6 +249,7 @@ pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
         tempo: tempo(r)?,
         key: musical_key(r)?,
         energy: energy(r)?,
+        moods: Vec::new(),
     })
 }
 
@@ -346,6 +350,8 @@ pub struct TrackQuery {
     pub key: Option<String>,
     /// With `key`: also the keys that mix well with it.
     pub compatible: bool,
+    /// Only tracks with this mood.
+    pub mood: Option<i64>,
     pub filter: TrackFilter,
     pub sort: TrackSort,
     pub descending: bool,
@@ -720,18 +726,24 @@ impl Store {
 
     pub fn track(&self, id: i64) -> Result<Track> {
         self.read(|c| {
-            c.prepare_cached("SELECT * FROM track WHERE id = ?1")?
+            let mut found = c
+                .prepare_cached("SELECT * FROM track WHERE id = ?1")?
                 .query_row([id], track)
                 .optional()?
-                .ok_or(StoreError::NotFound)
+                .ok_or(StoreError::NotFound)?;
+            add_moods(c, std::slice::from_mut(&mut found))?;
+            Ok(found)
         })
     }
 
     pub fn track_by_path(&self, path: &str) -> Result<Option<Track>> {
         self.read(|c| {
-            Ok(c.prepare_cached("SELECT * FROM track WHERE path = ?1")?
+            let mut found = c
+                .prepare_cached("SELECT * FROM track WHERE path = ?1")?
                 .query_row([path], track)
-                .optional()?)
+                .optional()?;
+            add_moods(c, found.as_mut_slice())?;
+            Ok(found)
         })
     }
 
@@ -818,6 +830,14 @@ impl Store {
             };
             conditions.push(format!("{KEY} IN ({})", keys.join(", ")));
         }
+        if let Some(mood) = q.mood {
+            args.push(Value::Integer(mood));
+            conditions.push(format!(
+                "EXISTS (SELECT 1 FROM mood m WHERE m.id = ?{} AND {})",
+                args.len(),
+                has_mood()
+            ));
+        }
         let direction = if q.descending { "DESC" } else { "ASC" };
         let order = match q.sort {
             // A playlist has an order of its own.
@@ -842,7 +862,7 @@ impl Store {
                     "SELECT count(*) FROM {from} WHERE ?1 IS ?1 AND {conditions}"
                 ))?
                 .query_row(params_from_iter(&args), |r| r.get(0))?;
-            let page = c
+            let mut page: Vec<Track> = c
                 .prepare_cached(&format!(
                     "SELECT t.* FROM {from} WHERE ?1 IS ?1 AND {conditions}
                      ORDER BY {order}, t.id LIMIT {} OFFSET {}",
@@ -851,6 +871,7 @@ impl Store {
                 ))?
                 .query_map(params_from_iter(&args), track)?
                 .collect::<rusqlite::Result<_>>()?;
+            add_moods(c, &mut page)?;
             Ok((page, total))
         })
     }
@@ -1135,12 +1156,13 @@ impl Store {
             let total = c
                 .prepare_cached(&format!("SELECT count(*) {sql}"))?
                 .query_row(params![station, query], |r| r.get(0))?;
-            let page = c
+            let mut page: Vec<Track> = c
                 .prepare_cached(&format!(
                     "SELECT t.* {sql} ORDER BY t.artist COLLATE NOCASE, t.title COLLATE NOCASE LIMIT ?3 OFFSET ?4"
                 ))?
                 .query_map(params![station, query, limit.min(100), offset], track)?
                 .collect::<rusqlite::Result<_>>()?;
+            add_moods(c, &mut page)?;
             Ok((page, total))
         })
     }

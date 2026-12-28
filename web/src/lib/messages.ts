@@ -58,6 +58,11 @@ export const messages: Record<string, string> = {
     'Los puntos deben estar en orden: inicio, mezcla, final',
   'the key must be a code from 1A to 12B': 'La tonalidad debe ser un código de 1A a 12B',
   'the tempo must be between 20 and 300': 'El tempo debe estar entre 20 y 300',
+  'the name of a mood has 1 to 40 characters and no commas':
+    'El nombre de un ambiente tiene de 1 a 40 caracteres y ninguna coma',
+  'the library can have up to 50 moods': 'La biblioteca puede tener hasta 50 ambientes',
+  'a rule of the playlist `{}` uses this mood': 'Una regla de la lista «{}» usa este ambiente',
+  'there is no such mood': 'Este ambiente no existe',
   'the energy must be between 1 and 10': 'La energía debe estar entre 1 y 10',
   'the lowest tempo must not be above the highest':
     'El tempo mínimo no puede ser mayor que el máximo',

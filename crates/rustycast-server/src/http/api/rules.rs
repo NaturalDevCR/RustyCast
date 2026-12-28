@@ -29,7 +29,11 @@ struct Rules {
     rules: Vec<TrackRule>,
 }
 
-fn check_range<T: PartialOrd + Copy>(min: Option<T>, max: Option<T>, all: (T, T)) -> ApiResult<()> {
+pub(super) fn check_range<T: PartialOrd + Copy>(
+    min: Option<T>,
+    max: Option<T>,
+    all: (T, T),
+) -> ApiResult<()> {
     if min.is_none() && max.is_none() {
         return Err(ApiError::invalid("a rule needs a value"));
     }
@@ -44,12 +48,26 @@ fn check_range<T: PartialOrd + Copy>(min: Option<T>, max: Option<T>, all: (T, T)
     Ok(())
 }
 
-fn check_count(values: usize) -> ApiResult<()> {
+pub(super) fn check_count(values: usize) -> ApiResult<()> {
     match values {
         0 => Err(ApiError::invalid("a rule needs a value")),
         1..=50 => Ok(()),
         _ => Err(ApiError::invalid("a rule can have up to 50 values")),
     }
+}
+
+/// Checks names and takes the spaces around them away.
+pub(super) fn check_names(values: &mut [String]) -> ApiResult<()> {
+    for value in values {
+        *value = value.trim().to_owned();
+        if !value.chars().any(char::is_alphanumeric) {
+            return Err(ApiError::invalid("a rule needs a value"));
+        }
+        if value.chars().count() > 200 {
+            return Err(ApiError::invalid("a value of a rule can have up to 200 characters"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks the rules and brings names into their usual form.
@@ -65,17 +83,7 @@ fn check(app: &App, station: i64, rules: &mut [TrackRule]) -> ApiResult<()> {
             TrackRule::Key { keys, .. } => check_count(keys.len())?,
             TrackRule::Genre { values, .. } | TrackRule::Artist { values, .. } => {
                 check_count(values.len())?;
-                for value in values {
-                    *value = value.trim().to_owned();
-                    if !value.chars().any(char::is_alphanumeric) {
-                        return Err(ApiError::invalid("a rule needs a value"));
-                    }
-                    if value.chars().count() > 200 {
-                        return Err(ApiError::invalid(
-                            "a value of a rule can have up to 200 characters",
-                        ));
-                    }
-                }
+                check_names(values)?;
             }
             TrackRule::Folder { values, .. } => {
                 check_count(values.len())?;
@@ -85,6 +93,13 @@ fn check(app: &App, station: i64, rules: &mut [TrackRule]) -> ApiResult<()> {
                     if !access.allow(folder, &[station]) {
                         return Err(ApiError::invalid("this station cannot use this folder"));
                     }
+                }
+            }
+            TrackRule::Mood { values, .. } => {
+                check_count(values.len())?;
+                let moods = app.store.library_moods()?;
+                if values.iter().any(|v| moods.iter().all(|m| m.id != *v)) {
+                    return Err(ApiError::invalid("there is no such mood"));
                 }
             }
             TrackRule::Added { days: Some(days), from: None, to: None } => {

@@ -20,6 +20,7 @@
     ScanSearch,
     Scissors,
     SlidersHorizontal,
+    Smile,
     Square,
     Tags,
     Trash2,
@@ -46,10 +47,12 @@
   import FolderTree from '../ui/FolderTree.svelte'
   import Menu, { type Entry } from '../ui/Menu.svelte'
   import AddToPlaylist from './AddToPlaylist.svelte'
+  import BulkMoods from './BulkMoods.svelte'
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
   import AnalysisStatus from './AnalysisStatus.svelte'
   import FolderStations from './FolderStations.svelte'
+  import Moods from './Moods.svelte'
   import SplitsLink from './splits/SplitsLink.svelte'
   import RenameTracks from './RenameTracks.svelte'
   import TrackFilters, { asQuery, type Filters } from './TrackFilters.svelte'
@@ -93,7 +96,10 @@
   let filters = $state.raw<Filters>({})
   let filtering = $state(false)
   const filtered = $derived(
-    filters.bpm_min != null || filters.bpm_max != null || filters.key != null,
+    filters.bpm_min != null ||
+      filters.bpm_max != null ||
+      filters.key != null ||
+      filters.mood != null,
   )
   const listing = $derived(!view && !search.trim() && !filtered)
   /** Folders are not in sight while songs are searched or filtered. */
@@ -117,9 +123,17 @@
   const several = $derived(manager && view !== 'trash' && !folders.length && ids.length > 1)
   let anchor = $state('')
 
-  let dialog = $state<'move' | 'tags' | 'playlist' | 'duplicates' | 'stations' | 'names' | null>(
-    null,
-  )
+  let dialog = $state<
+    | 'moods'
+    | 'song_moods'
+    | 'move'
+    | 'tags'
+    | 'playlist'
+    | 'duplicates'
+    | 'stations'
+    | 'names'
+    | null
+  >(null)
   let open = $state.raw<S['Track'] | null>(null)
   let menu = $state.raw<{ x: number; y: number; entries: Entry[] } | null>(null)
   /** The entry whose name is being changed. */
@@ -553,6 +567,7 @@
       ...(songs
         ? [
             { label: t('library.tags'), icon: Tags, run: () => (dialog = 'tags') },
+            { label: t('moods.correct'), icon: Smile, run: () => (dialog = 'song_moods') },
             {
               label: t('library.analyze'),
               icon: ScanSearch,
@@ -721,6 +736,11 @@
         <RefreshCw size={18} />
       </button>
       <SplitsLink />
+      {#if everywhere}
+        <button class="btn" onclick={() => (dialog = 'moods')}>
+          <Smile size={18} />{t('moods')}
+        </button>
+      {/if}
       <button class="btn" onclick={() => (dialog = 'duplicates')}>
         <CopyIcon size={18} />{t('duplicates')}
       </button>
@@ -915,6 +935,7 @@
                 <td class="max-sm:hidden"></td>
                 <td class="max-md:hidden"></td>
                 <td class="max-md:hidden"></td>
+                <td class="max-lg:hidden"></td>
                 <td class="max-md:hidden"></td>
                 <td class="max-2xl:hidden"></td>
                 <td class="text-right">{@render more(key, leaf(b.path))}</td>
@@ -950,6 +971,9 @@
                           {:else if track.analysis === 'pending'}
                             <span class="tag">{t('track.pending')}</span>
                           {/if}
+                          {#each track.moods.filter((m) => m.has) as mood (mood.id)}
+                            <span class="tag mr-1 max-md:hidden">{mood.name}</span>
+                          {/each}
                         </span>
                       </button>
                     {/if}
@@ -1097,6 +1121,10 @@
   <RenameTracks tracks={ordered} onclose={() => (dialog = null)} ondone={renamed} />
 {:else if dialog === 'tags'}
   <BulkTags tracks={ids} onclose={() => (dialog = null)} ondone={load} />
+{:else if dialog === 'moods'}
+  <Moods onclose={() => (dialog = null)} />
+{:else if dialog === 'song_moods'}
+  <BulkMoods tracks={ids} onclose={() => (dialog = null)} ondone={load} />
 {:else if dialog === 'playlist'}
   <AddToPlaylist
     tracks={ids}

@@ -108,7 +108,7 @@ async fn track(
 }
 
 /// Runs a change of some tracks and tells everybody about it.
-async fn change<T: Send + 'static>(
+pub(super) async fn change<T: Send + 'static>(
     app: Arc<App>,
     auth: Auth,
     tracks: Vec<i64>,

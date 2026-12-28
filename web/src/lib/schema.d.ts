@@ -696,6 +696,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/moods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The moods that songs can have. */
+        get: operations["library_moods"];
+        put?: never;
+        /** Create a mood. Songs within its limits have it from now on. Needs an account for all stations. */
+        post: operations["library_create_mood"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moods/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Which tracks would have a mood because of some limits. Nothing changes. */
+        post: operations["library_preview_mood"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moods/{mood}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change the name or the limits of a mood. Corrections by hand stay. */
+        put: operations["library_update_mood"];
+        post?: never;
+        /** Delete a mood and its corrections. Not possible while a rule of a playlist uses it. */
+        delete: operations["library_delete_mood"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/moods/{mood}/tracks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Correct a mood of some tracks by hand. */
+        put: operations["library_set_track_moods"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/password": {
         parameters: {
             query?: never;
@@ -3320,6 +3390,17 @@ export interface components {
         };
         /** @enum {string} */
         Kind: "track" | "album" | "playlist";
+        LibraryMood: {
+            /** Format: int64 */
+            id: number;
+            limits: components["schemas"]["MoodLimits"];
+            name: string;
+            /**
+             * Format: int64
+             * @description How many tracks have it. Only if asked for.
+             */
+            tracks?: number | null;
+        };
         LibraryStats: {
             /** Format: int64 */
             bytes: number;
@@ -3448,6 +3529,47 @@ export interface components {
         Mood: {
             /** @description One of the `moods` of the station. */
             mood: string;
+        };
+        MoodEdit: {
+            limits: components["schemas"]["MoodLimits"];
+            /** @description Up to 40 characters, without commas. */
+            name: string;
+        };
+        /** @description Which songs have a mood on their own. Without any limit or genre, none do. */
+        MoodLimits: {
+            /**
+             * Format: double
+             * @default null
+             */
+            energy_max: number | null;
+            /**
+             * Format: double
+             * @description From 1, very calm, to 10.
+             * @default null
+             */
+            energy_min: number | null;
+            /**
+             * @description Songs of these genres may be up to 2 points outside of the energy, or have none. `House`
+             *     includes `Deep House`.
+             * @default []
+             */
+            genres: string[];
+            /**
+             * @description Songs of these genres never have the mood on their own.
+             * @default []
+             */
+            not_genres: string[];
+            /**
+             * Format: double
+             * @default null
+             */
+            tempo_max: number | null;
+            /**
+             * Format: double
+             * @description Beats per minute.
+             * @default null
+             */
+            tempo_min: number | null;
         };
         MoveTracks: {
             folder: string;
@@ -4935,6 +5057,7 @@ export interface components {
             manual: components["schemas"]["CuePoints"];
             /** @description The file has disappeared from the disk. */
             missing: boolean;
+            moods: components["schemas"]["TrackMood"][];
             /** @description Relative to the media folder, with `/` between folders. */
             path: string;
             /** Format: int64 */
@@ -4986,6 +5109,27 @@ export interface components {
             tag?: string | null;
             /** @description The one that counts: `manual`, else `tag`, else `auto`. */
             value?: string | null;
+        };
+        /** @description A mood of a song. */
+        TrackMood: {
+            /**
+             * @description `false` if somebody took it away by hand. Moods that a song simply does not have are not
+             *     listed.
+             */
+            has: boolean;
+            /** Format: int64 */
+            id: number;
+            /** @description Decided by hand. */
+            manual: boolean;
+            name: string;
+        };
+        TrackMoods: {
+            /**
+             * @description `true` gives the mood to the tracks and `false` takes it away. `null` returns to the limits
+             *     of the mood.
+             */
+            has?: boolean | null;
+            tracks: number[];
         };
         TrackPage: {
             /**
@@ -5042,6 +5186,11 @@ export interface components {
             /** @enum {string} */
             type: "folder";
             values: string[];
+        } | {
+            not?: boolean;
+            /** @enum {string} */
+            type: "mood";
+            values: number[];
         } | {
             /** Format: int32 */
             days?: number | null;
@@ -6323,6 +6472,139 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ModuleStatus"];
                 };
+            };
+        };
+    };
+    library_moods: {
+        parameters: {
+            query?: {
+                /** @description Also count the tracks. */
+                count?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryMood"][];
+                };
+            };
+        };
+    };
+    library_create_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoodEdit"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Created"];
+                };
+            };
+        };
+    };
+    library_preview_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoodLimits"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RulePreview"];
+                };
+            };
+        };
+    };
+    library_update_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mood: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoodEdit"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    library_delete_mood: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mood: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    library_set_track_moods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mood: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrackMoods"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -8230,6 +8512,8 @@ export interface operations {
                 key?: string;
                 /** @description With `key`: also the keys that mix well with it. */
                 compatible?: boolean;
+                /** @description Only tracks with this mood. */
+                mood?: number;
                 filter?: components["schemas"]["TrackFilter"];
                 sort?: components["schemas"]["TrackSort"];
                 descending?: boolean;

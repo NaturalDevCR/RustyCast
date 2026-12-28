@@ -4,6 +4,7 @@
   import { draft } from '../lib/full'
   import { presetName, t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
+  import { loadMoods } from '../lib/moods'
   import { attempt } from '../lib/toast.svelte'
   import { ask } from '../ui/ask.svelte'
   import Check from '../ui/Check.svelte'
@@ -60,10 +61,13 @@
       .map((m) => m.trim())
       .filter(Boolean),
   )
-  /** Moods of other playlists that can be added with a click. */
+  let library = $state.raw<string[]>([])
+  attempt(async () => (library = (await loadMoods()).map((m) => m.name)))
+  /** Moods of other playlists and of the library that can be added with a click. */
   const known = $derived(
-    (live.stations.get(station)?.moods ?? []).filter(
-      (m) => !chosen.some((c) => c.toLowerCase() === m.toLowerCase()),
+    [...(live.stations.get(station)?.moods ?? []), ...library].filter(
+      (m, i, all) =>
+        ![...chosen, ...all.slice(0, i)].some((c) => c.toLowerCase() === m.toLowerCase()),
     ),
   )
 

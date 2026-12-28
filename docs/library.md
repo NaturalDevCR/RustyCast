@@ -76,7 +76,7 @@ Songs from 30 seconds to 10 minutes get their tempo in beats per minute (BPM) an
 
 Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor, B for major. `8A` is A minor and `8B` is C major. Two songs mix well if they have the same code, the same letter and the number before or after, or the same number and the other letter. After 12 comes 1.
 
-- The button next to the search finds songs by tempo and key. **Include compatible keys** adds those that mix well.
+- The button next to the search finds songs by tempo, key and [mood](#moods). **Include compatible keys** adds those that mix well.
 - If the file has a tempo or key in its tags, for example from Mixed In Key, Traktor or Rekordbox, that value is used instead of the detected one.
 - Detection makes mistakes. Uncertain values have a question mark. The most common mistake is half or twice the tempo: open the song and use **÷2** or **×2**.
 - Corrections stay in RustyCast, and no new analysis replaces them. Your files are not changed. **Back to automatic** removes them.
@@ -86,6 +86,22 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 The same songs get a number for their energy, from 1 for very calm to 10. It comes from how many attacks a song has and how strong they are, how full its treble is, and how even its level is. The volume of the file does not matter. There is also a value for the first 20 seconds and one for the last 20, because a ballad may begin softly and end with the whole band. Open a song to see them.
 
 If you correct the energy of a song, its beginning and its end change by the same amount. The number is an estimate: compared with the energy that Echo Nest gave 130 songs, it was off by 1.3 points on average.
+
+### Moods
+
+Songs can get moods on their own. Choose **Moods** in the library and either add the four examples (Calm, Soft, Lively and Party) or create your own. A mood has:
+
+- **Energy** and **BPM**: the range that a song must be in. Both are optional.
+- **Genres that help**: their songs may be up to 2 points outside of the energy, because that number is an estimate. They also count if a song has no energy. Here "House" includes "Deep House". Without a range for the energy, these genres decide alone.
+- **Genres that never have it**: their songs are left out.
+
+Songs without a genre are decided by energy and tempo. A song can have several moods. New songs get theirs when they are analyzed, and a change of a mood counts for all songs at once.
+
+- **Corrections.** Open a song and click its moods, or select several songs and use **Correct moods**. Corrections win over the limits, and stay until you choose **Back to automatic**.
+- **By hand only.** A mood without energy, tempo and genres is never given automatically. Use this for moods that RustyCast cannot hear. Energy says how intense a song is, not whether it is happy or sad.
+- **Where they help.** Filter the library by mood, or fill a playlist with the rule **Mood**. To switch a station between moods, give the playlists a mood in their settings as well, see [Moods](integrations.md#moods).
+
+A mood that a rule of a playlist uses cannot be deleted. Your files are not changed.
 
 ### Songs that fit together
 
@@ -147,6 +163,7 @@ A playlist can fill itself. Under **Rules** in a playlist, choose what its songs
 | BPM | From 120 to 126 |
 | Energy | From 7 to 10, for songs that make people dance |
 | Key | 8A, with or without the keys that mix well with it |
+| Mood | One or several [moods](#moods) of the library |
 | Genre, artist | One or several names, or everything that is not one of them |
 | Year | From 1990 to 1999 |
 | Folder | Inside or outside of some folders |

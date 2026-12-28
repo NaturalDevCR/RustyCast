@@ -7,6 +7,7 @@ use rusqlite::params;
 use crate::Store;
 use crate::db::Result;
 use crate::library::{BPM, ENERGY, KEY};
+use crate::moods::has_mood;
 
 /// SQL that is true if track `t` belongs to a folder that `a` limits.
 const LIMITED: &str =
@@ -39,11 +40,14 @@ pub(crate) fn belongs() -> String {
 const IN_FOLDER: &str = "(f.folder = '' OR t.folder = f.folder
      OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/')";
 
-/// SQL that is true if track `t` fulfils rules, given as an expression.
+/// SQL that is true if track `t` fulfils rules, given as an expression. The moods are only looked
+/// up for rules that ask for them.
 pub(crate) fn accepted(rules: &str) -> String {
     format!(
         "({rules} != '[]' AND song_matches({rules}, {BPM}, {KEY}, t.genre, t.artist, t.year,
-            t.folder, t.added_at, {ENERGY}))"
+            t.folder, t.added_at, {ENERGY}, CASE WHEN instr({rules}, '\"type\":\"mood\"')
+            THEN (SELECT coalesce(group_concat(m.id), '') FROM mood m WHERE {}) ELSE '' END))",
+        has_mood()
     )
 }
 

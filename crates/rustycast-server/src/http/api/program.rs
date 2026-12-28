@@ -91,12 +91,17 @@ fn check_playlist(s: &PlaylistSettings) -> ApiResult<()> {
     check_windows(&s.windows)
 }
 
+/// The usual form of the name of a mood.
+pub(super) fn clean_mood(mood: &str) -> String {
+    let words = mood.split(|c: char| c.is_whitespace() || c.is_control());
+    words.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 /// Leaves out empty and repeated names.
 fn clean_moods(s: &mut PlaylistSettings) {
     let mut moods: Vec<String> = Vec::new();
     for mood in &s.moods {
-        let mood = mood.split(|c: char| c.is_whitespace() || c.is_control());
-        let mood = mood.filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        let mood = clean_mood(mood);
         if !mood.is_empty() && !moods.iter().any(|m| same_mood(m, &mood)) {
             moods.push(mood);
         }

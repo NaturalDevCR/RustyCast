@@ -8,6 +8,7 @@ export const KINDS = [
   'energy',
   'key',
   'genre',
+  'mood',
   'artist',
   'year',
   'folder',
@@ -26,6 +27,7 @@ export function blank(type: Kind): Rule {
     case 'genre':
     case 'artist':
     case 'folder':
+    case 'mood':
       return { type, values: [], not: false }
     case 'added':
       return { type, days: 30 }

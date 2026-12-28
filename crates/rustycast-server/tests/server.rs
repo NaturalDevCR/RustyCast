@@ -20,6 +20,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 mod downloads;
 #[path = "server/harmonic.rs"]
 mod harmonic;
+#[path = "server/moods.rs"]
+mod moods;
 #[path = "server/rules.rs"]
 mod rules;
 #[path = "server/splits.rs"]
