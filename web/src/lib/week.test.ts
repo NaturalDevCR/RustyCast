@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import {
   addDays,
   blocks,
+  busiest,
   covered,
   depths,
   DAY,
@@ -124,4 +125,18 @@ test('stronger programs lie on top and leave an edge of the others', () => {
   const item = (from: number, to: number) => ({ from, to })
   const programs = [item(0, 10), item(5, 20), item(8, 9), item(30, 40)]
   expect(depths(programs, [item(35, 50)])).toEqual([0, 1, 2, 1])
+})
+
+test('the busiest day of a playlist', () => {
+  expect(busiest([])).toBe(0)
+  expect(busiest([{ from: '08:00', to: '08:00' }])).toBe(DAY)
+  const evening = { from: '22:00', to: '01:00', days: [2, 5] }
+  expect(busiest([evening])).toBe(180)
+  expect(busiest([evening, { from: '08:00', to: '09:30', days: [1, 5] }])).toBe(270)
+  // Different seasons do not add up, but those that overlap do.
+  const summer = { from: '10:00', to: '12:00', first_date: '2027-06-01', last_date: '2027-08-31' }
+  const winter = { from: '10:00', to: '13:00', first_date: '2027-12-01', last_date: null }
+  expect(busiest([summer, winter])).toBe(180)
+  expect(busiest([summer, winter, evening])).toBe(360)
+  expect(busiest([summer, { ...winter, first_date: '2027-08-31' }])).toBe(300)
 })

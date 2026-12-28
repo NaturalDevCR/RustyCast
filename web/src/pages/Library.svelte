@@ -11,6 +11,7 @@
     FolderPlus,
     FolderUp,
     Headphones,
+    ListMusic,
     ListPlus,
     Lock,
     Music,
@@ -52,6 +53,7 @@
   import Duplicates from './Duplicates.svelte'
   import AnalysisStatus from './AnalysisStatus.svelte'
   import FolderStations from './FolderStations.svelte'
+  import InPlaylists from './InPlaylists.svelte'
   import Moods from './Moods.svelte'
   import SplitsLink from './splits/SplitsLink.svelte'
   import RenameTracks from './RenameTracks.svelte'
@@ -107,6 +109,10 @@
     search = ''
     filters = {}
   }
+  /** In how many playlists the entries are. Without a value, that is not known yet. */
+  let connected = $state.raw<Record<string, number>>({})
+  /** The entry whose playlists are shown. */
+  let linked = $state('')
   const inside = $derived(listing ? (found.get(folder)?.inside ?? []) : [])
   const allowed = $derived(view ? null : limit(found, folder))
 
@@ -212,6 +218,28 @@
   $effect(() => {
     void live.libraryVersion
     loadFolders().catch(console.error)
+  })
+  $effect(() => {
+    void [...live.playlists.values()]
+    if (view === 'trash' || !tracks) return
+    const body = {
+      tracks: tracks.map((x) => x.id),
+      folders: view ? [] : [folder, ...inside.map((b) => b.path)],
+    }
+    let gone = false
+    // Many changes at once, for example while songs are analyzed, are one question.
+    const timer = setTimeout(async () => {
+      const answer = await ok(api.POST('/api/v1/library/playlists', { body })).catch(() => null)
+      if (gone || !answer) return
+      connected = Object.fromEntries([
+        ...answer.tracks.map((x) => [`t:${x.track}`, x.playlists.length]),
+        ...answer.folders.map((x) => [`f:${x.folder}`, x.playlists.length]),
+      ])
+    }, 200)
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
   })
   $effect(() => {
     const here = new Set(keys)
@@ -598,7 +626,9 @@
       icon: key[0] === 'f' ? FolderOpen : Music,
       run: () => enter(key),
     }
-    menu = { x, y, entries: [first, ...actions] }
+    const lists = { label: t('connections.show'), icon: ListMusic, run: () => (linked = key) }
+    const single = chosen.size === 1 && view !== 'trash'
+    menu = { x, y, entries: [first, ...(single ? [lists] : []), ...actions] }
   }
   /** In the tree, a folder is not part of the selection until its menu opens. */
   async function treeMenu(e: MouseEvent, path: string) {
@@ -615,7 +645,11 @@
     menu = {
       x,
       y,
-      entries: [{ label: t('open'), icon: FolderOpen, run: () => show(path) }, ...actions],
+      entries: [
+        { label: t('open'), icon: FolderOpen, run: () => show(path) },
+        { label: t('connections.show'), icon: ListMusic, run: () => (linked = `f:${path}`) },
+        ...actions,
+      ],
     }
   }
 
@@ -646,6 +680,19 @@
     {value}{#if doubtful}<span aria-hidden="true">?</span>
       <span class="sr-only">({t('track.doubtful')})</span>{/if}
   </span>
+{/snippet}
+
+{#snippet lists(key: string, label: string, extra = 'max-sm:hidden')}
+  {const n = $derived(connected[key])}
+  <button
+    class="btn btn-quiet num min-w-13 gap-1! px-2! {n ? '' : 'text-soft/60!'} {extra}"
+    data-own
+    title={t('connections')}
+    aria-label="{t('connections')}: {label}{n == null ? '' : ` (${n})`}"
+    onclick={() => (linked = key)}
+  >
+    <ListMusic size={17} />{n ?? ''}
+  </button>
 {/snippet}
 
 {#snippet check(key: string, label: string)}
@@ -834,6 +881,13 @@
                 <Lock size={12} />{names(allowed)}
               </span>
             {/if}
+            {const here = $derived(found.get(folder))}
+            {#if here?.total}
+              <span class="num hint ml-2 max-sm:hidden">
+                {count(here.total)} · {span(here.seconds)}
+              </span>
+            {/if}
+            {@render lists(`f:${folder}`, place(folder), '')}
           {/if}
         </nav>
         {#if undo}
@@ -927,6 +981,7 @@
                         <span class="block truncate font-medium">{leaf(b.path)}</span>
                         <span class="hint flex items-center gap-2 truncate">
                           {count(b.total)}
+                          <span class="sm:hidden">· {span(b.seconds)}</span>
                           {#if b.stations}
                             <span class="tag gap-1"><Lock size={11} />{names(b.stations)}</span>
                           {/if}
@@ -936,13 +991,16 @@
                   </div>
                 </td>
                 <td class="max-xl:hidden"></td>
-                <td class="max-sm:hidden"></td>
+                <td class="num text-right max-sm:hidden">{b.total ? clock(b.seconds) : '–'}</td>
                 <td class="max-md:hidden"></td>
                 <td class="max-md:hidden"></td>
                 <td class="max-lg:hidden"></td>
                 <td class="max-md:hidden"></td>
                 <td class="max-2xl:hidden"></td>
-                <td class="text-right">{@render more(key, leaf(b.path))}</td>
+                <td class="text-right whitespace-nowrap">
+                  {@render lists(key, leaf(b.path))}
+                  {@render more(key, leaf(b.path))}
+                </td>
               </tr>
             {/each}
             {#each tracks ?? [] as track (track.id)}
@@ -1023,6 +1081,7 @@
                   {dateTime(track.added_at)}
                 </td>
                 <td class="whitespace-nowrap">
+                  {#if view !== 'trash'}{@render lists(key, track.title)}{/if}
                   <button
                     class="icon-btn"
                     data-own
@@ -1146,6 +1205,15 @@
     stations={found.get(folders[0])?.stations ?? null}
     onclose={() => (dialog = null)}
     onsaved={loadFolders}
+  />
+{/if}
+{#if linked}
+  {const path = $derived(linked.slice(2))}
+  {const song = $derived(tracks?.find((x) => `t:${x.id}` === linked))}
+  <InPlaylists
+    name={linked[0] === 'f' ? place(path) : (song?.title ?? '')}
+    entry={linked[0] === 'f' ? { folder: path } : { track: Number(path) }}
+    onclose={() => (linked = '')}
   />
 {/if}
 {#if open}

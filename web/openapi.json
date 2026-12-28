@@ -954,6 +954,37 @@
         }
       }
     },
+    "/api/v1/library/playlists": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "The playlists that songs and folders belong to, and why.",
+        "description": "Leaves out what the login may not see. Up to 10000 entries at once.",
+        "operationId": "files_connections",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Entries"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connections"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/library/scan": {
       "post": {
         "tags": [
@@ -3947,11 +3978,105 @@
         }
       }
     },
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/excluded": {
+      "get": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Tracks that somebody took out, although the folders or rules of the playlist bring them.",
+        "operationId": "playlists_excluded_tracks",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Track"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/tracks/readmit": {
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Let the folders and rules of the playlist decide about these tracks again.",
+        "operationId": "playlists_readmit_tracks",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stations/{station}/playlists/{playlist}/tracks/remove": {
       "post": {
         "tags": [
           "playlists"
         ],
+        "summary": "Take tracks out of a playlist. Those from its folders or because of its rules stay out, until\nsomebody adds them or takes this back.",
         "operationId": "playlists_remove_tracks",
         "parameters": [
           {
@@ -6471,6 +6596,27 @@
         },
         "additionalProperties": false
       },
+      "Connections": {
+        "type": "object",
+        "required": [
+          "tracks",
+          "folders"
+        ],
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderConnections"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackConnections"
+            }
+          }
+        }
+      },
       "CookieState": {
         "type": "string",
         "enum": [
@@ -7350,6 +7496,24 @@
           }
         }
       },
+      "Entries": {
+        "type": "object",
+        "properties": {
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
       "EqBand": {
         "type": "object",
         "required": [
@@ -7998,11 +8162,17 @@
         "type": "object",
         "required": [
           "path",
-          "tracks"
+          "tracks",
+          "seconds"
         ],
         "properties": {
           "path": {
             "type": "string"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double",
+            "description": "How long they last together, as far as it is known."
           },
           "stations": {
             "type": [
@@ -8019,6 +8189,24 @@
             "type": "integer",
             "format": "int64",
             "description": "Tracks directly inside."
+          }
+        }
+      },
+      "FolderConnections": {
+        "type": "object",
+        "required": [
+          "folder",
+          "playlists"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderPlaylist"
+            }
           }
         }
       },
@@ -8052,6 +8240,45 @@
         "properties": {
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "FolderPlaylist": {
+        "type": "object",
+        "description": "A playlist that contains songs of a folder.",
+        "required": [
+          "playlist",
+          "station",
+          "name",
+          "enabled",
+          "tracks"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of the playlist that brings all songs, now and later: this one, or one around\nit. An empty text is the main folder."
+          },
+          "name": {
+            "type": "string"
+          },
+          "playlist": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tracks": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Songs from here and from folders inside that belong to the playlist, for whatever reason."
           }
         }
       },
@@ -12551,6 +12778,25 @@
           }
         }
       },
+      "TrackConnections": {
+        "type": "object",
+        "required": [
+          "track",
+          "playlists"
+        ],
+        "properties": {
+          "playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackPlaylist"
+            }
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "TrackEnergy": {
         "type": "object",
         "description": "How energetic a song is, from 1 (very calm) to 10.",
@@ -12734,6 +12980,49 @@
             "items": {
               "$ref": "#/components/schemas/Track"
             }
+          }
+        }
+      },
+      "TrackPlaylist": {
+        "type": "object",
+        "description": "A playlist that contains a song.",
+        "required": [
+          "playlist",
+          "station",
+          "name",
+          "enabled",
+          "listed",
+          "rules"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder of the playlist that contains the song. An empty text is the main folder."
+          },
+          "listed": {
+            "type": "boolean",
+            "description": "Somebody added the song itself."
+          },
+          "name": {
+            "type": "string"
+          },
+          "playlist": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "rules": {
+            "type": "boolean",
+            "description": "The song fulfils the rules of the playlist."
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },

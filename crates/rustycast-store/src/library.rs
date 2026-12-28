@@ -372,6 +372,8 @@ pub struct Folder {
     pub path: String,
     /// Tracks directly inside.
     pub tracks: i64,
+    /// How long they last together, as far as it is known.
+    pub seconds: f64,
     /// The only stations that may use this folder and those inside. Without a value, the folder has
     /// no limit of its own.
     pub stations: Option<Vec<i64>>,
@@ -877,12 +879,13 @@ impl Store {
     }
 
     /// Folders with tracks, and how many are directly inside.
-    pub fn track_folders(&self) -> Result<HashMap<String, i64>> {
+    pub fn track_folders(&self) -> Result<HashMap<String, (i64, f64)>> {
         self.read(|c| {
             let mut s = c.prepare_cached(
-                "SELECT folder, count(*) FROM track WHERE trashed_at IS NULL GROUP BY folder",
+                "SELECT folder, count(*), total(duration) FROM track WHERE trashed_at IS NULL
+                 GROUP BY folder",
             )?;
-            let rows = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let rows = s.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }

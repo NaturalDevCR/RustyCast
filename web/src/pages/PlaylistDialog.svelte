@@ -8,6 +8,7 @@
   import { attempt } from '../lib/toast.svelte'
   import { ask } from '../ui/ask.svelte'
   import Check from '../ui/Check.svelte'
+  import { enough } from '../ui/enough'
   import ColorPick from '../ui/ColorPick.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Field from '../ui/Field.svelte'
@@ -119,6 +120,9 @@
     e.preventDefault()
     const settings = { ...$state.snapshot(s), moods: chosen } as S['PlaylistSettings']
     const body = { name, enabled, settings }
+    const { type } = settings.kind
+    if (playlist && type !== 'manual' && !(await enough(playlist, settings.windows ?? [], type)))
+      return
     await attempt(async () => {
       const path = '/api/v1/stations/{station}/playlists' as const
       const saved = playlist

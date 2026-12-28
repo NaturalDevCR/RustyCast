@@ -395,7 +395,7 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE track_mood; DROP TABLE mood;
+            "DROP TABLE playlist_excluded; DROP TABLE track_mood; DROP TABLE mood;
              ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
              ALTER TABLE playlist DROP COLUMN rules;",
         )
@@ -1402,7 +1402,7 @@ fn a_database_of_version_8_gets_rules() {
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "DROP TABLE track_mood;
+        "DROP TABLE playlist_excluded; DROP TABLE track_mood;
          DROP TABLE mood;
          ALTER TABLE playlist DROP COLUMN rules;
          ALTER TABLE track DROP COLUMN energy;
@@ -1485,4 +1485,121 @@ fn songs_get_their_moods_and_corrections_win() {
     assert!(matches!(s.delete_mood(party), Err(StoreError::NotFound)));
     assert!(matches!(s.set_mood(party, "X", &limits), Err(StoreError::NotFound)));
     assert!(matches!(s.set_track_mood(party, &[loud], Some(true)), Err(StoreError::NotFound)));
+}
+
+#[test]
+fn songs_and_folders_know_their_playlists() {
+    let (_dir, s) = store();
+    let a = s.create_station("a", "A").unwrap().id;
+    let b = s.create_station("b", "B").unwrap().id;
+    let x = s.save_file(&file("Rock/x.mp3", "X", "x")).unwrap();
+    let y = s.save_file(&file("Rock/Old/y.mp3", "Y", "y")).unwrap();
+    let z = s.save_file(&file("Rocky/z.mp3", "Z", "z")).unwrap();
+    let make = |station: i64, name: &str| {
+        s.create_playlist(station, name, &PlaylistSettings::default()).unwrap().id
+    };
+    let (whole, single, fast, shared) =
+        (make(a, "Whole"), make(a, "Single"), make(a, "Fast"), make(b, "Shared"));
+    make(b, "Empty");
+    s.set_playlist_folders(whole, &["Rock".into()]).unwrap();
+    s.add_playlist_tracks(single, &[y, z]).unwrap();
+    s.add_playlist_tracks(whole, &[x]).unwrap();
+    s.set_playlist_rules(fast, &[TrackRule::Artist { values: vec!["Y".into()], not: false }])
+        .unwrap();
+    s.link_playlist(shared, whole).unwrap();
+
+    // Playlist, added by hand, folder, rules.
+    let of = |track: i64, stations: Option<&[i64]>| {
+        let found = s.track_playlists(&[track], stations).unwrap().remove(0);
+        assert_eq!(found.track, track);
+        let all = found.playlists.into_iter();
+        all.map(|p| (p.playlist, p.listed, p.folder, p.rules)).collect::<Vec<_>>()
+    };
+    let rock = Some("Rock".to_owned());
+    assert_eq!(
+        of(x, None),
+        [(whole, true, rock.clone(), false), (shared, true, rock.clone(), false)]
+    );
+    assert_eq!(
+        of(y, Some(&[a])),
+        [
+            (fast, false, None, true),
+            (single, true, None, false),
+            (whole, false, rock.clone(), false)
+        ]
+    );
+    assert_eq!(of(z, Some(&[b])), []);
+    assert_eq!(of(999, None), []);
+
+    // Playlist, folder, songs.
+    let of = |folder: &str, stations: Option<&[i64]>| {
+        let found = s.folder_playlists(&[folder.to_owned()], stations).unwrap().remove(0);
+        assert_eq!(found.folder, folder);
+        let all = found.playlists.into_iter();
+        all.map(|p| (p.playlist, p.folder, p.tracks)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of("Rock", Some(&[a])),
+        [(fast, None, 1), (single, None, 1), (whole, rock.clone(), 2)]
+    );
+    assert_eq!(of("Rock/Old", Some(&[b])), [(shared, rock.clone(), 1)], "from the folder around");
+    assert_eq!(of("Rocky", None), [(single, None, 1)]);
+    assert_eq!(of("", Some(&[a])), [(fast, None, 1), (single, None, 2), (whole, None, 2)]);
+    // A folder that is still empty is connected all the same.
+    assert_eq!(of("Rock/New", Some(&[a])), [(whole, rock, 0)]);
+
+    // What a station may not use does not belong to its playlists.
+    s.set_folder_stations("Rock", Some(&[b])).unwrap();
+    assert_eq!(s.track_playlists(&[x], None).unwrap()[0].playlists, []);
+}
+
+#[test]
+fn songs_taken_out_of_a_playlist_stay_out() {
+    let (_dir, s) = store();
+    let a = s.create_station("a", "A").unwrap().id;
+    let b = s.create_station("b", "B").unwrap().id;
+    let add = |path: &str, artist: &str, n: u8| {
+        let id = s.save_file(&file(path, artist, path)).unwrap();
+        s.save_analysis(id, path, &analysis(n)).unwrap();
+        id
+    };
+    let (x, y, z) = (add("Rock/x.mp3", "X", 1), add("Rock/y.mp3", "Y", 2), add("z.mp3", "Z", 3));
+    let make =
+        |station: i64| s.create_playlist(station, "P", &PlaylistSettings::default()).unwrap().id;
+    let (p, copy) = (make(a), make(b));
+    s.set_playlist_folders(p, &["Rock".into()]).unwrap();
+    s.set_playlist_rules(p, &[TrackRule::Artist { values: vec!["Z".into()], not: false }]).unwrap();
+    s.add_playlist_tracks(p, &[x]).unwrap();
+    s.link_playlist(copy, p).unwrap();
+    let ids = |p: i64| {
+        let mut ids: Vec<i64> = s.candidates(p).unwrap().iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let out = |p: i64| s.excluded_tracks(p).unwrap().iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(p), [x, y, z]);
+
+    // Listed and in the folder, only in the folder, and because of a rule.
+    s.remove_playlist_tracks(p, &[x, z]).unwrap();
+    assert_eq!((ids(p), ids(copy)), (vec![y], vec![y]));
+    assert_eq!((out(p), out(copy)), (vec![x, z], vec![x, z]));
+    assert_eq!(s.playlist(p).unwrap().tracks, 1);
+    let free = TrackQuery { filter: TrackFilter::Unassigned, ..Default::default() };
+    assert_eq!(s.tracks(&free).unwrap().1, 2);
+    assert_eq!(s.tracks(&TrackQuery { playlist: Some(p), ..Default::default() }).unwrap().1, 1);
+    assert_eq!(s.track_playlists(&[x], None).unwrap()[0].playlists, []);
+    assert_eq!(s.folder_playlists(&["Rock".into()], None).unwrap()[0].playlists[0].tracks, 1);
+
+    // An independent copy remembers them, too.
+    s.unlink_playlist(copy).unwrap();
+    s.readmit_playlist_tracks(p, &[z]).unwrap();
+    assert_eq!((ids(p), ids(copy)), (vec![y, z], vec![y]));
+    // Adding a song by hand is the opposite of taking it out.
+    s.add_playlist_tracks(p, &[x]).unwrap();
+    assert_eq!((ids(p), out(p)), (vec![x, y, z], vec![]));
+    // What nothing would bring back does not have to be remembered.
+    s.add_playlist_tracks(copy, &[z]).unwrap();
+    s.set_playlist_rules(copy, &[]).unwrap();
+    s.remove_playlist_tracks(copy, &[z]).unwrap();
+    assert_eq!(out(copy), [x]);
 }

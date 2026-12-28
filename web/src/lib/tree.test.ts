@@ -10,13 +10,14 @@ test('paths', () => {
 
 test('the tree has all folders, sorted, with totals and inherited limits', () => {
   const found = tree([
-    { path: '', tracks: 1 },
-    { path: 'Mix 10', tracks: 2, stations: [1, 2] },
-    { path: 'Mix 2/Deep/Down', tracks: 3 },
-    { path: 'Mix 10/In', tracks: 4, stations: [2, 3] },
+    { path: '', tracks: 1, seconds: 10 },
+    { path: 'Mix 10', tracks: 2, seconds: 20, stations: [1, 2] },
+    { path: 'Mix 2/Deep/Down', tracks: 3, seconds: 30 },
+    { path: 'Mix 10/In', tracks: 4, seconds: 40, stations: [2, 3] },
   ])
   const root = found.get('')!
   expect(root.total).toBe(10)
+  expect([root.seconds, found.get('Mix 10')!.seconds]).toEqual([100, 60])
   expect(root.inside.map((b) => b.path)).toEqual(['Mix 2', 'Mix 10'])
   expect(found.get('Mix 2')!.total).toBe(3)
   expect(limit(found, 'Mix 10/In')).toEqual([2])

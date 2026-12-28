@@ -9,6 +9,7 @@
     Play,
     QrCode,
     Repeat,
+    Settings2,
     SkipForward,
     Square,
     Trash2,
@@ -232,11 +233,18 @@
     <section class="panel">
       <div class="flex items-center justify-between gap-3 px-5 py-3">
         <h2>{t('queue')}</h2>
-        {#if operator}
-          <button class="btn" onclick={() => (picking = true)}>
-            <ListPlus size={18} />{t('queue.add')}
-          </button>
-        {/if}
+        <div class="flex flex-wrap justify-end gap-2">
+          {#if live.can('manager')}
+            <a class="btn btn-quiet" href="/s/{id}/settings" title={t('queue.auto_dj_hint')}>
+              <Settings2 size={18} />{t('queue.auto_dj')}
+            </a>
+          {/if}
+          {#if operator}
+            <button class="btn" onclick={() => (picking = true)}>
+              <ListPlus size={18} />{t('queue.add')}
+            </button>
+          {/if}
+        </div>
       </div>
       <ol>
         {#each upcoming as u, i (`${i}-${u.track}`)}

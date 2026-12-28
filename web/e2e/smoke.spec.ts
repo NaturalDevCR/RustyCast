@@ -319,7 +319,7 @@ test('the library shows how far the analysis is', async () => {
   real = true
   await page.unroute('**/api/v1/library/analysis')
   await page.reload()
-  await expect(page.getByText(/^6 tracks · /)).toBeVisible()
+  await expect(page.getByText(/^6 tracks · .*MB/)).toBeVisible()
   await expect(line).toHaveCount(0)
   expect(await table.boundingBox()).toEqual(place)
 })
@@ -412,7 +412,7 @@ test('a station plays the folder of a playlist', async () => {
 
   // Songs that join on their own.
   const rules = page.getByRole('form', { name: 'Rules' })
-  const songs = page.locator('ol.panel > li')
+  const songs = page.getByRole('list', { name: 'Songs' }).getByRole('listitem')
   await rules.getByLabel('Add rule').selectOption('Artist')
   await expect(rules.getByText('Fill in all rules')).toBeVisible()
   const artist = rules.getByRole('listitem', { name: 'Artist' })
@@ -479,6 +479,88 @@ test('a station plays the folder of a playlist', async () => {
   await expect(page.locator('ol > li').first()).toContainText('Concert pitch')
 })
 
+test('songs of a playlist are heard, taken out and moved', async () => {
+  await go('Playlists')
+  const lobby = page.url()
+  await button('New playlist').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name').fill('Night')
+  await button('Save').click()
+  await expect(page.getByText('This playlist is empty')).toBeVisible()
+  await page.goto(lobby)
+  await page.getByRole('link', { name: /^Day/ }).click()
+  const songs = page.getByRole('list', { name: 'Songs' }).getByRole('listitem')
+  const song = (name: string) => songs.filter({ hasText: name })
+  await expect(songs).toHaveCount(6)
+
+  await button('Listen here: Concert pitch').click()
+  await expect(page.getByRole('slider', { name: 'Position in the song' })).toBeVisible()
+  await button('Stop listening: Concert pitch').click()
+
+  // It is in the folder of the playlist, and stays out nevertheless.
+  await button('Remove: Concert pitch').click()
+  await expect(songs).toHaveCount(5)
+  await page.reload()
+  await expect(songs).toHaveCount(5)
+  await page.getByText('Removed songs (1)').click()
+  await button('Bring back: Concert pitch').click()
+  await expect(songs).toHaveCount(6)
+  await expect(page.getByText('Removed songs')).toHaveCount(0)
+
+  // Several at once go to another playlist.
+  await song('Tone 220').getByRole('checkbox').check()
+  await song('Tone 262').getByRole('checkbox').check()
+  const bar = page.getByRole('toolbar', { name: 'Selection' })
+  await bar.getByRole('button', { name: 'Move to another playlist' }).click()
+  await expect(dialog.getByRole('button', { name: /^Day/ })).toHaveCount(0)
+  await dialog.getByRole('button', { name: /^Night/ }).click()
+  await expect(songs).toHaveCount(4)
+  await expect(bar).toHaveCount(0)
+  await page.goto(lobby)
+  await page.getByRole('link', { name: /^Night/ }).click()
+  await expect(songs).toHaveCount(2)
+
+  await song('Tone 220').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Move to another folder' }).click()
+  await expect(dialog.getByRole('button', { name: 'Main folder' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await button('Actions: Tone 220').click()
+  await page.getByRole('menuitem', { name: 'Move to the trash' }).click()
+  await dialog.getByRole('button', { name: 'Move to the trash' }).click()
+  await expect(songs).toHaveCount(1)
+
+  // Everything as it was.
+  await go('Music library')
+  await page.getByText('Trash', { exact: true }).first().click()
+  await page.getByRole('row', { name: /Tone 220/ }).click()
+  await button('Restore').first().click()
+  await expect(page.getByRole('row', { name: /Tone 220/ })).toHaveCount(0)
+  await page.goto(lobby)
+  await page.getByRole('link', { name: /^Night/ }).click()
+  await button('Settings').click()
+  await dialog.getByRole('button', { name: 'Delete' }).click()
+  await button('Delete').last().click()
+  await page.getByRole('link', { name: /^Day/ }).click()
+  await page.getByText('Removed songs (2)').click()
+  await button('Bring back: Tone 220').click()
+  await button('Bring back: Tone 262').click()
+  await expect(songs).toHaveCount(6)
+})
+
+test('the library shows the playlists and the length of songs and folders', async () => {
+  await go('Music library')
+  await button(/^Playlists: Concert pitch \(1\)/).click()
+  const dialog = page.getByRole('dialog', { name: 'Playlists with “Concert pitch”' })
+  await expect(dialog.getByRole('link', { name: /Day/ })).toContainText('Through the folder')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await button(/^Playlists: Main folder \(1\)/).click()
+  await expect(page.getByRole('dialog').getByRole('link', { name: /Day/ })).toContainText(
+    'The whole folder',
+  )
+  await page.getByRole('dialog').getByRole('link', { name: /Day/ }).click()
+  await expect(page.getByRole('heading', { name: 'Day' })).toBeVisible()
+})
+
 test('the sound changes at once and is saved on request', async () => {
   await go('Sound')
   const band = page.getByRole('slider', { name: 'Band 5' })
@@ -529,7 +611,9 @@ test('bands of the equalizer can be dynamic, and a playlist has its own sound', 
 })
 
 test('the auto-DJ mixes by tempo and key', async () => {
-  await go('Settings')
+  await go('On air')
+  await go('Auto-DJ')
+  await expect(page.getByRole('heading', { name: 'Auto-DJ and playback' })).toBeVisible()
   const mix = page.getByRole('checkbox', { name: /^Mix by tempo, key and energy/ })
   const tempo = page.getByRole('slider', { name: /^Tempo difference/ })
   await expect(mix).not.toBeChecked()
@@ -1107,6 +1191,27 @@ test('programs and clockwheels are moved in the week with the mouse', async () =
   await dialog.getByLabel('Until').fill('22:00')
   await button('Save').click()
   await expect(blocks(/^Evening, 18:00–22:00/)).toHaveCount(7)
+
+  // More hours than a playlist has music for need a second look.
+  await blocks(/^Evening/)
+    .first()
+    .press('Enter')
+  const list = dialog.getByRole('combobox', { name: /^Playlist/ })
+  await list.selectOption({ label: 'Day' })
+  await expect(dialog.getByText('Lasts 1 min')).toBeVisible()
+  await expect(dialog.getByText('Plays 4 h 0 min on the same day')).toBeVisible()
+  await button('Save').click()
+  await button('Only at its hours').click()
+  await expect(page.getByText('“Day” lasts 1 min, but it would play 4 h 0 min')).toBeVisible()
+  await button('Cancel').last().click()
+  await expect(list).toBeVisible()
+  await button('Save').click()
+  await button('Only at its hours').click()
+  await button('Schedule anyway').click()
+  await expect(blocks(/^Day, 18:00–22:00/)).toHaveCount(7)
+  await expect(blocks(/^Evening/)).toHaveCount(0)
+  await button('Undo').click()
+  await expect(blocks(/^Evening/)).toHaveCount(7)
 
   await page.getByRole('button', { name: 'Day', exact: true }).click()
   await expect(blocks(/^Evening/)).toHaveCount(1)

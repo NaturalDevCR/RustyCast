@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { TriangleAlert } from '@lucide/svelte'
   import { untrack } from 'svelte'
   import type { S } from '../lib/api'
+  import { span } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
   import type { Item } from '../ui/Calendar.svelte'
   import Dialog from '../ui/Dialog.svelte'
@@ -14,6 +16,7 @@
     lists,
     onclose,
     onsave,
+    about,
     onremove,
     onedit,
     onnew,
@@ -23,7 +26,13 @@
     window: S['Window']
     lists: { name: string; items: Item[] }[]
     onclose: () => void
-    onsave: (key: string, window: S['Window']) => void
+    /** Tells whether it is going to be saved. */
+    onsave: (key: string, window: S['Window']) => Promise<boolean>
+    /** How long a playlist lasts, and a warning if that is too short for the hours. */
+    about: (
+      key: string,
+      window: S['Window'],
+    ) => { seconds: number; warning: string | null | 0 } | null
     onremove: () => void
     onedit: (key: string) => void
     onnew: (window: S['Window']) => void
@@ -34,18 +43,25 @@
   )
   let key = $state(untrack(() => current ?? lists[0]?.items[0]?.key ?? 'new'))
 
-  function save(e: SubmitEvent) {
+  const facts = $derived(
+    key !== 'new' && window.from && window.to ? about(key, window as S['Window']) : null,
+  )
+
+  async function save(e: SubmitEvent) {
     e.preventDefault()
     const w = $state.snapshot(window) as S['Window']
     if (key === 'new') onnew(w)
-    else onsave(key, w)
+    else if (!(await onsave(key, w))) return
     onclose()
   }
 </script>
 
 <Dialog title={t(current ? 'schedule.hours' : 'schedule.add')} {onclose}>
   <form id="block" class="grid gap-4" onsubmit={save}>
-    <Field label={t('schedule.list')}>
+    <Field
+      label={t('schedule.list')}
+      hint={facts ? t('schedule.lasts', { time: span(facts.seconds) }) : undefined}
+    >
       <select class="input" bind:value={key}>
         {#each lists as group (group.name)}
           <optgroup label={group.name}>
@@ -62,6 +78,11 @@
       bind:windows={() => [window], (w) => w[0] && Object.assign(window, w[0])}
       empty=""
     />
+    {#if facts?.warning}
+      <p class="flex items-center gap-2 text-sm text-warn" role="status">
+        <TriangleAlert size={16} class="shrink-0" />{facts.warning}
+      </p>
+    {/if}
   </form>
   {#snippet footer()}
     {#if current}

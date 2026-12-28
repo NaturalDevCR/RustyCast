@@ -3,7 +3,7 @@ use rustycast_dsp::DspSettings;
 use rustycast_scheduler::{State, same_mood};
 
 use crate::db::{Json, Result, found, unique};
-use crate::folders::members;
+use crate::folders::{belongs, members};
 use crate::library::{PLAYABLE, SECONDS};
 use crate::*;
 
@@ -46,11 +46,27 @@ fn release(t: &Transaction, which: &str, id: i64) -> Result<()> {
     )?;
     t.execute(
         &format!(
+            "INSERT OR IGNORE INTO playlist_excluded (playlist, track)
+             SELECT p.id, e.track FROM playlist p
+             JOIN playlist_excluded e ON e.playlist = p.source WHERE p.{which}"
+        ),
+        [id],
+    )?;
+    t.execute(
+        &format!(
             "UPDATE playlist SET rules = (SELECT o.rules FROM playlist o WHERE o.id = playlist.source),
              source = NULL WHERE {which} AND source IS NOT NULL"
         ),
         [id],
     )?;
+    Ok(())
+}
+
+fn readmit(t: &Transaction, id: i64, tracks: &[i64]) -> Result<()> {
+    let mut s = t.prepare("DELETE FROM playlist_excluded WHERE playlist = ?1 AND track = ?2")?;
+    for track in tracks {
+        s.execute([id, *track])?;
+    }
     Ok(())
 }
 
@@ -322,7 +338,8 @@ impl Store {
         })
     }
 
-    /// Adds tracks at the end. Those already listed stay where they are.
+    /// Adds tracks at the end, also those that were taken out before. Those already listed stay
+    /// where they are.
     pub fn add_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
         self.write(|t| {
             let mut insert = t.prepare(
@@ -333,19 +350,45 @@ impl Store {
             for track in tracks {
                 insert.execute([id, *track])?;
             }
-            Ok(())
+            readmit(t, id, tracks)
         })
     }
 
+    /// Takes tracks out. Those that would remain because of a folder or a rule are remembered, so
+    /// that they stay out.
     pub fn remove_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
         self.write(|t| {
             let mut delete =
                 t.prepare("DELETE FROM playlist_track WHERE playlist = ?1 AND track = ?2")?;
+            let mut exclude = t.prepare(&format!(
+                "INSERT OR IGNORE INTO playlist_excluded (playlist, track)
+                 SELECT p.id, t.id FROM playlist p, track t WHERE p.id = ?1 AND t.id = ?2 AND {}",
+                belongs()
+            ))?;
             for track in tracks {
                 delete.execute([id, *track])?;
+                exclude.execute([id, *track])?;
             }
             Ok(())
         })
+    }
+
+    /// Tracks that were taken out of a playlist, although its folders or rules bring them.
+    pub fn excluded_tracks(&self, id: i64) -> Result<Vec<Track>> {
+        let ids: Vec<i64> = self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT t.id FROM playlist_excluded e JOIN track t ON t.id = e.track
+                 WHERE e.playlist = (SELECT coalesce(source, id) FROM playlist WHERE id = ?1)
+                 AND t.trashed_at IS NULL ORDER BY t.title COLLATE NOCASE, t.id",
+            )?;
+            Ok(s.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        })?;
+        ids.into_iter().map(|id| self.track(id)).collect()
+    }
+
+    /// Lets the folders and rules of a playlist decide about these tracks again.
+    pub fn readmit_playlist_tracks(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        self.write(|t| readmit(t, id, tracks))
     }
 
     /// Sets a new order. Listed tracks that are not mentioned follow in their old order.

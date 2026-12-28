@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use rustycast_scheduler::{PlaylistKind, StepContent, same_mood};
 use rustycast_store::{
     Clockwheel, ClockwheelSettings, HistoryEntry, Playlist, PlaylistEntry, PlaylistSettings,
-    RequestStatus, Role, SongRequest,
+    RequestStatus, Role, SongRequest, Track,
 };
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
@@ -31,6 +31,8 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(unlink))
         .routes(routes!(entries, add_tracks))
         .routes(routes!(remove_tracks))
+        .routes(routes!(excluded_tracks))
+        .routes(routes!(readmit_tracks))
         .routes(routes!(order_tracks))
         .routes(routes!(set_weight))
         .routes(routes!(clockwheels, create_clockwheel))
@@ -367,6 +369,8 @@ async fn add_tracks(
     .await
 }
 
+/// Take tracks out of a playlist. Those from its folders or because of its rules stay out, until
+/// somebody adds them or takes this back.
 #[utoipa::path(post, path = "/stations/{station}/playlists/{playlist}/tracks/remove", tag = "playlists",
     params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Playlist)))]
 async fn remove_tracks(
@@ -377,6 +381,42 @@ async fn remove_tracks(
 ) -> ApiResult<Json<Playlist>> {
     let tracks = body.check()?;
     change_tracks(app, auth, ids, move |a| Ok(a.store.remove_playlist_tracks(ids.1, &tracks)?))
+        .await
+}
+
+/// Tracks that somebody took out, although the folders or rules of the playlist bring them.
+#[utoipa::path(get, path = "/stations/{station}/playlists/{playlist}/tracks/excluded", tag = "playlists",
+    params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Vec<Track>)))]
+async fn excluded_tracks(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path((station, id)): Path<(i64, i64)>,
+) -> ApiResult<Json<Vec<Track>>> {
+    auth.station(Role::Viewer, station)?;
+    app.blocking(move |a| {
+        playlist_of(a, station, id)?;
+        let mut tracks = a.store.excluded_tracks(id)?;
+        if let Some(stations) = auth.limit() {
+            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+            let hidden = a.store.unusable_tracks(&ids, stations, true)?;
+            tracks.retain(|t| !hidden.contains(&t.id));
+        }
+        ApiResult::Ok(Json(tracks))
+    })
+    .await
+}
+
+/// Let the folders and rules of the playlist decide about these tracks again.
+#[utoipa::path(post, path = "/stations/{station}/playlists/{playlist}/tracks/readmit", tag = "playlists",
+    params(("station" = i64, Path), ("playlist" = i64, Path)), responses((status = OK, body = Playlist)))]
+async fn readmit_tracks(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(ids): Path<(i64, i64)>,
+    Json(body): Json<TrackIds>,
+) -> ApiResult<Json<Playlist>> {
+    let tracks = body.check()?;
+    change_tracks(app, auth, ids, move |a| Ok(a.store.readmit_playlist_tracks(ids.1, &tracks)?))
         .await
 }
 

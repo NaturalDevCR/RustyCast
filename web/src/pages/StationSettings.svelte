@@ -108,62 +108,6 @@
       </div>
     </section>
 
-    <section class="panel grid gap-4 p-4">
-      <h2>{t('outputs')}</h2>
-      <p class="hint">{t('outputs.hint')}</p>
-      {#each s.outputs as o, i (i)}
-        <div class="flex flex-wrap items-end gap-2">
-          <Field label={t('output.name')} class="grow basis-32">
-            <input
-              class="input font-mono"
-              bind:value={o.id}
-              required
-              pattern="[a-z0-9]+(-[a-z0-9]+)*"
-            />
-          </Field>
-          <Field label={t('output.format')} class="basis-28">
-            <select
-              class="input"
-              value={o.format}
-              onchange={(e) => setFormat(i, e.currentTarget.value)}
-            >
-              <option value="mp3">MP3</option>
-              <option value="opus">Opus</option>
-              <option value="flac">FLAC</option>
-            </select>
-          </Field>
-          {#if o.format !== 'flac'}
-            <Field label="kbit/s" class="basis-24">
-              <select class="input num" bind:value={o.bitrate}>
-                {#each o.format === 'mp3' ? MP3 : OPUS as b (b)}<option value={b}>
-                    {b}
-                  </option>{/each}
-              </select>
-            </Field>
-          {/if}
-          <button
-            type="button"
-            class="icon-btn"
-            disabled={s.outputs.length === 1}
-            aria-label="{t('remove')}: {o.id}"
-            onclick={() => s.outputs.splice(i, 1)}
-          >
-            <Trash2 size={18} />
-          </button>
-        </div>
-      {/each}
-      <button
-        type="button"
-        class="btn justify-self-start"
-        disabled={s.outputs.length >= 8}
-        onclick={addOutput}
-      >
-        <Plus size={18} />{t('output.add')}
-      </button>
-      <Check label={t('hls')} hint={t('hls.hint')} bind:checked={s.hls} />
-      <Check label={t('address.page')} hint={t('public.hint')} bind:checked={s.public_page} />
-    </section>
-
     <section class="panel grid gap-4 p-4 sm:grid-cols-2">
       <h2 class="sm:col-span-2">{t('settings.playback')}</h2>
       <Field label="{t('crossfade')}: {s.crossfade_secs} s">
@@ -227,6 +171,62 @@
           bind:value={s.separation.artist_minutes}
         />
       </Field>
+    </section>
+
+    <section class="panel grid gap-4 p-4">
+      <h2>{t('outputs')}</h2>
+      <p class="hint">{t('outputs.hint')}</p>
+      {#each s.outputs as o, i (i)}
+        <div class="flex flex-wrap items-end gap-2">
+          <Field label={t('output.name')} class="grow basis-32">
+            <input
+              class="input font-mono"
+              bind:value={o.id}
+              required
+              pattern="[a-z0-9]+(-[a-z0-9]+)*"
+            />
+          </Field>
+          <Field label={t('output.format')} class="basis-28">
+            <select
+              class="input"
+              value={o.format}
+              onchange={(e) => setFormat(i, e.currentTarget.value)}
+            >
+              <option value="mp3">MP3</option>
+              <option value="opus">Opus</option>
+              <option value="flac">FLAC</option>
+            </select>
+          </Field>
+          {#if o.format !== 'flac'}
+            <Field label="kbit/s" class="basis-24">
+              <select class="input num" bind:value={o.bitrate}>
+                {#each o.format === 'mp3' ? MP3 : OPUS as b (b)}<option value={b}>
+                    {b}
+                  </option>{/each}
+              </select>
+            </Field>
+          {/if}
+          <button
+            type="button"
+            class="icon-btn"
+            disabled={s.outputs.length === 1}
+            aria-label="{t('remove')}: {o.id}"
+            onclick={() => s.outputs.splice(i, 1)}
+          >
+            <Trash2 size={18} />
+          </button>
+        </div>
+      {/each}
+      <button
+        type="button"
+        class="btn justify-self-start"
+        disabled={s.outputs.length >= 8}
+        onclick={addOutput}
+      >
+        <Plus size={18} />{t('output.add')}
+      </button>
+      <Check label={t('hls')} hint={t('hls.hint')} bind:checked={s.hls} />
+      <Check label={t('address.page')} hint={t('public.hint')} bind:checked={s.public_page} />
     </section>
 
     <section class="panel grid gap-4 p-4">

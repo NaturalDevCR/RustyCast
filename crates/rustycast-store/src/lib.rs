@@ -1,5 +1,6 @@
 //! Everything RustyCast remembers, in one SQLite file.
 
+mod connections;
 mod db;
 mod downloads;
 mod folders;
@@ -14,6 +15,7 @@ mod splits;
 mod stations;
 mod watches;
 
+pub use connections::*;
 pub use db::{Store, StoreError, now};
 pub use downloads::*;
 pub use folders::FolderRules;
