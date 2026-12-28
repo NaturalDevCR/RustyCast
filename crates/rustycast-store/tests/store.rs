@@ -1146,7 +1146,7 @@ fn the_auto_dj_and_the_mixer_agree_about_energy() {
         let before = Mix { energy_end: Some(end), ..Mix::default() };
         let next = Mix { energy_start: Some(start), ..Mix::default() };
         let edges = |start, end| Energy { whole: 5.0, start, end };
-        let fits = (a - b).abs() <= 25;
+        let fits = (a - b).abs() <= 20;
         assert_eq!(before.energy_fits(&next), fits, "{end} {start}");
         assert_eq!(edges(start, 1.0).follows(&edges(1.0, end)), fits, "{end} {start}");
     }

@@ -19,29 +19,33 @@ pub struct Energy {
     pub end: f32,
 }
 
-/// What is measured of a passage: level, attacks and treble.
-fn measure(sound: &[Sound], level: f32) -> [f32; 3] {
+/// What is measured of a passage: attacks, treble, and how far peaks stand out in decibels. All of
+/// it is compared with the level of the whole recording.
+fn measure(sound: &[Sound]) -> [f32; 3] {
     let mean = |f: fn(&Sound) -> f32| sound.iter().map(f).sum::<f32>() / sound.len() as f32;
-    let (power, treble) = (mean(|s| s.power), mean(|s| s.treble));
-    let db = |x: f32| 10. * x.max(1e-6).log10();
+    // The highest sample of every tenth of a second, without the few that are higher still.
+    let mut peaks: Vec<f32> =
+        sound.chunks(10).map(|s| s.iter().fold(0f32, |p, s| p.max(s.peak))).collect();
+    peaks.sort_by(f32::total_cmp);
+    let peak = peaks[(peaks.len() - 1) * 95 / 100];
     [
-        db(power / level).clamp(-30., 6.),
-        mean(|s| s.attack),
-        db(treble / power.max(1e-9)).clamp(-40., 0.),
+        (mean(|s| s.attack) + 0.1).ln(),
+        mean(|s| s.treble),
+        20. * (peak.max(1e-4) / mean(|s| s.power).sqrt().max(1e-4)).log10(),
     ]
 }
 
-/// Provisional.
-const BASE: f32 = 6.;
-const WEIGHTS: [f32; 3] = [0.12, 0.8, 0.12];
+/// Fitted to the energy that Echo Nest gave 130 songs of the Free Music Archive.
+const BASE: f32 = 3.912;
+const WEIGHTS: [f32; 3] = [3.336, 2.372, -0.332];
 
-fn rate(sound: &[Sound], level: f32) -> f32 {
-    let sum: f32 = measure(sound, level).iter().zip(WEIGHTS).map(|(x, w)| x * w).sum();
+fn rate(sound: &[Sound]) -> f32 {
+    let sum: f32 = measure(sound).iter().zip(WEIGHTS).map(|(x, w)| x * w).sum();
     ((BASE + sum).clamp(1., 10.) * 10.).round() / 10.
 }
 
 /// A larger step from one song to the next is a break.
-const STEP: f32 = 2.5;
+const STEP: f32 = 2.;
 
 impl Energy {
     /// Whether this song begins about as energetic as another one ends.
@@ -65,9 +69,9 @@ impl Energy {
         let last = (seconds.iter().rposition(|p| *p > level * ENDING)? + 1) * SECOND;
         let last = last.min(sound.len()).max(first + 1);
         Some(Self {
-            whole: rate(&sound[first..last], level),
-            start: rate(&sound[first..(first + EDGE).min(last)], level),
-            end: rate(&sound[last.saturating_sub(EDGE).max(first)..last], level),
+            whole: rate(&sound[first..last]),
+            start: rate(&sound[first..(first + EDGE).min(last)]),
+            end: rate(&sound[last.saturating_sub(EDGE).max(first)..last]),
         })
     }
 }

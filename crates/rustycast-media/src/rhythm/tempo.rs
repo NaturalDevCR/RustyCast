@@ -12,6 +12,8 @@ pub const FPS: f32 = 100.;
 const HOP: usize = RATE / FPS as usize;
 const N: usize = 512;
 const BANDS: usize = 32;
+/// The first band of the treble, from about 2 kHz.
+const UPPER: usize = 21;
 /// Longest lag needed: two beats at 50 BPM, four for the periodicity.
 const LAGS: usize = 500;
 
@@ -32,10 +34,12 @@ pub struct Onsets {
 pub struct Sound {
     /// Power, where 1 is the mean of the recording.
     pub power: f32,
-    /// The part of the power above 1500 Hz.
-    pub treble: f32,
-    /// How much every band grows, on a scale that is close to loudness.
+    /// Highest sample, where 1 is the mean level of the recording.
+    pub peak: f32,
+    /// How much all bands grow together, on a scale that is close to loudness.
     pub attack: f32,
+    /// Mean of the upper bands on that scale.
+    pub treble: f32,
 }
 
 // Moving average over `2r + 1` frames.
@@ -122,7 +126,7 @@ impl Onsets {
                 power[3] += p;
             }
             power[1] += power[2];
-            let [_, _, treble, all] = power.map(|p| p / unit);
+            let level = power[3] / unit;
             let now_levels = power.map(f32::sqrt);
             // A maximum over neighbouring bands ignores vibrato and slides.
             let old = &bands[t % 2];
@@ -136,7 +140,12 @@ impl Onsets {
                 .sum();
             let started = t > 1;
             flux.push(if started { rise } else { 0. });
-            sound.push(Sound { power: all, treble, attack: flux[t] });
+            sound.push(Sound {
+                power: level,
+                peak: chunk[..HOP].iter().fold(0f32, |p, x| p.max(x.abs())) / rms,
+                attack: flux[t],
+                treble: now[UPPER..].iter().sum::<f32>() / (BANDS - UPPER) as f32,
+            });
             for (d, (a, b)) in drums.iter_mut().zip(now_levels.iter().zip(levels[t % 2])) {
                 d.push(if started { (a - b).max(0.) } else { 0. });
             }

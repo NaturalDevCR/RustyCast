@@ -23,18 +23,24 @@ Reglas de listas y filtros de la biblioteca por energía, y planear la energía 
 
 Un número de 1 a 10, como lo usan los DJ. Hay tres por canción: **toda la canción**, los **primeros 20 segundos** audibles y los **últimos 20** antes de que empiece a apagarse.
 
-Sale de datos que el análisis de tempo ya calcula, con la canción llevada a su sonoridad media, porque la estación también iguala el volumen:
+Sale de datos que el análisis de tempo ya calcula, comparados con el nivel de toda la canción, porque la estación también iguala el volumen. Así, un tramo suave ya da valores bajos sin medir su nivel aparte:
 
-- **Nivel** del tramo frente al de toda la canción.
-- **Ataques:** cuánto crece el espectro por segundo, que une fuerza y cantidad de golpes.
-- **Brillo:** parte del sonido sobre 1500 Hz.
-- **Graves:** golpes del bombo.
+- **Ataques:** logaritmo de cuánto crece el espectro, que une fuerza y cantidad de golpes.
+- **Agudos:** qué tan llenas están las bandas desde unos 2 kHz.
+- **Picos:** cuánto sobresalen del nivel medio. Resta, porque la música densa tiene un nivel parejo.
 
-Los pesos salen de una medición con música real y etiquetada, y se documentan aquí. Sin ella son provisionales y no se publica.
+### Calibración
+
+Los pesos salen de una regresión lineal con 130 fragmentos de 30 segundos del conjunto FMA, repartidos por igual en la escala, y la energía que Echo Nest dio a esas canciones, llevada de 0–1 a 1–10.
+
+- Validación cruzada de diez partes: correlación 0,77 y error medio de 1,3 puntos. Decir siempre el valor central da 2,2.
+- Las medidas se eligieron entre 14 con las mismas canciones, así que el error real puede ser algo mayor.
+- Con un salto máximo de 2 puntos pasa el 75 % de los pares con energía casi igual (1,5 puntos o menos) y el 14 % de los pares muy distintos (5 o más). Con 2,5 pasan el 83 % y el 20 %.
+- Los valores del comienzo y del final usan la misma fórmula, pero no hay datos etiquetados para comprobarlos aparte.
 
 ## 3. Uso
 
-- Dos canciones encajan en energía si el final de una y el comienzo de la otra difieren como máximo en 2,5 puntos. Si falta el dato de alguna, encajan, para que la ausencia no las aparte.
+- Dos canciones encajan en energía si el final de una y el comienzo de la otra difieren como máximo en 2 puntos. Si falta el dato de alguna, encajan, para que la ausencia no las aparte.
 - **Mezclar por tempo y tonalidad:** se prefieren primero las que encajan en energía, y entre ellas valen los cuatro grupos de siempre. Un salto de energía se nota más que uno de tempo. Si ninguna encaja, los cuatro grupos entre todas.
 - **Igualar beats** exige que encajen.
 - Una corrección a mano cambia el valor de toda la canción, y mueve comienzo y final en la misma medida, sin salir de 1 a 10.

@@ -83,9 +83,9 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 
 ### Energy
 
-The same songs get a number for their energy, from 1 for very calm to 10. It comes from how many attacks a song has and how strong they are, from its treble, and from its level, with all songs at the same loudness. There is also a value for the first 20 seconds and one for the last 20, because a ballad may begin softly and end with the whole band. Open a song to see them.
+The same songs get a number for their energy, from 1 for very calm to 10. It comes from how many attacks a song has and how strong they are, how full its treble is, and how even its level is. The volume of the file does not matter. There is also a value for the first 20 seconds and one for the last 20, because a ballad may begin softly and end with the whole band. Open a song to see them.
 
-If you correct the energy of a song, its beginning and its end change by the same amount. The number is a help to compare songs and not an exact measure.
+If you correct the energy of a song, its beginning and its end change by the same amount. The number is an estimate: compared with the energy that Echo Nest gave 130 songs, it was off by 1.3 points on average.
 
 ### Songs that fit together
 
@@ -98,7 +98,7 @@ Playlists, hours, clockwheels, moods and the rules against repetitions decide fi
 3. with a key that mixes well
 4. any other song
 
-Songs that begin about as energetic as the last one ends come first, and among them this order counts. Up to 2.5 points of difference are fine. Only if there is no such song, the others are considered in the same order. A song without a value for its energy counts as one that fits.
+Songs that begin about as energetic as the last one ends come first, and among them this order counts. Up to 2 points of difference are fine. Only if there is no such song, the others are considered in the same order. A song without a value for its energy counts as one that fits.
 
 Within the first group that has songs, chance decides, and the weight of the songs in weighted playlists.
 
@@ -117,7 +117,7 @@ Beats are matched if all of this is true:
 
 - Both songs have a tempo without a question mark. If you corrected it, or the file has one in its tags, it must agree with the beats that were found, or be half or twice as fast.
 - Their keys mix well.
-- The new song begins about as energetic as the other one ends, with up to 2.5 points of difference.
+- The new song begins about as energetic as the other one ends, with up to 2 points of difference.
 - The new song changes its speed by 6 % at most. Half and twice the tempo fit, too.
 - The tempo of both is steady during the mix.
 - The crossfade lasts at least one bar, about 2 seconds. 8 seconds or more sound best.

@@ -35,7 +35,7 @@ pub struct Mix {
 }
 
 /// A larger step in energy from one song to the next is a break.
-const ENERGY_STEP: f32 = 2.5;
+const ENERGY_STEP: f32 = 2.0;
 
 impl Mix {
     /// Whether `next` begins about as energetic as this song ends. In doubt it does, so that songs
