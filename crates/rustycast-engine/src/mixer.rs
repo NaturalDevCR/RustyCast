@@ -802,6 +802,69 @@ mod tests {
         }
     }
 
+    /// Drums and a bass that begin after `lead` seconds, as a file of 45 seconds.
+    fn band(dir: &Path, name: &str, bpm: f64, lead: f64) -> TrackRequest {
+        const TAU: f64 = std::f64::consts::TAU;
+        let path = constant(dir, name, 0.0, 45.0);
+        let mut wav = std::fs::read(&path).unwrap();
+        let beat = 60.0 / bpm;
+        let mut noise = 1u32;
+        for (i, frame) in wav[44..].chunks_exact_mut(4).enumerate() {
+            let t = i as f64 / 48_000.0 - lead;
+            if t < 0.0 {
+                continue;
+            }
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = noise as f64 / u32::MAX as f64 - 0.5;
+            let (number, since) = ((t / beat) as usize % 4, t % beat);
+            let half = t % (beat / 2.0);
+            let kick = if number.is_multiple_of(2) {
+                (TAU * (50.0 * since + 4.0 * (1.0 - (-since * 40.0).exp()))).sin()
+                    * (-since * 14.0).exp()
+            } else {
+                hiss * 1.2 * (-since * 20.0).exp()
+            };
+            let root = [55.0, 55.0, 43.65, 49.0][(t / beat / 4.0) as usize % 4];
+            let bass = (TAU * root * 2.0 * t).sin() * (-half * 5.0).exp() * 0.3;
+            let x = kick * 0.6 + bass + hiss * 0.3 * (-half * 90.0).exp();
+            let sample = ((x * 20_000.0) as i16).to_le_bytes();
+            frame.copy_from_slice(&[sample[0], sample[1], sample[0], sample[1]]);
+        }
+        std::fs::write(&path, wav).unwrap();
+        let found = rustycast_media::analyze(&path, || false).unwrap();
+        assert!((found.rhythm.bpm.unwrap() / bpm - 1.0).abs() < 0.01, "{:?}", found.rhythm.bpm);
+        TrackRequest {
+            cue_in: found.cue_in,
+            cue_out: Some(found.cue_out),
+            mix_at: Some(found.mix_at),
+            beats: Some(Beats {
+                grid: found.rhythm.grid,
+                bars: found.rhythm.bar_confidence > 0.0,
+                key: MusicalKey::parse("8A").unwrap(),
+                mix_at: None,
+            }),
+            ..track(0, path)
+        }
+    }
+
+    #[test]
+    fn detected_beats_are_exact_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        for (old, new) in [(120.0, 124.0), (98.0, 95.0), (128.0, 127.0)] {
+            let a = band(dir.path(), "a.wav", old, 0.7);
+            let b = band(dir.path(), "b.wav", new, 0.31);
+            let m = beat_match(&a, &b, 8.0).expect("they fit");
+            // Kicks of both songs, on the clock of the first.
+            let first = m.start + (0.31 - b.cue_in) / m.speed;
+            let error = |k: usize| {
+                let beat = (first + k as f64 * 60.0 / new / m.speed - 0.7) * old / 60.0;
+                (beat - beat.round()) * 60_000.0 / old
+            };
+            println!("{old} and {new}: {:.1} ms, {:.1} ms at the end", error(0), error(12));
+            assert!(error(0).abs() < 10.0 && error(12).abs() < 10.0);
+        }
+    }
+
     #[test]
     fn without_the_option_nothing_is_matched() {
         let dir = tempfile::tempdir().unwrap();

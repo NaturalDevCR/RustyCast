@@ -284,6 +284,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measurement"]
+    fn speed() {
+        let song = beats(300.0);
+        let start = std::time::Instant::now();
+        let out = stretch(&song, HELD);
+        println!("{} s of music in {:?}", out.len() / 96_000, start.elapsed());
+    }
+
+    #[test]
     fn afterwards_the_song_is_unchanged() {
         let song = beats(12.0);
         let out = stretch(&song, Glide { speed: 1.04, hold: 2.0, back: 3.0 });
