@@ -22,6 +22,7 @@
   import { kindText } from '../ui/kind'
   import TrackPicker from '../ui/TrackPicker.svelte'
   import PlaylistDialog from './PlaylistDialog.svelte'
+  import PlaylistRules from './PlaylistRules.svelte'
   import ShareList from './ShareList.svelte'
 
   let { id, playlist }: { id: number; playlist: number } = $props()
@@ -191,6 +192,10 @@
       {/if}
     </div>
   </section>
+
+  {#key p.id}
+    <PlaylistRules playlist={p} {folders} {own} onsaved={load} />
+  {/key}
 
   <ol class="panel">
     {#each tracks as track (track.id)}

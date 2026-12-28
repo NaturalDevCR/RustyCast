@@ -66,6 +66,7 @@
             {#if p.source || p.shared_with.length}
               <span class="tag gap-1"><Link2 size={12} />{t('share.tag')}</span>
             {/if}
+            {#if p.rules.length}<span class="tag">{t('rules.tag')}</span>{/if}
             {#if p.settings.jingle}<span class="tag">{t('jingle')}</span>{/if}
           </span>
         </span>

@@ -91,6 +91,30 @@ All stations share all folders at first. To keep music apart, open the menu of a
 
 A new station can get a folder of its own right away.
 
+## Dynamic playlists
+
+A playlist can fill itself. Under **Rules** in a playlist, choose what its songs have in common:
+
+| Rule | Example |
+|---|---|
+| BPM | From 120 to 126 |
+| Key | 8A, with or without the keys that mix well with it |
+| Genre, artist | One or several names, or everything that is not one of them |
+| Year | From 1990 to 1999 |
+| Folder | Inside or outside of some folders |
+| Added to the library | In the last 30 days, or between two dates |
+
+A song belongs to the playlist if it fulfils **all** rules. Within a rule, **one** of the values is enough. To combine groups with "or", use two playlists. Songs from the folders of the playlist and songs that you add by hand are there in any case. To use rules only for a folder, add a rule for the folder instead.
+
+Before you save, the panel shows how many songs fulfil the rules. Afterwards the playlist follows on its own: new songs join when they are analyzed, corrected songs join or leave at once, and songs that become too old for "in the last days" leave within an hour.
+
+- **Missing information.** A song without a tempo, key, genre, artist or year does not fulfil a rule about it. It does fulfil "is not".
+- **Genres** are compared completely, so "House" does not include "Deep House". A song with `House; Techno` has both.
+- **Artists** are compared without guests: "Shakira feat. Rihanna" counts as Shakira.
+- **Tempo and key** are the values that the library shows, also uncertain ones.
+
+A shared playlist uses the rules of the original.
+
 ## Sharing a playlist
 
 **Share** in a playlist makes it appear in another station. Both play the same tracks, and changes in the original reach the other one immediately. Hours, weight, order and all other settings are separate. Sharing includes tracks from folders that the other station cannot use by itself.
