@@ -6,7 +6,7 @@ use rusqlite::params;
 
 use crate::Store;
 use crate::db::Result;
-use crate::library::{BPM, KEY};
+use crate::library::{BPM, ENERGY, KEY};
 
 /// SQL that is true if track `t` belongs to a folder that `a` limits.
 const LIMITED: &str =
@@ -43,7 +43,7 @@ const IN_FOLDER: &str = "(f.folder = '' OR t.folder = f.folder
 pub(crate) fn accepted(rules: &str) -> String {
     format!(
         "({rules} != '[]' AND song_matches({rules}, {BPM}, {KEY}, t.genre, t.artist, t.year,
-            t.folder, t.added_at))"
+            t.folder, t.added_at, {ENERGY}))"
     )
 }
 

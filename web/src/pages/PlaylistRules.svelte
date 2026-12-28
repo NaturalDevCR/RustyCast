@@ -28,6 +28,7 @@
   const put = (i: number, rule: Rule) => (draft = rules.with(i, rule))
   const names: Record<Kind, string> = $derived({
     tempo: 'BPM',
+    energy: t('track.energy'),
     key: t('track.key'),
     genre: t('track.genre'),
     artist: t('track.artist'),
@@ -81,7 +82,11 @@
   }
 </script>
 
-{#snippet limits(rule: Extract<Rule, { type: 'tempo' | 'year' }>, i: number, all: [number, number])}
+{#snippet limits(
+  rule: Extract<Rule, { type: 'tempo' | 'energy' | 'year' }>,
+  i: number,
+  all: [number, number],
+)}
   {#each ['min', 'max'] as const as end (end)}
     <label class="flex items-center gap-2">
       <span class="label">{t(end === 'min' ? 'rules.from' : 'rules.to')}</span>
@@ -90,7 +95,7 @@
         type="number"
         min={all[0]}
         max={all[1]}
-        step={rule.type === 'tempo' ? 'any' : 1}
+        step={rule.type === 'year' ? 1 : 'any'}
         disabled={!own}
         value={rule[end] ?? ''}
         oninput={(e) => put(i, { ...rule, [end]: number(e) })}
@@ -126,6 +131,9 @@
             <span class="min-w-24 font-medium">{names[rule.type]}</span>
             {#if rule.type === 'tempo'}
               {@render limits(rule, i, [20, 300])}
+            {:else if rule.type === 'energy'}
+              {@render limits(rule, i, [1, 10])}
+              <span class="hint">{t('rhythm.energy_hint')}</span>
             {:else if rule.type === 'year'}
               {@render limits(rule, i, [0, 9999])}
             {:else if rule.type === 'key'}
@@ -248,7 +256,7 @@
                 : ''}
             </p>
           {/if}
-          {#if found.waiting && rules.some((r) => r.type === 'tempo' || r.type === 'key')}
+          {#if found.waiting && rules.some((r) => ['tempo', 'energy', 'key'].includes(r.type))}
             <p>{t('rules.waiting', { n: found.waiting })}</p>
           {/if}
         {/if}

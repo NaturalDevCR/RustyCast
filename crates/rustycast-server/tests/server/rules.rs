@@ -55,6 +55,9 @@ fn playlists_take_songs_by_rules() {
         one(json!({ "type": "tempo" })),
         one(json!({ "type": "tempo", "min": 130, "max": 120 })),
         one(json!({ "type": "tempo", "min": 5 })),
+        one(json!({ "type": "energy" })),
+        one(json!({ "type": "energy", "min": 0 })),
+        one(json!({ "type": "energy", "min": 8, "max": 4 })),
         one(json!({ "type": "year", "max": 10_000 })),
         one(json!({ "type": "key", "keys": [] })),
         one(json!({ "type": "key", "keys": ["13A"] })),
@@ -89,6 +92,34 @@ fn playlists_take_songs_by_rules() {
     assert_eq!(s.api(&admin, "PUT", &borrowed, none.clone()).status, 409);
 
     assert_eq!(s.api(&admin, "PUT", &path, none).ok()["tracks"], 0);
+}
+
+#[test]
+fn playlists_take_songs_by_energy() {
+    let s = Server::new();
+    let admin = s.admin();
+    let station = s.station(&admin);
+    let base = format!("/stations/{station}/playlists");
+    let list = s.api(&admin, "POST", &base, json!({ "name": "Party" })).ok();
+    let path = format!("{base}/{}/rules", list["id"]);
+    let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    let set = |i: usize, energy: f64| {
+        let path = format!("/tracks/{}/rhythm", songs[i]["id"]);
+        s.api(&admin, "PUT", &path, json!({ "energy": energy })).ok();
+    };
+    for (i, energy) in [8.0, 6.6, 3.0, 1.0, 6.4, 10.0].into_iter().enumerate() {
+        set(i, energy);
+    }
+    let rules = json!({ "rules": [{ "type": "energy", "min": 7.0, "max": 9.0 }] });
+    let preview = s.api(&admin, "POST", &format!("{path}/preview"), rules.clone()).ok();
+    assert_eq!(preview["total"], 2, "{preview}");
+    let saved = s.api(&admin, "PUT", &path, rules.clone()).ok();
+    assert_eq!(saved["rules"], rules["rules"]);
+    assert_eq!(titles(&s, &admin, &list["id"]), ["Song 0", "Song 1"]);
+    // Somebody corrects two songs.
+    set(1, 2.0);
+    set(2, 7.0);
+    assert_eq!(titles(&s, &admin, &list["id"]), ["Song 0", "Song 2"]);
 }
 
 #[test]

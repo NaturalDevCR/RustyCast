@@ -10,7 +10,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, params};
-use rustycast_media::MusicalKey;
+use rustycast_media::{MusicalKey, RHYTHM_VERSION};
 use rustycast_scheduler::{artist_key, simplify};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -27,6 +27,13 @@ use crate::{Store, Track};
 pub enum TrackRule {
     /// Beats per minute, both limits included.
     Tempo {
+        #[serde(default)]
+        min: Option<f64>,
+        #[serde(default)]
+        max: Option<f64>,
+    },
+    /// From 1, very calm, to 10. Both limits are included.
+    Energy {
         #[serde(default)]
         min: Option<f64>,
         #[serde(default)]
@@ -83,6 +90,7 @@ pub enum TrackRule {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Song<'a> {
     pub bpm: Option<f64>,
+    pub energy: Option<f64>,
     pub key: Option<i64>,
     pub genre: &'a str,
     pub artist: &'a str,
@@ -94,6 +102,7 @@ pub(crate) struct Song<'a> {
 /// A rule with everything prepared that does not depend on the song.
 enum Test {
     Tempo(f64, f64),
+    Energy(f64, f64),
     Keys(Vec<i64>),
     Genre(Vec<String>, bool),
     Artist(Vec<String>, bool),
@@ -108,6 +117,17 @@ pub(crate) struct Matcher(Vec<Test>);
 /// Start of a day in the time zone of the server.
 fn midnight(day: Date) -> Option<i64> {
     Some(day.to_zoned_datetime(TimeZone::system()).ok()?.timestamp().as_second())
+}
+
+/// Limits for values that are shown as whole numbers: a tempo of 126.4 is shown as 126, and belongs
+/// to a range that ends there.
+fn as_shown(min: Option<f64>, max: Option<f64>) -> (f64, f64) {
+    let whole = |v: f64| v.fract() == 0.0;
+    (
+        min.map_or(f64::MIN, |v| if whole(v) { v - 0.5 } else { v }),
+        // The upper half belongs to the next number.
+        max.map_or(f64::MAX, |v| if whole(v) { (v + 0.5).next_down() } else { v }),
+    )
 }
 
 /// The genres of a tag such as `House; Techno`. The whole text counts as well, because `/` may be
@@ -125,17 +145,13 @@ pub(crate) fn inside(folder: &str, outer: &str) -> bool {
 impl Matcher {
     pub fn new(rules: &[TrackRule]) -> Self {
         let test = |rule: &TrackRule| match rule {
-            // A tempo of 126.4 is shown as 126, and belongs to a range that ends there.
             TrackRule::Tempo { min, max } => {
-                let whole = |v: f64| if v.fract() == 0.0 { 0.5 } else { 0.0 };
-                Test::Tempo(
-                    min.map_or(f64::MIN, |v| v - whole(v)),
-                    // The upper half belongs to the next number.
-                    max.map_or(
-                        f64::MAX,
-                        |v| if v.fract() == 0.0 { (v + 0.5).next_down() } else { v },
-                    ),
-                )
+                let (min, max) = as_shown(*min, *max);
+                Test::Tempo(min, max)
+            }
+            TrackRule::Energy { min, max } => {
+                let (min, max) = as_shown(*min, *max);
+                Test::Energy(min, max)
             }
             TrackRule::Key { keys, compatible } => Test::Keys(
                 keys.iter()
@@ -172,6 +188,7 @@ impl Test {
     fn accepts(&self, song: &Song, now: i64) -> bool {
         match self {
             Self::Tempo(min, max) => song.bpm.is_some_and(|b| (*min..=*max).contains(&b)),
+            Self::Energy(min, max) => song.energy.is_some_and(|e| (*min..=*max).contains(&e)),
             Self::Keys(keys) => song.key.is_some_and(|k| keys.contains(&k)),
             Self::Genre(values, not) => {
                 genres(song.genre).any(|g| values.contains(&simplify(g))) != *not
@@ -191,11 +208,12 @@ impl Test {
     }
 }
 
-/// Teaches the database `song_matches(rules, bpm, key, genre, artist, year, folder, added_at)`.
+/// Teaches the database `song_matches(rules, bpm, key, genre, artist, year, folder, added_at,
+/// energy)`.
 /// Rules that cannot be read accept no song.
 pub(crate) fn register(c: &Connection) -> rusqlite::Result<()> {
     let known: Mutex<HashMap<String, Arc<Matcher>>> = Mutex::default();
-    c.create_scalar_function("song_matches", 8, FunctionFlags::SQLITE_UTF8, move |x| {
+    c.create_scalar_function("song_matches", 9, FunctionFlags::SQLITE_UTF8, move |x| {
         let rules = x.get_raw(0).as_str()?;
         let matcher = {
             let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
@@ -224,6 +242,7 @@ pub(crate) fn register(c: &Connection) -> rusqlite::Result<()> {
             year: x.get(5)?,
             folder: x.get_raw(6).as_str()?,
             added_at: x.get(7)?,
+            energy: x.get(8)?,
         };
         Ok(matcher.accepts(&song, crate::now()))
     })
@@ -256,8 +275,8 @@ pub struct RulePreview {
     pub seconds: f64,
     /// The first of them.
     pub first: Vec<Track>,
-    /// Tracks of the library whose tempo and key are not known yet, because their analysis has not
-    /// finished.
+    /// Tracks of the library whose tempo, key and energy are not all known yet, because their
+    /// analysis has not finished.
     pub waiting: i64,
 }
 
@@ -306,7 +325,8 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
             let waiting = c
                 .prepare_cached(&format!(
-                    "SELECT count(*) {from} AND (t.analysis = 'pending' OR t.rhythm = 0)"
+                    "SELECT count(*) {from} AND (t.analysis = 'pending'
+                        OR t.rhythm < {RHYTHM_VERSION})"
                 ))?
                 .query_row([playlist], |r| r.get(0))?;
             Ok(RulePreview { total, seconds, first, waiting })
@@ -401,6 +421,18 @@ mod tests {
         assert!(!accepts(rule, bpm(None)));
         assert!(accepts(r#"[{"type": "tempo", "min": 120}]"#, bpm(Some(180.0))));
         assert!(!accepts(r#"[{"type": "tempo", "max": 99.5}]"#, bpm(Some(99.6))));
+    }
+
+    #[test]
+    fn an_energy_is_compared_as_it_is_shown() {
+        let energy = |energy| Song { energy, ..Default::default() };
+        let rule = r#"[{"type": "energy", "min": 7, "max": 9}]"#;
+        for (value, yes) in [(6.4, false), (6.5, true), (9.4, true), (9.5, false)] {
+            assert_eq!(accepts(rule, energy(Some(value))), yes, "{value}");
+        }
+        assert!(!accepts(rule, energy(None)));
+        assert!(accepts(r#"[{"type": "energy", "max": 3}]"#, energy(Some(1.0))));
+        assert!(accepts(r#"[{"type": "energy", "min": 10}]"#, energy(Some(10.0))));
     }
 
     #[test]
