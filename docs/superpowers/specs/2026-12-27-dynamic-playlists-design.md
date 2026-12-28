@@ -1,7 +1,7 @@
 # Listas dinámicas: especificación de diseño
 
 - **Fecha:** 2026-12-27
-- **Estado:** diseño aprobado el 2026-12-27; especificación pendiente de revisión
+- **Estado:** diseño aprobado el 2026-12-27; especificación aprobada el 2026-12-27
 - **Versión:** 0.8.0, en una rama nueva desde `main`
 - **Alcance:** fase 2 de 4 de [Tempo y tonalidad](2026-12-27-tempo-and-key-design.md). El AutoDJ armónico y la igualación de beats tendrán su propia especificación
 
@@ -48,9 +48,10 @@ Detalles:
 
 - **El valor que cuenta** de tempo y tonalidad es el manual, después el de la etiqueta y después el detectado. Los valores dudosos también cuentan, como en los filtros de la biblioteca.
 - **Dato que falta.** Una canción sin BPM, tonalidad, género, artista o año no cumple una regla que lo pide. En cambio, sí cumple "no es": una canción sin género no es Navidad.
+- **BPM enteros.** Se comparan como se ven: hasta 126 incluye 126,4, que el panel muestra como 126. Igual que los filtros de la biblioteca.
 - **Texto.** No distingue mayúsculas, acentos ni signos. El valor tiene que ser completo: "House" no incluye "Deep House".
 - **Varios géneros.** Una etiqueta como `House; Techno` se separa por `;`, `,` y `/`.
-- **Artista principal.** Usa `artist_key`, igual que la anti-repetición: "Shakira feat. Rihanna" cuenta como Shakira.
+- **Artista principal.** Usa `artist_key`, igual que la anti-repetición: "Shakira feat. Rihanna" cuenta como Shakira. También cuenta el primero de una lista separada por `,` o `;`, como la que escriben las descargas.
 - **Fechas.** "Últimos N días" son periodos de 24 horas hasta ahora. "Desde" y "hasta" son días completos en la zona horaria del servidor, porque la biblioteca es de todas las estaciones.
 - **La misma regla puede repetirse**, por ejemplo "género es House" y "género no es Navidad".
 - **Límites:** 20 reglas por lista, 50 valores por regla y 200 caracteres por valor.
@@ -74,7 +75,7 @@ ALTER TABLE playlist ADD COLUMN rules TEXT NOT NULL DEFAULT '[]';
 
 Módulo nuevo `rustycast-store/src/rules.rs`:
 
-- `TrackRule`, el tipo de la sección 5, con `check()` para validar.
+- `TrackRule`, el tipo de la sección 5. El servidor valida los límites antes de guardar.
 - `matches(rules, song, now) -> bool`, sin acceso a la base de datos.
 - `register(connection)`, que agrega `song_matches(...)` a SQLite. Se llama en todas las conexiones, al abrirlas. Las reglas ya leídas se guardan mientras dura la consulta, para no interpretar el JSON por cada canción.
 
