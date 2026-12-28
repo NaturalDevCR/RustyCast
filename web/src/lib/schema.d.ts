@@ -4164,8 +4164,8 @@ export interface components {
             total: number;
             /**
              * Format: int64
-             * @description Tracks of the library whose tempo and key are not known yet, because their analysis has not
-             *     finished.
+             * @description Tracks of the library whose tempo, key and energy are not all known yet, because their
+             *     analysis has not finished.
              */
             waiting: number;
         };
@@ -5006,6 +5006,13 @@ export interface components {
             min?: number | null;
             /** @enum {string} */
             type: "tempo";
+        } | {
+            /** Format: double */
+            max?: number | null;
+            /** Format: double */
+            min?: number | null;
+            /** @enum {string} */
+            type: "energy";
         } | {
             /** @description Also the keys that mix well with them. */
             compatible?: boolean;

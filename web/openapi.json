@@ -10250,7 +10250,7 @@
           "waiting": {
             "type": "integer",
             "format": "int64",
-            "description": "Tracks of the library whose tempo and key are not known yet, because their analysis has not\nfinished."
+            "description": "Tracks of the library whose tempo, key and energy are not all known yet, because their\nanalysis has not finished."
           }
         }
       },
@@ -12396,6 +12396,35 @@
                 "type": "string",
                 "enum": [
                   "tempo"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "From 1, very calm, to 10. Both limits are included.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "max": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "min": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "energy"
                 ]
               }
             }

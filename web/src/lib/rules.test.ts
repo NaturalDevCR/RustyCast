@@ -10,6 +10,7 @@ test('a new rule waits for its values', () => {
 test('a rule is complete with one value', () => {
   const yes: Rule[] = [
     { type: 'tempo', min: 120 },
+    { type: 'energy', min: 7 },
     { type: 'year', max: 1999 },
     { type: 'key', keys: ['8A'] },
     { type: 'folder', values: [''] },

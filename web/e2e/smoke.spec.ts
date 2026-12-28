@@ -390,6 +390,11 @@ test('a station plays the folder of a playlist', async () => {
   await rules.getByLabel('From').fill('120')
   await expect(rules.getByText('No song fulfils all rules.')).toBeVisible()
   await button('Remove rule: BPM').click()
+  await rules.getByLabel('Add rule').selectOption('Energy')
+  await rules.getByLabel('From').fill('7')
+  // The tones are too short to have an energy.
+  await expect(rules.getByText('No song fulfils all rules.')).toBeVisible()
+  await button('Remove rule: Energy').click()
   await rules.getByLabel('Add rule').selectOption('Added to the library')
   await rules.getByRole('button', { name: 'Save' }).click()
   await expect(songs).toHaveCount(5)

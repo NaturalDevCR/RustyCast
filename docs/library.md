@@ -145,6 +145,7 @@ A playlist can fill itself. Under **Rules** in a playlist, choose what its songs
 | Rule | Example |
 |---|---|
 | BPM | From 120 to 126 |
+| Energy | From 7 to 10, for songs that make people dance |
 | Key | 8A, with or without the keys that mix well with it |
 | Genre, artist | One or several names, or everything that is not one of them |
 | Year | From 1990 to 1999 |
@@ -155,10 +156,10 @@ A song belongs to the playlist if it fulfils **all** rules. Within a rule, **one
 
 Before you save, the panel shows how many songs fulfil the rules. Afterwards the playlist follows on its own: new songs join when they are analyzed, corrected songs join or leave at once, and songs that become too old for "in the last days" leave within an hour.
 
-- **Missing information.** A song without a tempo, key, genre, artist or year does not fulfil a rule about it. It does fulfil "is not".
+- **Missing information.** A song without a tempo, energy, key, genre, artist or year does not fulfil a rule about it. It does fulfil "is not".
 - **Genres** are compared completely, so "House" does not include "Deep House". A song with `House; Techno` has both.
 - **Artists** are compared without guests: "Shakira feat. Rihanna" counts as Shakira.
-- **Tempo and key** are the values that the library shows, also uncertain ones.
+- **Tempo, energy and key** are the values that the library shows, also uncertain ones. Corrections by hand count.
 
 A shared playlist uses the rules of the original.
 

@@ -60,6 +60,7 @@ fn check(app: &App, station: i64, rules: &mut [TrackRule]) -> ApiResult<()> {
     for rule in rules {
         match rule {
             TrackRule::Tempo { min, max } => check_range(*min, *max, (20.0, 300.0))?,
+            TrackRule::Energy { min, max } => check_range(*min, *max, (1.0, 10.0))?,
             TrackRule::Year { min, max } => check_range(*min, *max, (0, 9999))?,
             TrackRule::Key { keys, .. } => check_count(keys.len())?,
             TrackRule::Genre { values, .. } | TrackRule::Artist { values, .. } => {
