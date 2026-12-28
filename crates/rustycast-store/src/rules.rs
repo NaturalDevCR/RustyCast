@@ -12,12 +12,14 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, params};
 use rustycast_media::{MusicalKey, RHYTHM_VERSION};
 use rustycast_scheduler::{artist_key, simplify};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::db::{Json, Result, found};
 use crate::folders::{accepted, usable};
 use crate::library::{PLAYABLE, SECONDS, track};
+use crate::moods::add_moods;
 use crate::{Store, Track};
 
 /// One condition. A song must fulfil all rules of a playlist, and one value of each rule is
@@ -71,6 +73,12 @@ pub enum TrackRule {
         #[serde(default)]
         not: bool,
     },
+    /// Moods of the library, by their numbers.
+    Mood {
+        values: Vec<i64>,
+        #[serde(default)]
+        not: bool,
+    },
     /// When the song came to the library: in the last days, or between two dates.
     Added {
         #[serde(default)]
@@ -97,6 +105,8 @@ pub(crate) struct Song<'a> {
     pub year: Option<i64>,
     pub folder: &'a str,
     pub added_at: i64,
+    /// Their numbers, separated by commas.
+    pub moods: &'a str,
 }
 
 /// A rule with everything prepared that does not depend on the song.
@@ -108,6 +118,7 @@ enum Test {
     Artist(Vec<String>, bool),
     Year(i64, i64),
     Folder(Vec<String>, bool),
+    Mood(Vec<i64>, bool),
     AddedSince(i64),
     AddedBetween(i64, i64),
 }
@@ -121,7 +132,7 @@ fn midnight(day: Date) -> Option<i64> {
 
 /// Limits for values that are shown as whole numbers: a tempo of 126.4 is shown as 126, and belongs
 /// to a range that ends there.
-fn as_shown(min: Option<f64>, max: Option<f64>) -> (f64, f64) {
+pub(crate) fn as_shown(min: Option<f64>, max: Option<f64>) -> (f64, f64) {
     let whole = |v: f64| v.fract() == 0.0;
     (
         min.map_or(f64::MIN, |v| if whole(v) { v - 0.5 } else { v }),
@@ -169,6 +180,7 @@ impl Matcher {
                 Test::Year(min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX))
             }
             TrackRule::Folder { values, not } => Test::Folder(values.clone(), *not),
+            TrackRule::Mood { values, not } => Test::Mood(values.clone(), *not),
             TrackRule::Added { days: Some(days), .. } => Test::AddedSince(*days as i64 * 86_400),
             TrackRule::Added { days: None, from, to } => Test::AddedBetween(
                 from.and_then(midnight).unwrap_or(i64::MIN),
@@ -202,38 +214,55 @@ impl Test {
             }
             Self::Year(min, max) => song.year.is_some_and(|y| (*min..=*max).contains(&y)),
             Self::Folder(values, not) => values.iter().any(|v| inside(song.folder, v)) != *not,
+            Self::Mood(values, not) => {
+                let mut moods = song.moods.split(',').filter_map(|m| m.parse().ok());
+                moods.any(|m| values.contains(&m)) != *not
+            }
             Self::AddedSince(age) => song.added_at >= now - age,
             Self::AddedBetween(from, before) => (*from..*before).contains(&song.added_at),
         }
     }
 }
 
+/// Conditions that were read from JSON once, because the database asks for every song.
+pub(crate) struct Prepared<T, M> {
+    what: &'static str,
+    make: fn(T) -> M,
+    known: Mutex<HashMap<String, Arc<M>>>,
+}
+
+impl<T: DeserializeOwned + Default, M> Prepared<T, M> {
+    pub fn new(what: &'static str, make: fn(T) -> M) -> Self {
+        Self { what, make, known: Mutex::default() }
+    }
+
+    /// What cannot be read accepts no song.
+    pub fn get(&self, json: &str) -> Arc<M> {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(made) = known.get(json) {
+            return made.clone();
+        }
+        let parsed = serde_json::from_str(json).unwrap_or_else(|e| {
+            tracing::error!("{} cannot be read: {e}", self.what);
+            T::default()
+        });
+        // Previews leave many behind.
+        if known.len() >= 100 {
+            known.clear();
+        }
+        let made = Arc::new((self.make)(parsed));
+        known.insert(json.to_owned(), made.clone());
+        made
+    }
+}
+
 /// Teaches the database `song_matches(rules, bpm, key, genre, artist, year, folder, added_at,
-/// energy)`.
-/// Rules that cannot be read accept no song.
+/// energy, moods)`.
 pub(crate) fn register(c: &Connection) -> rusqlite::Result<()> {
-    let known: Mutex<HashMap<String, Arc<Matcher>>> = Mutex::default();
-    c.create_scalar_function("song_matches", 9, FunctionFlags::SQLITE_UTF8, move |x| {
-        let rules = x.get_raw(0).as_str()?;
-        let matcher = {
-            let mut known = known.lock().unwrap_or_else(|e| e.into_inner());
-            match known.get(rules) {
-                Some(matcher) => matcher.clone(),
-                None => {
-                    let parsed = serde_json::from_str(rules).unwrap_or_else(|e| {
-                        tracing::error!("the rules of a playlist cannot be read: {e}");
-                        Vec::new()
-                    });
-                    // Previews leave many behind.
-                    if known.len() >= 100 {
-                        known.clear();
-                    }
-                    let matcher = Arc::new(Matcher::new(&parsed));
-                    known.insert(rules.to_owned(), matcher.clone());
-                    matcher
-                }
-            }
-        };
+    let known =
+        Prepared::new("the rules of a playlist", |rules: Vec<TrackRule>| Matcher::new(&rules));
+    c.create_scalar_function("song_matches", 10, FunctionFlags::SQLITE_UTF8, move |x| {
+        let matcher = known.get(x.get_raw(0).as_str()?);
         let song = Song {
             bpm: x.get(1)?,
             key: x.get(2)?,
@@ -243,6 +272,7 @@ pub(crate) fn register(c: &Connection) -> rusqlite::Result<()> {
             folder: x.get_raw(6).as_str()?,
             added_at: x.get(7)?,
             energy: x.get(8)?,
+            moods: x.get_raw(9).as_str()?,
         };
         Ok(matcher.accepts(&song, crate::now()))
     })
@@ -265,6 +295,11 @@ pub(crate) fn move_folder(t: &Transaction, from: &str, to: &str) -> Result<()> {
         t.execute("UPDATE playlist SET rules = ?2 WHERE id = ?1", params![id, Json(&rules)])?;
     }
     Ok(())
+}
+
+/// SQL that is true if tempo, key and energy of track `t` may still change on their own.
+pub(crate) fn waiting() -> String {
+    format!("(t.analysis = 'pending' OR t.rhythm < {RHYTHM_VERSION})")
 }
 
 /// What a playlist would take because of some rules.
@@ -317,17 +352,15 @@ impl Store {
                     "SELECT count(*), coalesce(sum({SECONDS}), 0.0) {from} AND {accepted}"
                 ))?
                 .query_row(params![playlist, rules], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            let first = c
+            let mut first: Vec<Track> = c
                 .prepare_cached(&format!(
                     "SELECT t.* {from} AND {accepted} ORDER BY t.path LIMIT 5"
                 ))?
                 .query_map(params![playlist, rules], track)?
                 .collect::<rusqlite::Result<_>>()?;
+            add_moods(c, &mut first)?;
             let waiting = c
-                .prepare_cached(&format!(
-                    "SELECT count(*) {from} AND (t.analysis = 'pending'
-                        OR t.rhythm < {RHYTHM_VERSION})"
-                ))?
+                .prepare_cached(&format!("SELECT count(*) {from} AND {}", waiting()))?
                 .query_row([playlist], |r| r.get(0))?;
             Ok(RulePreview { total, seconds, first, waiting })
         })
@@ -525,6 +558,18 @@ mod tests {
         assert!(!accepts(days, added(start("2026-01-01") - 1)));
         assert!(accepts(days, added(start("2026-02-01") - 1)), "the last day counts completely");
         assert!(!accepts(days, added(start("2026-02-01"))));
+    }
+
+    #[test]
+    fn moods_are_numbers() {
+        let moods = |moods| Song { moods, ..Default::default() };
+        let is = r#"[{"type": "mood", "values": [2, 30]}]"#;
+        let not = r#"[{"type": "mood", "values": [2], "not": true}]"#;
+        for (text, in_is, in_not) in
+            [("1,2", true, false), ("30", true, true), ("3,20", false, true), ("", false, true)]
+        {
+            assert_eq!((accepts(is, moods(text)), accepts(not, moods(text))), (in_is, in_not));
+        }
     }
 
     #[test]

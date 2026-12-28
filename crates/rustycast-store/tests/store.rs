@@ -395,7 +395,8 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
+            "DROP TABLE track_mood; DROP TABLE mood;
+             ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
              ALTER TABLE playlist DROP COLUMN rules;",
         )
         .unwrap();
@@ -1401,7 +1402,9 @@ fn a_database_of_version_8_gets_rules() {
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "ALTER TABLE playlist DROP COLUMN rules;
+        "DROP TABLE track_mood;
+         DROP TABLE mood;
+         ALTER TABLE playlist DROP COLUMN rules;
          ALTER TABLE track DROP COLUMN energy;
          ALTER TABLE track DROP COLUMN auto_energy;
          ALTER TABLE track DROP COLUMN auto_energy_start;
@@ -1415,4 +1418,71 @@ fn a_database_of_version_8_gets_rules() {
     drop(c);
     let s = Store::open(&path).unwrap();
     assert_eq!(s.playlist(1).unwrap().rules, []);
+}
+
+#[test]
+fn songs_get_their_moods_and_corrections_win() {
+    let (_dir, s) = store();
+    let add = |name: &str, energy: Option<f32>, genre: &str| {
+        let f = FileInfo { genre: genre.into(), ..file(&format!("{name}.mp3"), "A", name) };
+        let id = s.save_file(&f).unwrap();
+        s.save_analysis(id, &f.path, &analysis(id as u8)).unwrap();
+        s.set_rhythm(id, None, None, energy).unwrap();
+        id
+    };
+    let loud = add("loud", Some(9.0), "");
+    let salsa = add("salsa", Some(5.5), "Salsa");
+    let calm = add("calm", Some(2.0), "Ballad");
+    let unknown = add("unknown", None, "");
+    let moods = |id: i64| {
+        let moods = s.track(id).unwrap().moods;
+        moods.into_iter().map(|m| (m.name, m.has, m.manual)).collect::<Vec<_>>()
+    };
+    let with = |mood: i64| {
+        let q = TrackQuery { mood: Some(mood), ..Default::default() };
+        s.tracks(&q).unwrap().0.iter().map(|t| t.id).collect::<Vec<_>>()
+    };
+    assert_eq!(moods(loud), []);
+
+    let limits =
+        MoodLimits { energy_min: Some(7.0), genres: vec!["Salsa".into()], ..Default::default() };
+    let preview = s.preview_mood(&limits).unwrap();
+    assert_eq!((preview.total, preview.first.len()), (2, 2));
+    let party = s.add_mood("Party", &limits).unwrap();
+    let sad = s.add_mood("Sad", &MoodLimits::default()).unwrap();
+    assert!(matches!(s.add_mood("pARTY", &limits), Err(StoreError::Taken(_))));
+    assert!(matches!(s.set_mood(sad, "Party", &limits), Err(StoreError::Taken(_))));
+    assert_eq!(with(party), [loud, salsa]);
+    assert_eq!(s.count_moods(None).unwrap(), [(party, 2), (sad, 0)].into());
+    assert_eq!(moods(loud), [("Party".into(), true, false)]);
+
+    // Playlists follow.
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "P", &PlaylistSettings::default()).unwrap().id;
+    let rule = |values, not| [TrackRule::Mood { values, not }];
+    s.set_playlist_rules(p, &rule(vec![party], false)).unwrap();
+    assert_eq!(ids(&s, p), [loud, salsa]);
+
+    s.set_track_mood(party, &[loud], Some(false)).unwrap();
+    s.set_track_mood(party, &[unknown, 999], Some(true)).unwrap();
+    s.set_track_mood(sad, &[calm], Some(true)).unwrap();
+    assert_eq!(moods(loud), [("Party".into(), false, true)]);
+    assert_eq!(moods(calm), [("Sad".into(), true, true)]);
+    assert_eq!((with(party), ids(&s, p)), (vec![salsa, unknown], vec![salsa, unknown]));
+    // They survive other limits and another name, until somebody returns to automatic.
+    s.set_mood(party, "Fiesta", &MoodLimits { energy_min: Some(1.0), ..limits.clone() }).unwrap();
+    assert_eq!(moods(loud), [("Fiesta".into(), false, true)]);
+    assert_eq!(ids(&s, p), [calm, salsa, unknown]);
+    s.set_track_mood(party, &[loud], None).unwrap();
+    assert_eq!(moods(loud), [("Fiesta".into(), true, false)]);
+    s.set_playlist_rules(p, &rule(vec![party], true)).unwrap();
+    assert!(ids(&s, p).is_empty());
+
+    assert_eq!(s.delete_mood(party).unwrap().as_deref(), Some("P"), "a playlist needs it");
+    s.set_playlist_rules(p, &[]).unwrap();
+    assert_eq!(s.delete_mood(party).unwrap(), None);
+    assert_eq!(moods(unknown), []);
+    assert!(matches!(s.delete_mood(party), Err(StoreError::NotFound)));
+    assert!(matches!(s.set_mood(party, "X", &limits), Err(StoreError::NotFound)));
+    assert!(matches!(s.set_track_mood(party, &[loud], Some(true)), Err(StoreError::NotFound)));
 }

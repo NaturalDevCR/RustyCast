@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v8.sql"),
     include_str!("v9.sql"),
     include_str!("v10.sql"),
+    include_str!("v11.sql"),
 ];
 const READERS: usize = 4;
 
@@ -88,12 +89,14 @@ impl Store {
         writer.pragma_update(None, "foreign_keys", true)?;
         migrate(&mut writer)?;
         crate::rules::register(&writer)?;
+        crate::moods::register(&writer)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let readers = (0..READERS)
             .map(|_| {
                 let reader = Connection::open_with_flags(&path, flags)?;
                 reader.busy_timeout(Duration::from_secs(10))?;
                 crate::rules::register(&reader)?;
+                crate::moods::register(&reader)?;
                 Ok(Mutex::new(reader))
             })
             .collect::<Result<_>>()?;
