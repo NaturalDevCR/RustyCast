@@ -9,7 +9,8 @@ use std::thread;
 use rustycast_dsp::db_to_gain;
 use rustycast_media::{AbortHandle, Decoder};
 
-use crate::{BLOCK_SAMPLES, TrackRequest, frames_to_secs, lock, secs_to_frames};
+use crate::stretch::{Glide, Stretch};
+use crate::{BLOCK_SAMPLES, BeatMatch, TrackRequest, frames_to_secs, lock, secs_to_frames};
 
 #[derive(Default)]
 struct Shared {
@@ -22,6 +23,9 @@ struct Shared {
 
 pub(crate) struct Deck {
     pub track: TrackRequest,
+    /// How it comes in after the song it was prepared for.
+    pub beat_match: Option<BeatMatch>,
+    glide: Option<Glide>,
     shared: Arc<Shared>,
     blocks: Receiver<Vec<f32>>,
     current: Vec<f32>,
@@ -32,14 +36,16 @@ pub(crate) struct Deck {
 
 impl Deck {
     /// Starts decoding. At most `lookahead_secs` of audio are kept in memory.
-    pub fn open(track: TrackRequest, lookahead_secs: f64) -> Self {
+    pub fn open(track: TrackRequest, beat_match: Option<BeatMatch>, lookahead_secs: f64) -> Self {
+        let glide = beat_match.map(|m| m.glide());
         let capacity = (secs_to_frames(lookahead_secs) as usize * 2 / BLOCK_SAMPLES).max(4);
         let (sender, blocks) = sync_channel(capacity);
         let shared = Arc::new(Shared::default());
         let thread = {
             let (shared, track) = (shared.clone(), track.clone());
             move || {
-                let result = catch_unwind(AssertUnwindSafe(|| decode(&track, &shared, &sender)));
+                let result =
+                    catch_unwind(AssertUnwindSafe(|| decode(&track, glide, &shared, &sender)));
                 let failure = match result {
                     Ok(Ok(())) => None,
                     Ok(Err(reason)) => Some(reason),
@@ -55,7 +61,17 @@ impl Deck {
             shared.finished.store(true, Ordering::Release);
         }
         let gain = db_to_gain(track.gain_db.clamp(-40.0, 24.0));
-        Self { track, shared, blocks, current: Vec::new(), offset: 0, consumed: 0, gain }
+        Self {
+            track,
+            beat_match,
+            glide,
+            shared,
+            blocks,
+            current: Vec::new(),
+            offset: 0,
+            consumed: 0,
+            gain,
+        }
     }
 
     fn finished(&self) -> bool {
@@ -99,7 +115,13 @@ impl Deck {
 
     /// Position in the file, in seconds.
     pub fn position(&self) -> f64 {
-        self.track.cue_in + self.played_secs()
+        let played = self.played_secs();
+        self.track.cue_in + self.glide.map_or(played, |g| g.source(played))
+    }
+
+    /// From this position on, the song has its own speed.
+    pub fn steady_from(&self) -> f64 {
+        self.track.cue_in + self.glide.map_or(0.0, |g| g.source(g.secs()))
     }
 
     /// Fills `out` as far as audio is available and returns the number of samples written.
@@ -134,6 +156,7 @@ impl Drop for Deck {
 
 fn decode(
     track: &TrackRequest,
+    glide: Option<Glide>,
     shared: &Shared,
     sender: &SyncSender<Vec<f32>>,
 ) -> Result<(), String> {
@@ -145,16 +168,29 @@ fn decode(
         Some(end) if end > track.cue_in => secs_to_frames(end - track.cue_in) as usize * 2,
         _ => usize::MAX,
     };
+    let mut stretch = glide.map(Stretch::new);
+    let mut decoded: Vec<f32> = Vec::with_capacity(BLOCK_SAMPLES * 8);
     let mut pending: Vec<f32> = Vec::with_capacity(BLOCK_SAMPLES * 8);
     loop {
-        let more = decoder.read(&mut pending);
+        let more = decoder.read(&mut decoded);
         if skip > 0 {
-            let n = skip.min(pending.len());
-            pending.drain(..n);
+            let n = skip.min(decoded.len());
+            decoded.drain(..n);
             skip -= n;
         }
-        let ended = !matches!(more, Ok(true)) || pending.len() >= left;
-        pending.truncate(left);
+        let ended = !matches!(more, Ok(true)) || decoded.len() >= left;
+        decoded.truncate(left);
+        left -= decoded.len();
+        match &mut stretch {
+            Some(stretch) => {
+                stretch.push(&decoded, &mut pending);
+                if ended {
+                    stretch.finish(&mut pending);
+                }
+            }
+            None => pending.extend_from_slice(&decoded),
+        }
+        decoded.clear();
         let mut used = 0;
         while pending.len() - used >= BLOCK_SAMPLES || (ended && used < pending.len()) {
             let n = BLOCK_SAMPLES.min(pending.len() - used);
@@ -167,7 +203,6 @@ fn decode(
             used += n;
         }
         pending.drain(..used);
-        left -= used;
         if ended {
             // An error half way through only shortens the track.
             return more.map(|_| ()).map_err(|e| e.to_string());

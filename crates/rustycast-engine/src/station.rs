@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
 use crate::encode::{EncodeError, Encoder, FlacEncoder, Mp3Encoder, OpusEncoder, PcmEncoder};
-use crate::mixer::Mixer;
+use crate::mixer::{Mixer, Mixing};
 use crate::{
     BLOCK_FRAMES, BLOCK_SAMPLES, HlsSegmenter, Hub, MixerEvent, Packet, TrackRequest, TrackSource,
     lock, secs_to_frames,
@@ -68,6 +68,8 @@ pub struct StationConfig {
     /// Provide raw audio for Snapcast.
     pub pcm: bool,
     pub crossfade_secs: f64,
+    /// Match the beats of songs that fit together.
+    pub beat_match: bool,
     pub dsp: DspSettings,
     /// Volume after all processing, from 0 to 1.
     pub volume: f32,
@@ -152,7 +154,7 @@ pub struct Station {
     skip: AtomicBool,
     /// Choose the next track again.
     refresh: AtomicBool,
-    crossfade: Arc<AtomicU64>,
+    mixing: Arc<Mixing>,
     /// The settings, and the seconds to get there if that has not happened yet.
     dsp: Mutex<(DspSettings, Option<f32>)>,
     volume: AtomicU32,
@@ -185,7 +187,10 @@ impl Station {
             pcm: config.pcm.then(|| Hub::new(0.0, false)),
             skip: AtomicBool::new(false),
             refresh: AtomicBool::new(false),
-            crossfade: Arc::new(AtomicU64::new(crossfade_frames(config.crossfade_secs))),
+            mixing: Arc::new(Mixing {
+                crossfade: AtomicU64::new(crossfade_frames(config.crossfade_secs)),
+                beats: AtomicBool::new(config.beat_match),
+            }),
             dsp: Mutex::new((config.dsp, None)),
             volume: AtomicU32::new(config.volume.clamp(0.0, 1.0).to_bits()),
             paused: AtomicBool::new(false),
@@ -279,8 +284,10 @@ impl Station {
         self.refresh.store(true, Ordering::Release);
     }
 
-    pub fn set_crossfade(&self, secs: f64) {
-        self.crossfade.store(crossfade_frames(secs), Ordering::Relaxed);
+    /// How the next songs follow each other.
+    pub fn set_mixing(&self, crossfade_secs: f64, beat_match: bool) {
+        self.mixing.crossfade.store(crossfade_frames(crossfade_secs), Ordering::Relaxed);
+        self.mixing.beats.store(beat_match, Ordering::Relaxed);
     }
 
     /// Fades out and stays silent; listeners remain connected.
@@ -338,7 +345,7 @@ impl Station {
     }
 
     fn run(&self, source: Arc<Mutex<Box<dyn TrackSource>>>) {
-        let mut mixer = Mixer::new(source, self.crossfade.clone());
+        let mut mixer = Mixer::new(source, self.mixing.clone());
         let mut chain = Chain::new(self.dsp());
         let mut fade: Option<SoundFade> = None;
         let mut encoders: Vec<Option<Box<dyn Encoder>>> =

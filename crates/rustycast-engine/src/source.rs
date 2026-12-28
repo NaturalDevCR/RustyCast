@@ -3,6 +3,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustycast_media::{Support, Tags, support};
 
+use crate::Beats;
+
 /// One track, with everything the mixer has to know about it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackRequest {
@@ -20,6 +22,8 @@ pub struct TrackRequest {
     pub mix_at: Option<f64>,
     /// Whether this track may overlap with its neighbours. Off for jingles and announcements.
     pub crossfade: bool,
+    /// Known and reliable beats, to match those of the neighbours.
+    pub beats: Option<Beats>,
 }
 
 /// Decides what a station plays. Called from a helper thread, so it may take its time.
