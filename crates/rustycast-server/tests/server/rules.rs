@@ -7,7 +7,7 @@ fn titles(s: &Server, client: &Client, playlist: &Value) -> Vec<String> {
     page["tracks"].as_array().unwrap().iter().map(|t| t["title"].as_str().unwrap().into()).collect()
 }
 
-fn invite(s: &Server, admin: &Client, name: &str, role: &str, stations: Value) -> Client {
+pub fn invite(s: &Server, admin: &Client, name: &str, role: &str, stations: Value) -> Client {
     let body = json!({ "name": name, "password": PASSWORD, "role": role, "stations": stations });
     s.api(admin, "POST", "/users", body).ok();
     let body = json!({ "name": name, "password": PASSWORD });
@@ -69,6 +69,8 @@ fn playlists_take_songs_by_rules() {
         one(json!({ "type": "added", "days": 3, "from": "2026-01-01" })),
         one(json!({ "type": "added", "from": "2026-02-01", "to": "2026-01-01" })),
         one(json!({ "type": "mood" })),
+        one(json!({ "type": "mood", "values": [] })),
+        one(json!({ "type": "mood", "values": [1] })),
         json!({ "rules": vec![json!({ "type": "tempo", "min": 100 }); 21] }),
     ] {
         for (method, path) in [("PUT", path.clone()), ("POST", format!("{path}/preview"))] {
