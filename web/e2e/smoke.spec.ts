@@ -1024,7 +1024,12 @@ test('files are managed like on a computer', async () => {
   await expect(move).toHaveCount(0)
   // One request gives all of them their names back.
   const sent: string[] = []
-  const note = (r: Request) => void (r.method() !== 'GET' && sent.push(new URL(r.url()).pathname))
+  const note = (r: Request) => {
+    const path = new URL(r.url()).pathname
+    // The library also uses POST to look up playlist membership after a refresh.
+    if (r.method() === 'POST' && path === '/api/v1/library/playlists') return
+    if (r.method() !== 'GET') sent.push(path)
+  }
   page.on('request', note)
   await button('Undo').click()
   await expect(page.getByText('01Tone 220.wav')).toHaveCount(0)
