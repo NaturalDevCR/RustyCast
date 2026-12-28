@@ -99,7 +99,25 @@ Within the first group that has songs, chance decides, and the weight of the son
 - Playlists in a fixed order, jingles, requests and songs from the queue play as before. The song after a request adapts to the request.
 - The more songs a playlist has, the better they fit. In a shuffled playlist every song still plays once before any is repeated, so the last ones of a round may not fit.
 
-**Up next** shows the tempo and key of the songs, except on narrow screens. The auto-DJ only chooses the songs. It does not change their speed.
+**Up next** shows the tempo and key of the songs, except on narrow screens.
+
+### Matching beats
+
+Turn on **Match beats** in the same place, and songs that fit together are mixed like a DJ does. The new song comes in at the speed of the one before, beat on beat. After the mix it returns to its own speed within 20 seconds. Its pitch stays the same all the time. It is off at first, and it also works without **Mix by tempo and key**, for example for a playlist in a fixed order.
+
+Beats are matched if all of this is true:
+
+- Both songs have a tempo without a question mark. If you corrected it, or the file has one in its tags, it must agree with the beats that were found, or be half or twice as fast.
+- Their keys mix well.
+- The new song changes its speed by 6 % at most. Half and twice the tempo fit, too.
+- The tempo of both is steady during the mix.
+- The crossfade lasts at least one bar, about 2 seconds. 8 seconds or more sound best.
+
+Otherwise the usual crossfade is used, as well as after a jingle or when you skip a song.
+
+- The mix lasts as long as the crossfade, rounded to whole beats. If the bars of both songs are clear, they begin together.
+- It *ends* near the automatic mix point, so that both songs are still at full level. If you set a mix point by hand, the mix *begins* near it.
+- **Up next** has a sign next to songs that are going to come in with matched beats. Nearly identical numbers do not say that two songs have the same energy: a ballad can fit a dance song by tempo.
 
 ## Folders for single stations
 

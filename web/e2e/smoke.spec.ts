@@ -490,12 +490,20 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(tempo).toHaveCount(0)
   await mix.check()
   await tempo.fill('8')
+  const beats = page.getByRole('checkbox', { name: /^Match beats/ })
+  await expect(beats).not.toBeChecked()
+  await beats.check()
+  await expect(page.getByText('hardly time to match')).toHaveCount(0)
+  await page.getByRole('slider', { name: /^Crossfade/ }).fill('2')
+  await expect(page.getByText('hardly time to match')).toBeVisible()
+  await page.getByRole('slider', { name: /^Crossfade/ }).fill('4')
   await expect(page.getByText('Tempo difference: 8 %')).toBeVisible()
   await button('Save').click()
   await expect(button('Save')).toHaveCount(0)
   await page.reload()
   await expect(mix).toBeChecked()
   await expect(tempo).toHaveValue('8')
+  await expect(beats).toBeChecked()
 
   // Up next says what fits together.
   const { tracks } = await (await page.request.get('/api/v1/tracks?search=concert')).json()
@@ -510,6 +518,25 @@ test('the auto-DJ mixes by tempo and key', async () => {
   const song = page.locator('ol > li', { hasText: 'Concert pitch' }).first()
   await expect(song.getByTitle('BPM')).toHaveText('124')
   await expect(song.getByTitle('A minor')).toHaveText('8A')
+  // The songs of this test have no beats, so the answer is changed.
+  await page.route('**/api/v1/stations/*/queue*', async (route) => {
+    const answer = await route.fetch()
+    const songs = await answer.json()
+    await route.fulfill({
+      response: answer,
+      json: songs.map((x: object, i: number) => ({ ...x, beat_match: i === 1 })),
+    })
+  })
+  await page.reload()
+  const signs = page.locator('ol > li').getByTitle('Comes in with matched beats')
+  await expect(signs).toHaveCount(1)
+  await expect(
+    page
+      .locator('ol > li')
+      .nth(1)
+      .getByTitle(/matched beats/),
+  ).toBeVisible()
+  await page.unroute('**/api/v1/stations/*/queue*')
   await correct({})
 })
 

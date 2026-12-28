@@ -631,6 +631,16 @@ export const texts = {
     'Double and half the tempo also fit. With few songs, allow more.',
     'El doble y la mitad del tempo también encajan. Con pocas canciones, permite más.',
   ],
+  'beat_match.enable': ['Match beats', 'Igualar beats'],
+  'beat_match.hint': [
+    'When two songs fit by tempo and key, the new one comes in at the speed of the other, beat on beat, and then returns to its own. A crossfade of 8 seconds or more sounds best.',
+    'Cuando dos canciones encajan por tempo y tonalidad, la nueva entra a la velocidad de la otra, golpe sobre golpe, y luego vuelve a la suya. Suena mejor con un crossfade de 8 segundos o más.',
+  ],
+  'beat_match.short': [
+    'With this crossfade there is hardly time to match beats.',
+    'Con este crossfade casi no hay tiempo para igualar beats.',
+  ],
+  'beat_match.next': ['Comes in with matched beats', 'Entra con los beats igualados'],
   separation: ['Repetitions', 'Repeticiones'],
   'separation.hint': [
     'Minutes before something may play again. If the music does not suffice, the auto-DJ gives way step by step instead of going silent.',

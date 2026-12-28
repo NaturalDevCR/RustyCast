@@ -4671,6 +4671,11 @@ export interface components {
         /** @description Settings of a station that a manager may change. */
         StationSettings: {
             /**
+             * @description Match the beats of two songs while one fades into the other, if they fit together.
+             * @default false
+             */
+            beat_match: boolean;
+            /**
              * @description Silent hours.
              * @default []
              */
@@ -5039,6 +5044,8 @@ export interface components {
              * @description Expected start, in seconds since 1970.
              */
             at: number;
+            /** @description Its beats are going to match those of the song before. */
+            beat_match: boolean;
             /** Format: double */
             bpm?: number | null;
             jingle: boolean;

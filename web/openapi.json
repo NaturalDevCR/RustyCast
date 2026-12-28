@@ -11505,6 +11505,11 @@
         "type": "object",
         "description": "Settings of a station that a manager may change.",
         "properties": {
+          "beat_match": {
+            "type": "boolean",
+            "description": "Match the beats of two songs while one fades into the other, if they fit together.",
+            "default": false
+          },
           "closed": {
             "type": "array",
             "items": {
@@ -12562,6 +12567,7 @@
           "title",
           "artist",
           "seconds",
+          "beat_match",
           "source",
           "playlist",
           "jingle",
@@ -12581,6 +12587,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Expected start, in seconds since 1970."
+          },
+          "beat_match": {
+            "type": "boolean",
+            "description": "Its beats are going to match those of the song before."
           },
           "bpm": {
             "type": [

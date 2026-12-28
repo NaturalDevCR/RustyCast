@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    AudioWaveform,
     ExternalLink,
     Headphones,
     ListPlus,
@@ -244,6 +245,12 @@
             {#if u.relaxed !== 'nothing'}
               <span class="text-warn" title="{t('relaxed')}. {t('relaxed.help')}">
                 <Repeat size={16} aria-hidden="true" /><span class="sr-only">{t('relaxed')}</span>
+              </span>
+            {/if}
+            {#if u.beat_match}
+              <span class="text-soft" title={t('beat_match.next')}>
+                <AudioWaveform size={16} aria-hidden="true" />
+                <span class="sr-only">{t('beat_match.next')}</span>
               </span>
             {/if}
             {#if u.bpm != null || u.key}

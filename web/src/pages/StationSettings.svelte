@@ -185,6 +185,16 @@
           <Range min={2} max={12} step="0.5" bind:value={s.harmonic.tempo_percent} />
         </Field>
       {/if}
+      <div class="sm:col-span-2">
+        <Check
+          label={t('beat_match.enable')}
+          hint={t('beat_match.hint')}
+          bind:checked={s.beat_match}
+        />
+        {#if s.beat_match && s.crossfade_secs < 4}
+          <p class="mt-2 text-sm text-warn" role="status">{t('beat_match.short')}</p>
+        {/if}
+      </div>
       <h3 class="sm:col-span-2">{t('separation')}</h3>
       <p class="hint -mt-3 sm:col-span-2">{t('separation.hint')}</p>
       <Field label={t('separation.track')}>
