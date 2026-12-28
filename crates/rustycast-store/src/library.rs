@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params, params_from_iter};
-use rustycast_media::{DOUBTFUL_BPM, DOUBTFUL_KEY, MusicalKey, RHYTHM_VERSION, Rhythm};
+use rustycast_media::{
+    Anchor, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, MusicalKey, RHYTHM_VERSION, Rhythm,
+};
 use rustycast_scheduler::{Candidate, Mix, artist_key, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -371,6 +373,14 @@ fn write_rhythm(
         params![id, grid, r.bar_confidence],
     )?;
     Ok(())
+}
+
+/// Where the beats of a song are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackBeats {
+    pub grid: Grid,
+    /// Whether the first beat of every bar is known.
+    pub bars: bool,
 }
 
 /// Turns what somebody typed into a query that FTS5 accepts.
@@ -980,6 +990,33 @@ impl Store {
                 Ok(PlaylistEntry { track: r.get(0)?, weight: r.get(1)? })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// The beats of a song, if they can be relied on.
+    pub fn beats(&self, track: &Track) -> Result<Option<TrackBeats>> {
+        let Some((value, found)) = track.tempo.value.zip(track.tempo.auto) else { return Ok(None) };
+        // A tempo from somebody else confirms what was detected, or shows that it is wrong.
+        let agrees =
+            [0.5, 1.0, 2.0].iter().any(|octave| (value / (found * octave) - 1.0).abs() < 0.01);
+        if track.tempo.doubtful || !agrees {
+            return Ok(None);
+        }
+        self.read(|c| {
+            let sql = "SELECT grid, bar_confidence FROM track_rhythm WHERE track = ?1";
+            let row = c
+                .prepare_cached(sql)?
+                .query_row([track.id], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, f32>(1)?)));
+            Ok(row.optional()?.and_then(|(bytes, confidence)| {
+                let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let anchors = bytes
+                    .chunks_exact(8)
+                    .map(|b| Anchor { time: number(&b[..4]), bpm: number(&b[4..]) })
+                    .collect::<Vec<_>>();
+                let valid = |a: &Anchor| a.time.is_finite() && (20.0..=400.0).contains(&a.bpm);
+                (!anchors.is_empty() && anchors.iter().all(valid))
+                    .then(|| TrackBeats { grid: Grid::new(anchors), bars: confidence > 0.0 })
+            }))
         })
     }
 

@@ -1,5 +1,8 @@
 //! Songs that fit the one before.
 
+use rustycast_media::{Anchor, Grid, MusicalKey, Rhythm};
+use rustycast_store::{AnalysisResult, CuePoints};
+
 use super::*;
 
 #[test]
@@ -58,4 +61,65 @@ fn the_auto_dj_prefers_songs_that_fit() {
     let chosen = songs.iter().position(|x| x["source"]["type"] == "queue").expect("in the queue");
     assert_eq!(songs[chosen]["track"], track["id"]);
     assert_eq!(changes(&songs[chosen..]), 0);
+}
+
+#[test]
+fn the_queue_says_where_beats_will_match() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    // All fit together except for two: one is too fast, and one has a key that clashes.
+    let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    let odd = [songs[1]["id"].clone(), songs[4]["id"].clone()];
+    for (i, song) in songs.as_array().unwrap().iter().enumerate() {
+        let bpm = if i == 1 { 150.0 } else { 120.0 + i as f32 * 0.5 };
+        let secs = song["duration"].as_f64().unwrap();
+        let result = AnalysisResult {
+            duration: secs,
+            lufs: Some(-14.0),
+            true_peak: -1.0,
+            cue: CuePoints { cue_in: Some(0.0), cue_out: Some(secs), mix_at: Some(secs - 0.3) },
+            waveform: vec![0; 1000],
+            fingerprint: vec![],
+            content_hash: vec![i as u8; 32],
+            rhythm: Rhythm {
+                bpm: Some(bpm as f64),
+                bpm_confidence: 0.9,
+                key: MusicalKey::parse(if i == 4 { "2B" } else { "8A" }),
+                key_confidence: 0.5,
+                grid: Grid::new(vec![Anchor { time: 0.1, bpm }]),
+                bar_confidence: 0.5,
+            },
+            tag_bpm: None,
+            tag_key: None,
+        };
+        let path = song["path"].as_str().unwrap();
+        s.app.store.save_analysis(song["id"].as_i64().unwrap(), path, &result).unwrap();
+    }
+    let path = format!("/stations/{id}/settings");
+    let save = |on: bool, crossfade: f64| {
+        let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+        station["settings"]["beat_match"] = json!(on);
+        station["settings"]["crossfade_secs"] = json!(crossfade);
+        let saved = s.api(&admin, "PUT", &path, station).ok();
+        assert_eq!(saved["settings"]["beat_match"], on);
+    };
+    let queue = || {
+        let path = format!("/stations/{id}/queue?count=30");
+        s.api(&admin, "GET", &path, Value::Null).ok().as_array().unwrap().clone()
+    };
+    let matched = |songs: &[Value]| songs.iter().filter(|x| x["beat_match"] == true).count();
+
+    save(false, 3.0);
+    assert_eq!(matched(&queue()), 0);
+    save(true, 1.0);
+    assert_eq!(matched(&queue()), 0, "too short for a bar");
+    save(true, 3.0);
+    let songs = queue();
+    for pair in songs.windows(2) {
+        let fits =
+            !pair.iter().any(|x| odd.contains(&x["track"])) || pair[0]["track"] == pair[1]["track"];
+        assert_eq!(pair[1]["beat_match"], fits, "{pair:?}");
+    }
+    assert!(matched(&songs) > 3, "{songs:?}");
 }

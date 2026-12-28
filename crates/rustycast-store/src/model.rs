@@ -26,6 +26,8 @@ pub struct StationSettings {
     pub closed: Vec<Window>,
     pub separation: Separation,
     pub harmonic: Harmonic,
+    /// Match the beats of two songs while one fades into the other, if they fit together.
+    pub beat_match: bool,
     pub dsp_schedule: Vec<DspSlot>,
     pub requests: RequestSettings,
     /// Offer a page with a player.
@@ -46,6 +48,7 @@ impl Default for StationSettings {
             closed: Vec::new(),
             separation: Separation::default(),
             harmonic: Harmonic::default(),
+            beat_match: false,
             dsp_schedule: Vec::new(),
             requests: RequestSettings::default(),
             public_page: true,

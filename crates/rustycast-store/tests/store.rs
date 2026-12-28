@@ -1060,6 +1060,36 @@ fn the_auto_dj_learns_tempo_and_key() {
 }
 
 #[test]
+fn only_reliable_beats_are_matched() {
+    let (_dir, s) = store();
+    let f = file("a.mp3", "A", "a");
+    let id = s.save_file(&f).unwrap();
+    let beats = || s.beats(&s.track(id).unwrap()).unwrap();
+    assert_eq!(beats(), None, "not analyzed");
+    let save = |rhythm| {
+        s.save_analysis(id, &f.path, &AnalysisResult { rhythm, ..analysis(1) }).unwrap();
+    };
+    let found = rhythm(124.0, "8A");
+    save(found.clone());
+    assert_eq!(beats(), Some(TrackBeats { grid: found.grid.clone(), bars: true }));
+    save(Rhythm { bar_confidence: 0.0, ..found.clone() });
+    assert!(!beats().unwrap().bars);
+
+    // Somebody says the tempo is another one, or half of what was found.
+    s.set_rhythm(id, Some(100.0), None).unwrap();
+    assert_eq!(beats(), None);
+    s.set_rhythm(id, Some(62.0), None).unwrap();
+    assert!(beats().is_some());
+    // The confirmation counts more than the doubt.
+    save(Rhythm { bpm_confidence: 0.1, ..found.clone() });
+    assert!(beats().is_some());
+    s.set_rhythm(id, None, None).unwrap();
+    assert_eq!(beats(), None);
+    save(Rhythm { grid: Grid::default(), ..found });
+    assert_eq!(beats(), None);
+}
+
+#[test]
 fn the_auto_dj_and_the_library_agree_about_keys() {
     let all = || (0..24).map(|i| MusicalKey::from_index(i).unwrap());
     for (a, b) in all().flat_map(|a| all().map(move |b| (a, b))) {
@@ -1072,6 +1102,7 @@ fn the_auto_dj_and_the_library_agree_about_keys() {
 fn stations_from_before_do_not_care_about_the_tempo() {
     let settings: StationSettings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.harmonic, Harmonic { enabled: false, tempo_percent: 6.0 });
+    assert!(!settings.beat_match);
 }
 
 fn rules(json: &str) -> Vec<TrackRule> {

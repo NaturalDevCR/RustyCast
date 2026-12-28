@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use jiff::{Timestamp, tz::TimeZone};
 use rustycast_dsp::{DspSettings, Preset};
 use rustycast_engine::{
-    self as engine, EndReason, Format, MixerEvent, StationConfig, StationEvent, StationState,
-    TrackRequest, TrackSource,
+    self as engine, Beats, EndReason, Format, MixerEvent, StationConfig, StationEvent,
+    StationState, TrackRequest, TrackSource, beat_match,
 };
 use rustycast_scheduler::{
     Decision, Inputs, Planner, Played, Relaxed, Rules, Source, State, TrackFacts, same_mood,
@@ -123,6 +123,8 @@ pub struct UpcomingTrack {
     pub bpm: Option<f64>,
     /// For example `8A`.
     pub key: Option<String>,
+    /// Its beats are going to match those of the song before.
+    pub beat_match: bool,
     pub source: Source,
     pub playlist: String,
     pub jingle: bool,
@@ -506,6 +508,7 @@ impl Live {
             hls: station.settings.hls,
             pcm: station.access.pcm.enabled,
             crossfade_secs: station.settings.crossfade_secs,
+            beat_match: station.settings.beat_match,
             dsp: self.heard(),
             volume: station.volume,
         };
@@ -548,7 +551,7 @@ impl Live {
         if old.settings.dsp_schedule != new.settings.dsp_schedule {
             *lock(&self.slot) = None;
         }
-        let crossfade = new.settings.crossfade_secs;
+        let (crossfade, beats) = (new.settings.crossfade_secs, new.settings.beat_match);
         *self.station.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
         *self.access.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(access);
         self.recheck();
@@ -559,7 +562,7 @@ impl Live {
             self.start()?;
         } else {
             if let Some(engine) = self.engine() {
-                engine.set_crossfade(crossfade);
+                engine.set_mixing(crossfade, beats);
             }
             self.invalidate();
         }
@@ -953,9 +956,19 @@ impl Live {
             planned.extend(forecast.into_iter().map(|f| (f.at, f.decision)));
             Ok((planned, p.names.clone()))
         })?;
+        let settings = &self.station().settings;
+        let mut before = settings.beat_match.then(|| {
+            let play = lock(&self.plays).iter().find(|(i, _)| Some(*i) == on_air)?.1.clone();
+            Some(self.request(&app, 0, play.track, play.decision.jingle))
+        });
         let mut result = Vec::with_capacity(planned.len());
         for (at, d) in planned {
             let Ok(track) = app.store.track(d.track) else { continue };
+            let beat_match = before.as_mut().is_some_and(|before| {
+                let next = self.request(&app, 0, track.clone(), d.jingle);
+                let before = before.replace(next.clone());
+                before.is_some_and(|b| beat_match(&b, &next, settings.crossfade_secs).is_some())
+            });
             result.push(UpcomingTrack {
                 at: at.as_second(),
                 track: d.track,
@@ -965,6 +978,7 @@ impl Live {
                 seconds: (d.seconds as f64 * 10.0).round() / 10.0,
                 bpm: track.tempo.value,
                 key: track.key.value.map(String::from),
+                beat_match,
                 source: d.source,
                 playlist: d
                     .source
@@ -1170,6 +1184,34 @@ impl Live {
         }
     }
 
+    /// Everything the engine has to know about a track.
+    fn request(&self, app: &App, id: i64, track: Track, jingle: bool) -> TrackRequest {
+        let settings = &self.station().settings;
+        let cue = track.cue();
+        // A track without analysis is left to the AGC.
+        let gain = track.lufs.map_or(0.0, |lufs| (settings.target_lufs - lufs).clamp(-24.0, 12.0));
+        let beats = || {
+            let key = track.key.value?;
+            let beats = app.store.beats(&track).unwrap_or_else(|e| {
+                tracing::error!(station = self.id, "reading beats: {e}");
+                None
+            })?;
+            Some(Beats { grid: beats.grid, bars: beats.bars, key, mix_at: track.manual.mix_at })
+        };
+        TrackRequest {
+            id,
+            path: app.config.media_dir.join(&track.path),
+            gain_db: gain + track.gain_db,
+            cue_in: cue.cue_in.unwrap_or(0.0),
+            cue_out: cue.cue_out,
+            mix_at: cue.mix_at,
+            crossfade: !jingle,
+            beats: if jingle { None } else { beats() },
+            title: track.title,
+            artist: (!track.artist.is_empty()).then_some(track.artist),
+        }
+    }
+
     fn choose(&self) -> ApiResult<Option<(i64, Play)>> {
         let Some(app) = self.app() else { return Ok(None) };
         self.with_program(&app, |p| {
@@ -1223,23 +1265,8 @@ impl TrackSource for ProgramSource {
             tracing::error!(station = live.id, "choosing a track: {}", e.message);
             None
         })?;
-        let track = play.track;
-        let cue = track.cue();
-        let target = live.station().settings.target_lufs;
-        // A track without analysis is left to the AGC.
-        let gain = track.lufs.map_or(0.0, |lufs| (target - lufs).clamp(-24.0, 12.0));
         app.emit(Event::Queue { station: live.id });
-        Some(TrackRequest {
-            id,
-            path: app.config.media_dir.join(&track.path),
-            title: track.title,
-            artist: (!track.artist.is_empty()).then_some(track.artist),
-            gain_db: gain + track.gain_db,
-            cue_in: cue.cue_in.unwrap_or(0.0),
-            cue_out: cue.cue_out,
-            mix_at: cue.mix_at,
-            crossfade: !play.decision.jingle,
-        })
+        Some(live.request(&app, id, play.track, play.decision.jingle))
     }
 
     fn track_failed(&mut self, request: &TrackRequest, reason: &str) {
