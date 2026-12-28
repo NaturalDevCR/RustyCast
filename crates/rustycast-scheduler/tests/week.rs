@@ -799,6 +799,23 @@ fn durations_leave_room_for_an_hourly_jingle_without_cutting() {
 }
 
 #[test]
+fn an_hourly_jingle_of_another_mood_leaves_the_overlap_in_place() {
+    let mut songs = playlist(1, PlaylistKind::Rotation { weight: 1 }, 2, 2);
+    for (c, secs) in std::sync::Arc::make_mut(&mut songs.tracks).iter_mut().zip([180., 184.]) {
+        c.seconds = secs;
+    }
+    let mut jingle = playlist(2, PlaylistKind::Hourly { minute: 0 }, 1, 1);
+    jingle.jingle = true;
+    let mut r = rules(vec![songs, in_mood(jingle, &["Party"])]);
+    r.dj.align_hour = true;
+    r.crossfade = 4.;
+    let mut sim = Sim::new(r, monday() + 57.minutes());
+    sim.planner.state.mood = Some("Calm".into());
+    sim.step();
+    assert_eq!(sim.log[0].1.seconds, 184.);
+}
+
+#[test]
 fn beat_matching_prefers_reliable_tempo_within_six_percent() {
     let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
     let mix = |bpm, reliable_beats| Mix {

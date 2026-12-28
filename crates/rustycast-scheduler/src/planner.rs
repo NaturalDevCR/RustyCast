@@ -412,18 +412,12 @@ impl Planner {
     ) -> Option<Forecast> {
         // A jingle due at the hour cannot mix in. Do not put a full song in the few
         // seconds between the ordinary mix point and the on-time end.
-        if rules.dj.align_hour && mix < end && !Self::is_closed(rules, mix) {
-            let time = local(end, &rules.timezone);
-            if rules.playlists.iter().any(|p| {
-                p.jingle
-                    && !p.tracks.is_empty()
-                    && self.suits_mood(p)
-                    && self.hourly_due(p, end, time).is_some()
-            }) {
-                return self
-                    .next(rules, inputs, end)
-                    .map(|decision| Forecast { at: end, decision });
-            }
+        if rules.dj.align_hour
+            && mix < end
+            && !Self::is_closed(rules, mix)
+            && self.hourly_jingle(rules, end)
+        {
+            return self.next(rules, inputs, end).map(|decision| Forecast { at: end, decision });
         }
         let before = (mix < end && rules.playlists.iter().any(|p| p.jingle)).then(|| self.clone());
         let decision = self.next(rules, inputs, mix)?;
@@ -561,6 +555,7 @@ impl Planner {
             self.state.last_mix,
             now,
             self.state.random,
+            |at| self.hourly_jingle(rules, at),
         );
         if pool.is_empty() {
             return None;
@@ -680,13 +675,26 @@ impl Planner {
         (late < HOURLY_TOLERANCE && !served && !missed).then_some(slot)
     }
 
-    fn hourly(&mut self, rules: &Rules, now: Timestamp, time: DateTime) -> Option<Decision> {
-        let (slot, p) = rules
+    fn hourly_item<'a>(
+        &self,
+        rules: &'a Rules,
+        now: Timestamp,
+        time: DateTime,
+    ) -> Option<(DateTime, &'a Playlist)> {
+        rules
             .playlists
             .iter()
             .filter(|p| !p.tracks.is_empty() && self.suits_mood(p))
             .filter_map(|p| Some((self.hourly_due(p, now, time)?, p)))
-            .min_by_key(|(slot, p)| (*slot, p.id))?;
+            .min_by_key(|(slot, p)| (*slot, p.id))
+    }
+
+    fn hourly_jingle(&self, rules: &Rules, at: Timestamp) -> bool {
+        self.hourly_item(rules, at, local(at, &rules.timezone)).is_some_and(|(_, p)| p.jingle)
+    }
+
+    fn hourly(&mut self, rules: &Rules, now: Timestamp, time: DateTime) -> Option<Decision> {
+        let (slot, p) = self.hourly_item(rules, now, time)?;
         self.state.slots.insert(p.id, slot);
         self.play_from(rules, p, Source::Hourly { playlist: p.id }, now)
     }

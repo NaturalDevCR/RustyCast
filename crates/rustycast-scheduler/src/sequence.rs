@@ -3,8 +3,8 @@
 
 use jiff::{SignedDuration, Timestamp};
 
-use crate::time::{active_since, local};
-use crate::{Candidate, Mix, Playlist, PlaylistKind, Reason, Rules};
+use crate::time::local;
+use crate::{Candidate, Mix, Playlist, Reason, Rules};
 
 const WIDTH: usize = 16;
 const SAMPLE: usize = 64;
@@ -24,7 +24,7 @@ fn target(rules: &Rules, at: Timestamp) -> Option<f32> {
 }
 
 /// Timed items at :00 may be jingles, in which case the current song plays to its end.
-fn hour(rules: &Rules, now: Timestamp) -> Option<(f32, bool)> {
+fn hour(rules: &Rules, now: Timestamp) -> Option<(f32, Timestamp)> {
     if !rules.dj.align_hour {
         return None;
     }
@@ -33,15 +33,8 @@ fn hour(rules: &Rules, now: Timestamp) -> Option<(f32, bool)> {
         - (f64::from(time.minute()) * 60.0
             + f64::from(time.second())
             + f64::from(time.subsec_nanosecond()) / 1e9);
-    let then =
-        local(now + SignedDuration::from_millis((left * 1000.0).ceil() as i64), &rules.timezone);
-    let jingle = rules.playlists.iter().any(|p| {
-        p.jingle
-            && !p.tracks.is_empty()
-            && matches!(p.kind, PlaylistKind::Hourly { minute: 0 })
-            && active_since(&p.windows, then).is_some()
-    });
-    Some((left as f32, jingle))
+    let then = now + SignedDuration::from_millis((left * 1000.0).ceil() as i64);
+    Some((left as f32, then))
 }
 
 fn span(c: &Candidate, fade: f32) -> f32 {
@@ -133,6 +126,7 @@ pub(crate) fn shortlist(
     last: Mix,
     now: Timestamp,
     seed: u64,
+    hourly_jingle: impl FnOnce(Timestamp) -> bool,
 ) -> (Vec<usize>, Reason) {
     if p.jingle || pool.is_empty() {
         return (pool, Reason::Rotation);
@@ -140,7 +134,8 @@ pub(crate) fn shortlist(
     let energy = target(r, now);
     let depth = usize::from(r.dj.lookahead).clamp(1, MAX_DEPTH).min(pool.len());
     let deadline = hour(r, now)
-        .filter(|(left, _)| pool.iter().any(|i| p.tracks[*i].seconds * depth as f32 >= *left));
+        .filter(|(left, _)| pool.iter().any(|i| p.tracks[*i].seconds * depth as f32 >= *left))
+        .map(|(left, at)| (left, hourly_jingle(at)));
     if r.harmonic.is_none() && !r.beat_match && energy.is_none() && deadline.is_none() {
         return (pool, Reason::Rotation);
     }
