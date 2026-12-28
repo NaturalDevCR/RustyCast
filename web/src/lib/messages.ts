@@ -99,6 +99,7 @@ export const messages: Record<string, string> = {
   'two outputs have the same name': 'Dos salidas tienen el mismo nombre',
   'this bit rate is not supported': 'Esta tasa de bits no es compatible',
   'the crossfade can last 0 to 12 seconds': 'El crossfade puede durar de 0 a 12 segundos',
+  'the tempo may differ by 2 to 12 percent': 'El tempo puede variar entre un 2 y un 12 %',
   'the loudness must be between -30 and -8 LUFS': 'El volumen debe estar entre -30 y -8 LUFS',
   'anti-repetition covers one week at most':
     'La prevención de repeticiones cubre como máximo una semana',

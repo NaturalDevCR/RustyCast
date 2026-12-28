@@ -81,6 +81,26 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 - Detection makes mistakes. Uncertain values have a question mark. The most common mistake is half or twice the tempo: open the song and use **÷2** or **×2**.
 - Corrections stay in RustyCast, and no new analysis replaces them. Your files are not changed. **Back to automatic** removes them.
 
+### Songs that fit together
+
+Turn on **Mix by tempo and key** in the settings of a station, under **Playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
+
+Playlists, hours, clockwheels, moods and the rules against repetitions decide first which songs may play. Among those, the auto-DJ looks for songs in this order:
+
+1. with a similar tempo and a key that mixes well
+2. with a similar tempo
+3. with a key that mixes well
+4. any other song
+
+Within the first group that has songs, chance decides, and the weight of the songs in weighted playlists.
+
+- **Tempo difference** says what counts as similar, from 2 to 12 %. Half and twice the tempo fit, too: 70 goes with 140.
+- Songs without a tempo or key can still play. They come when nothing better fits, or in turn in a shuffled playlist.
+- Playlists in a fixed order, jingles, requests and songs from the queue play as before. The song after a request adapts to the request.
+- The more songs a playlist has, the better they fit. In a shuffled playlist every song still plays once before any is repeated, so the last ones of a round may not fit.
+
+**Up next** shows the tempo and key of the songs, except on narrow screens. The auto-DJ only chooses the songs. It does not change their speed.
+
 ## Folders for single stations
 
 All stations share all folders at first. To keep music apart, open the menu of a folder and choose **Stations that use it**. The limit also covers the folders inside, and it moves along with the folder.

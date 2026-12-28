@@ -482,6 +482,37 @@ test('bands of the equalizer can be dynamic, and a playlist has its own sound', 
   await expect(page.getByText('“Day” is playing with its own preset: Evening')).toBeVisible()
 })
 
+test('the auto-DJ mixes by tempo and key', async () => {
+  await go('Settings')
+  const mix = page.getByRole('checkbox', { name: /^Mix by tempo and key/ })
+  const tempo = page.getByRole('slider', { name: /^Tempo difference/ })
+  await expect(mix).not.toBeChecked()
+  await expect(tempo).toHaveCount(0)
+  await mix.check()
+  await tempo.fill('8')
+  await expect(page.getByText('Tempo difference: 8 %')).toBeVisible()
+  await button('Save').click()
+  await expect(button('Save')).toHaveCount(0)
+  await page.reload()
+  await expect(mix).toBeChecked()
+  await expect(tempo).toHaveValue('8')
+
+  // Up next says what fits together.
+  const { tracks } = await (await page.request.get('/api/v1/tracks?search=concert')).json()
+  expect(tracks[0].title).toBe('Concert pitch')
+  const correct = async (data: { bpm?: number; key?: string }) => {
+    const path = `/api/v1/tracks/${tracks[0].id}/rhythm`
+    const answer = await page.request.put(path, { headers: { 'X-RustyCast': '1' }, data })
+    expect(answer.ok()).toBe(true)
+  }
+  await correct({ bpm: 123.6, key: '8A' })
+  await go('On air')
+  const song = page.locator('ol > li', { hasText: 'Concert pitch' }).first()
+  await expect(song.getByTitle('BPM')).toHaveText('124')
+  await expect(song.getByTitle('A minor')).toHaveText('8A')
+  await correct({})
+})
+
 test('a mood is chosen for the station', async () => {
   const dialog = page.getByRole('dialog')
   const playlists = page.getByRole('navigation').getByRole('link', { name: 'Playlists' })

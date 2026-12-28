@@ -6,7 +6,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 
 ## What it does
 
-- **Auto-DJ.** Finds the start, the end and the mixing point of every song and crossfades between them. Playlists by weight, by day and hour, every so many songs or minutes, or at a fixed minute of the hour. [Dynamic playlists](docs/library.md#dynamic-playlists) that fill themselves by tempo, key, genre, artist, year, folder or age. Clockwheels, closing hours, and rules against repeating songs and artists.
+- **Auto-DJ.** Finds the start, the end and the mixing point of every song and crossfades between them. It can prefer songs with a [tempo and key that fit](docs/library.md#songs-that-fit-together). Playlists by weight, by day and hour, every so many songs or minutes, or at a fixed minute of the hour. [Dynamic playlists](docs/library.md#dynamic-playlists) that fill themselves by tempo, key, genre, artist, year, folder or age. Clockwheels, closing hours, and rules against repeating songs and artists.
 - **Sound.** Brings every song to the same loudness without touching the files, then a 10-band parametric equalizer with [dynamic bands](docs/sound.md) and a live spectrum, automatic gain, a 4-band compressor, stereo width and a true-peak limiter. Everything changes while you listen, and presets can follow the time of day or belong to a playlist.
 - **Tempo and key.** Finds the BPM and the Camelot key of songs, reads those that DJ software left in the tags, and [filters by both](docs/library.md#tempo-and-key).
 - **Streams.** MP3, Opus, FLAC and HLS at fixed addresses, and raw audio for [Snapcast](docs/integrations.md#snapcast) and its synchronized rooms.

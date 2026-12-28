@@ -621,6 +621,16 @@ export const texts = {
     'All tracks are brought to this level. −16 is common for streaming.',
     'Todas las canciones se llevan a este nivel. −16 es habitual en streaming.',
   ],
+  'harmonic.enable': ['Mix by tempo and key', 'Mezclar por tempo y tonalidad'],
+  'harmonic.hint': [
+    'Among the songs that may play, the auto-DJ prefers those that fit the one before. Playlists, hours and repetitions still count first.',
+    'Entre las canciones que pueden sonar, el auto-DJ prefiere las que encajan con la anterior. Las listas, los horarios y las repeticiones siguen contando primero.',
+  ],
+  'harmonic.tempo': ['Tempo difference', 'Diferencia de tempo'],
+  'harmonic.tempo_hint': [
+    'Double and half the tempo also fit. With few songs, allow more.',
+    'El doble y la mitad del tempo también encajan. Con pocas canciones, permite más.',
+  ],
   separation: ['Repetitions', 'Repeticiones'],
   'separation.hint': [
     'Minutes before something may play again. If the music does not suffice, the auto-DJ gives way step by step instead of going silent.',
