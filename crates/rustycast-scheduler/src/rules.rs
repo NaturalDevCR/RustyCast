@@ -18,6 +18,32 @@ pub struct Rules {
     pub request_windows: Vec<Window>,
     /// Songs that must pass between two requests.
     pub songs_between_requests: u32,
+    /// Prefer songs that fit the one before. The tempo may differ by this share, for example 0.06.
+    pub harmonic: Option<f32>,
+}
+
+/// What decides whether two songs fit together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mix {
+    pub bpm: Option<f32>,
+    /// From 0 (1A) and 1 (1B) to 23 (12B).
+    pub key: Option<u8>,
+}
+
+impl Mix {
+    /// Double and half the tempo have beats in common, too.
+    pub fn tempo_fits(&self, other: &Self, tolerance: f32) -> bool {
+        let (Some(a), Some(b)) = (self.bpm, other.bpm) else { return false };
+        let (slow, fast) = (a.min(b), a.max(b));
+        [slow, slow * 2.0].iter().any(|s| s.max(fast) / s.min(fast) <= 1.0 + tolerance + 1e-6)
+    }
+
+    /// The same key, a neighbour with the same letter, or the same number with the other letter.
+    pub fn key_fits(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.key, other.key) else { return false };
+        let steps = (a / 2).abs_diff(b / 2);
+        steps == 0 || (a % 2 == b % 2 && (steps == 1 || steps == 11))
+    }
 }
 
 /// Minutes that must pass before something is heard again.
@@ -105,6 +131,7 @@ pub struct Candidate {
     pub title: Arc<str>,
     pub weight: u32,
     pub seconds: f32,
+    pub mix: Mix,
 }
 
 /// A fixed sequence of steps that repeats.
