@@ -40,7 +40,15 @@ fn rate(sound: &[Sound], level: f32) -> f32 {
     ((BASE + sum).clamp(1., 10.) * 10.).round() / 10.
 }
 
+/// A larger step from one song to the next is a break.
+const STEP: f32 = 2.5;
+
 impl Energy {
+    /// Whether this song begins about as energetic as another one ends.
+    pub fn follows(&self, before: &Self) -> bool {
+        (before.end - self.start).abs() <= STEP + 1e-3
+    }
+
     /// `None` if there is hardly anything to hear.
     pub fn new(sound: &[Sound]) -> Option<Self> {
         let seconds: Vec<f32> = sound

@@ -746,6 +746,7 @@ mod tests {
                 grid: Grid::steady(bpm as f32, 0.25),
                 bars: true,
                 key: MusicalKey::parse("8A").unwrap(),
+                energy: None,
                 mix_at: None,
             }),
             ..track(0, path)
@@ -841,6 +842,7 @@ mod tests {
                 grid: found.rhythm.grid,
                 bars: found.rhythm.bar_confidence > 0.0,
                 key: MusicalKey::parse("8A").unwrap(),
+                energy: None,
                 mix_at: None,
             }),
             ..track(0, path)

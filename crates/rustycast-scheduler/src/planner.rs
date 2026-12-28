@@ -482,8 +482,9 @@ impl Planner {
         let last = &self.state.last_mix;
         let group = |i: &usize| {
             let mix = &p.tracks[*i].mix;
-            // A jump in tempo is easier to hear than one in key.
-            match (last.tempo_fits(mix, tolerance), last.key_fits(mix)) {
+            // A jump in energy is the easiest to hear, and one in tempo is easier than one in key.
+            let step = if last.energy_fits(mix) { 0 } else { 4 };
+            step + match (last.tempo_fits(mix, tolerance), last.key_fits(mix)) {
                 (true, true) => 0,
                 (true, false) => 1,
                 (false, true) => 2,

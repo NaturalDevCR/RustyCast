@@ -1,6 +1,6 @@
 //! Songs that fit the one before.
 
-use rustycast_media::{Anchor, Grid, MusicalKey, Rhythm};
+use rustycast_media::{Anchor, Energy, Grid, MusicalKey, Rhythm};
 use rustycast_store::{AnalysisResult, CuePoints};
 
 use super::*;
@@ -68,9 +68,10 @@ fn the_queue_says_where_beats_will_match() {
     let s = Server::new();
     let admin = s.admin();
     let id = s.station(&admin);
-    // All fit together except for two: one is too fast, and one has a key that clashes.
+    // All fit together except for three: one is too fast, one has a key that clashes, and one is
+    // much calmer.
     let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
-    let odd = [songs[1]["id"].clone(), songs[4]["id"].clone()];
+    let odd = [1, 3, 4].map(|i| songs[i]["id"].clone());
     for (i, song) in songs.as_array().unwrap().iter().enumerate() {
         let bpm = if i == 1 { 150.0 } else { 120.0 + i as f32 * 0.5 };
         let secs = song["duration"].as_f64().unwrap();
@@ -89,6 +90,11 @@ fn the_queue_says_where_beats_will_match() {
                 key_confidence: 0.5,
                 grid: Grid::new(vec![Anchor { time: 0.1, bpm }]),
                 bar_confidence: 0.5,
+                energy: Some(if i == 3 {
+                    Energy { whole: 3.0, start: 2.0, end: 2.5 }
+                } else {
+                    Energy { whole: 7.5, start: 7.0, end: 8.0 }
+                }),
             },
             tag_bpm: None,
             tag_key: None,
@@ -122,4 +128,20 @@ fn the_queue_says_where_beats_will_match() {
         assert_eq!(pair[1]["beat_match"], fits, "{pair:?}");
     }
     assert!(matched(&songs) > 3, "{songs:?}");
+
+    // Somebody corrects the calm one.
+    let calm = songs.iter().find(|x| x["track"] == odd[1]).expect("in the queue");
+    assert_eq!(calm["energy"], 3.0);
+    let path = format!("/tracks/{}/rhythm", odd[1]);
+    let set = |energy: Value| s.api(&admin, "PUT", &path, json!({ "energy": energy }));
+    for energy in [0.9, 10.1] {
+        assert_eq!(set(json!(energy)).status, 422);
+    }
+    let saved = set(json!(7.5)).ok()["energy"].clone();
+    let expected = json!({ "value": 7.5, "manual": 7.5, "auto": 3.0, "start": 6.5, "end": 7.0 });
+    assert_eq!(saved, expected);
+    let songs = queue();
+    let after = |x: &Value| x["track"] == odd[1];
+    let pairs: Vec<_> = songs.windows(2).filter(|w| after(&w[1])).collect();
+    assert!(pairs.iter().any(|w| w[1]["beat_match"] == true), "{pairs:?}");
 }

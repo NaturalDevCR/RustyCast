@@ -1,6 +1,6 @@
 //! Decides whether the beats of two songs can be matched, and how.
 
-use rustycast_media::{Grid, MusicalKey};
+use rustycast_media::{Energy, Grid, MusicalKey};
 
 use crate::TrackRequest;
 use crate::stretch::Glide;
@@ -23,6 +23,7 @@ pub struct Beats {
     /// Whether the first beat of every bar is known.
     pub bars: bool,
     pub key: MusicalKey,
+    pub energy: Option<Energy>,
     /// A mix point that somebody has set. There the mix begins, while it ends at an automatic one.
     pub mix_at: Option<f64>,
 }
@@ -67,6 +68,10 @@ pub fn beat_match(before: &TrackRequest, next: &TrackRequest, crossfade: f64) ->
     }
     let (old, new) = (before.beats.as_ref()?, next.beats.as_ref()?);
     if !old.key.compatible().contains(&new.key) {
+        return None;
+    }
+    // A quiet start under a full band is no mix, even with the same beat.
+    if old.energy.zip(new.energy).is_some_and(|(old, new)| !new.follows(&old)) {
         return None;
     }
     let end = before.cue_out?;
@@ -140,6 +145,7 @@ mod tests {
             grid: Grid::new(vec![Anchor { time: offset, bpm }]),
             bars: true,
             key: key("8A"),
+            energy: None,
             mix_at: None,
         };
         TrackRequest {
@@ -196,6 +202,14 @@ mod tests {
         assert!(beat_match(&a, &song(112.0, 0.0), 8.0).is_none(), "too slow");
         let other = change(b.clone(), |b| b.key = key("2B"));
         assert!(beat_match(&a, &other, 8.0).is_none(), "the keys clash");
+        let energy = |start, end| Some(Energy { whole: 5.0, start, end });
+        let ends = change(a.clone(), |a| a.energy = energy(3.0, 8.0));
+        let calm = change(b.clone(), |b| b.energy = energy(4.0, 8.0));
+        assert!(beat_match(&ends, &calm, 8.0).is_none(), "it begins too calm");
+        assert!(beat_match(&calm, &ends, 8.0).is_none());
+        assert!(beat_match(&a, &calm, 8.0).is_some(), "nobody knows");
+        let full = change(b.clone(), |b| b.energy = energy(6.0, 3.0));
+        assert!(beat_match(&ends, &full, 8.0).is_some());
         let jingle = TrackRequest { crossfade: false, ..b.clone() };
         assert!(beat_match(&a, &jingle, 8.0).is_none() && beat_match(&jingle, &a, 8.0).is_none());
         let unknown = TrackRequest { beats: None, ..b.clone() };

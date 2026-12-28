@@ -28,9 +28,23 @@ pub struct Mix {
     pub bpm: Option<f32>,
     /// From 0 (1A) and 1 (1B) to 23 (12B).
     pub key: Option<u8>,
+    /// From 1 (very calm) to 10, while the song begins.
+    pub energy_start: Option<f32>,
+    /// The same, before it ends.
+    pub energy_end: Option<f32>,
 }
 
+/// A larger step in energy from one song to the next is a break.
+const ENERGY_STEP: f32 = 2.5;
+
 impl Mix {
+    /// Whether `next` begins about as energetic as this song ends. In doubt it does, so that songs
+    /// without analysis are not left out.
+    pub fn energy_fits(&self, next: &Self) -> bool {
+        let (Some(end), Some(start)) = (self.energy_end, next.energy_start) else { return true };
+        (end - start).abs() <= ENERGY_STEP + 1e-3
+    }
+
     /// Double and half the tempo have beats in common, too.
     pub fn tempo_fits(&self, other: &Self, tolerance: f32) -> bool {
         let (Some(a), Some(b)) = (self.bpm, other.bpm) else { return false };

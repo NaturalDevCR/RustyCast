@@ -12,6 +12,7 @@ use rustycast_engine::{
     self as engine, Beats, EndReason, Format, MixerEvent, StationConfig, StationEvent,
     StationState, TrackRequest, TrackSource, beat_match,
 };
+use rustycast_media::Energy;
 use rustycast_scheduler::{
     Decision, Inputs, Planner, Played, Relaxed, Rules, Source, State, TrackFacts, same_mood,
 };
@@ -123,6 +124,8 @@ pub struct UpcomingTrack {
     pub bpm: Option<f64>,
     /// For example `8A`.
     pub key: Option<String>,
+    /// From 1 (very calm) to 10.
+    pub energy: Option<f32>,
     /// Its beats are going to match those of the song before.
     pub beat_match: bool,
     pub source: Source,
@@ -978,6 +981,7 @@ impl Live {
                 seconds: (d.seconds as f64 * 10.0).round() / 10.0,
                 bpm: track.tempo.value,
                 key: track.key.value.map(String::from),
+                energy: track.energy.value,
                 beat_match,
                 source: d.source,
                 playlist: d
@@ -1196,7 +1200,15 @@ impl Live {
                 tracing::error!(station = self.id, "reading beats: {e}");
                 None
             })?;
-            Some(Beats { grid: beats.grid, bars: beats.bars, key, mix_at: track.manual.mix_at })
+            let e = track.energy;
+            let energy = e.value.zip(e.start).zip(e.end);
+            Some(Beats {
+                grid: beats.grid,
+                bars: beats.bars,
+                key,
+                energy: energy.map(|((whole, start), end)| Energy { whole, start, end }),
+                mix_at: track.manual.mix_at,
+            })
         };
         TrackRequest {
             id,

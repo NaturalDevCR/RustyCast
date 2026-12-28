@@ -24,6 +24,7 @@ pub(crate) const SECONDS: &str = "(coalesce(t.cue_out, t.auto_cue_out, t.duratio
 
 /// The values that count.
 pub(crate) const BPM: &str = "coalesce(t.bpm, t.tag_bpm, t.auto_bpm)";
+pub(crate) const ENERGY: &str = "coalesce(t.energy, t.auto_energy)";
 pub(crate) const KEY: &str = "coalesce(t.music_key, t.tag_key, t.auto_key)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -64,6 +65,7 @@ pub struct Track {
     pub gain_db: f32,
     pub tempo: Tempo,
     pub key: TrackKey,
+    pub energy: TrackEnergy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -104,6 +106,19 @@ pub struct TrackKey {
     pub auto: Option<MusicalKey>,
     /// `value` was detected without much confidence.
     pub doubtful: bool,
+}
+
+/// How energetic a song is, from 1 (very calm) to 10.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, ToSchema)]
+pub struct TrackEnergy {
+    /// The one that counts: `manual`, else `auto`.
+    pub value: Option<f32>,
+    pub manual: Option<f32>,
+    pub auto: Option<f32>,
+    /// The first 20 seconds. A correction by hand moves both ends as well.
+    pub start: Option<f32>,
+    /// The last 20 seconds before the song dies away.
+    pub end: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -157,6 +172,42 @@ fn musical_key(r: &Row) -> rusqlite::Result<TrackKey> {
     Ok(TrackKey { value, source, manual, tag, auto, doubtful })
 }
 
+/// Of a row with the columns of `track`.
+fn energy(r: &Row) -> rusqlite::Result<TrackEnergy> {
+    let manual: Option<f32> = r.get("energy")?;
+    let auto: Option<f32> = r.get("auto_energy")?;
+    let edge = |column: &str| -> rusqlite::Result<Option<f32>> {
+        let found: Option<f32> = r.get(column)?;
+        Ok(match (manual, auto, found) {
+            (Some(manual), Some(auto), Some(found)) => {
+                let moved = (found + manual - auto).clamp(1.0, 10.0);
+                Some((moved * 10.0).round() / 10.0)
+            }
+            _ => manual.or(found),
+        })
+    };
+    Ok(TrackEnergy {
+        value: manual.or(auto),
+        manual,
+        auto,
+        start: edge("auto_energy_start")?,
+        end: edge("auto_energy_end")?,
+    })
+}
+
+/// What `mix` needs.
+pub(crate) fn mix_columns() -> String {
+    format!(
+        "{BPM} AS mix_bpm, {KEY} AS mix_key,
+         t.energy, t.auto_energy, t.auto_energy_start, t.auto_energy_end"
+    )
+}
+
+pub(crate) fn mix(r: &Row) -> rusqlite::Result<Mix> {
+    let TrackEnergy { start, end, .. } = energy(r)?;
+    Ok(Mix { bpm: r.get("mix_bpm")?, key: r.get("mix_key")?, energy_start: start, energy_end: end })
+}
+
 pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
     let analysis: String = r.get("analysis")?;
     Ok(Track {
@@ -194,6 +245,7 @@ pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
         gain_db: r.get("gain_db")?,
         tempo: tempo(r)?,
         key: musical_key(r)?,
+        energy: energy(r)?,
     })
 }
 
@@ -253,6 +305,7 @@ pub enum TrackSort {
     Duration,
     Tempo,
     Key,
+    Energy,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -354,7 +407,8 @@ fn write_rhythm(
 ) -> Result<()> {
     found(t.execute(
         "UPDATE track SET auto_bpm = ?2, bpm_confidence = ?3, auto_key = ?4, key_confidence = ?5,
-         rhythm = ?6, tag_bpm = ?7, tag_key = ?8 WHERE id = ?1",
+         rhythm = ?6, tag_bpm = ?7, tag_key = ?8, auto_energy = ?9, auto_energy_start = ?10,
+         auto_energy_end = ?11 WHERE id = ?1",
         params![
             id,
             r.bpm,
@@ -363,7 +417,10 @@ fn write_rhythm(
             r.key_confidence,
             RHYTHM_VERSION,
             tag_bpm,
-            tag_key.map(MusicalKey::index)
+            tag_key.map(MusicalKey::index),
+            r.energy.map(|e| e.whole),
+            r.energy.map(|e| e.start),
+            r.energy.map(|e| e.end)
         ],
     )?)?;
     let points = r.grid.anchors().iter().flat_map(|a| [a.time, a.bpm]);
@@ -551,7 +608,7 @@ impl Store {
         self.next_where("analysis = 'pending'", except)
     }
 
-    /// The next track that was analyzed before there was a tempo, or by an older detector.
+    /// The next track that an older detector has analyzed, or none.
     pub fn next_without_rhythm(&self, except: &[i64]) -> Result<Option<(i64, String)>> {
         self.next_where(&format!("analysis = 'done' AND rhythm < {RHYTHM_VERSION}"), except)
     }
@@ -593,12 +650,19 @@ impl Store {
         })
     }
 
-    /// Corrects tempo and key by hand. `None` returns to the value of the file or the analysis.
-    pub fn set_rhythm(&self, id: i64, bpm: Option<f64>, key: Option<MusicalKey>) -> Result<()> {
+    /// Corrects tempo, key and energy by hand. `None` returns to the value of the file or the
+    /// analysis.
+    pub fn set_rhythm(
+        &self,
+        id: i64,
+        bpm: Option<f64>,
+        key: Option<MusicalKey>,
+        energy: Option<f32>,
+    ) -> Result<()> {
         self.write(|t| {
             found(t.execute(
-                "UPDATE track SET bpm = ?2, music_key = ?3 WHERE id = ?1",
-                params![id, bpm, key.map(MusicalKey::index)],
+                "UPDATE track SET bpm = ?2, music_key = ?3, energy = ?4 WHERE id = ?1",
+                params![id, bpm, key.map(MusicalKey::index), energy],
             )?)
         })
     }
@@ -766,6 +830,9 @@ impl Store {
             TrackSort::Duration => format!("t.duration {direction}"),
             TrackSort::Tempo => format!("{BPM} IS NULL, {BPM} {direction}, t.title COLLATE NOCASE"),
             TrackSort::Key => format!("{KEY} IS NULL, {KEY} {direction}, t.title COLLATE NOCASE"),
+            TrackSort::Energy => {
+                format!("{ENERGY} IS NULL, {ENERGY} {direction}, t.title COLLATE NOCASE")
+            }
         };
         let conditions = conditions.join(" AND ");
         self.read(|c| {
@@ -1026,9 +1093,10 @@ impl Store {
             let mut s = c.prepare_cached(&format!(
                 "SELECT t.id, t.artist, t.title, m.weight,
                     coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0),
-                    {BPM}, {KEY}
+                    {}
                  FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
                  ORDER BY m.position, t.path",
+                mix_columns(),
                 members()
             ))?;
             let rows = s.query_map([playlist], |r| {
@@ -1038,7 +1106,7 @@ impl Store {
                     title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
                     weight: r.get(3)?,
                     seconds: r.get(4)?,
-                    mix: Mix { bpm: r.get(5)?, key: r.get(6)? },
+                    mix: mix(r)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
