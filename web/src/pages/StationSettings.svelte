@@ -172,6 +172,19 @@
       <Field label="{t('loudness')}: {s.target_lufs} LUFS" hint={t('loudness.hint')}>
         <Range min={-30} max={-8} step="0.5" bind:value={s.target_lufs} />
       </Field>
+      <Check
+        label={t('harmonic.enable')}
+        hint={t('harmonic.hint')}
+        bind:checked={s.harmonic.enabled}
+      />
+      {#if s.harmonic.enabled}
+        <Field
+          label="{t('harmonic.tempo')}: {s.harmonic.tempo_percent} %"
+          hint={t('harmonic.tempo_hint')}
+        >
+          <Range min={2} max={12} step="0.5" bind:value={s.harmonic.tempo_percent} />
+        </Field>
+      {/if}
       <h3 class="sm:col-span-2">{t('separation')}</h3>
       <p class="hint -mt-3 sm:col-span-2">{t('separation.hint')}</p>
       <Field label={t('separation.track')}>

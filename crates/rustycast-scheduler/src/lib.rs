@@ -14,7 +14,7 @@ pub use planner::{
     Decision, Forecast, Inputs, Pick, Planner, Played, Relaxed, Source, State, TrackFacts,
 };
 pub use rules::{
-    Candidate, Clockwheel, ClockwheelStep, Order, Playlist, PlaylistKind, Rules, Separation,
+    Candidate, Clockwheel, ClockwheelStep, Mix, Order, Playlist, PlaylistKind, Rules, Separation,
     StepContent, same_mood,
 };
 pub use time::{TimeOfDay, Window, is_active};

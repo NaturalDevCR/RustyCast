@@ -17,7 +17,8 @@
   import { api, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
   import { clock, time } from '../lib/format'
-  import { presetName, t } from '../lib/i18n.svelte'
+  import { lang, presetName, t } from '../lib/i18n.svelte'
+  import { keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import { ask } from '../ui/ask.svelte'
@@ -243,6 +244,13 @@
             {#if u.relaxed !== 'nothing'}
               <span class="text-warn" title="{t('relaxed')}. {t('relaxed.help')}">
                 <Repeat size={16} aria-hidden="true" /><span class="sr-only">{t('relaxed')}</span>
+              </span>
+            {/if}
+            {#if u.bpm != null || u.key}
+              <span class="num hint whitespace-nowrap max-sm:hidden">
+                {#if u.bpm != null}<span title={t('track.bpm')}>{Math.round(u.bpm)}</span>{/if}
+                {#if u.bpm != null && u.key}·{/if}
+                {#if u.key}<span title={keyName(u.key, lang.code)}>{u.key}</span>{/if}
               </span>
             {/if}
             <span class="tag max-w-32 truncate max-sm:hidden">

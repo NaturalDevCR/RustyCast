@@ -5,7 +5,7 @@ use jiff::civil::DateTime;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use crate::rules::{Candidate, Order, Playlist, PlaylistKind, Rules, StepContent};
+use crate::rules::{Candidate, Mix, Order, Playlist, PlaylistKind, Rules, StepContent};
 use crate::time::{active_since, latest_slot, local};
 
 /// An hourly item that could not start on time is left out after this delay.
@@ -107,6 +107,7 @@ pub struct TrackFacts {
     pub artist: Arc<str>,
     pub title: Arc<str>,
     pub seconds: f32,
+    pub mix: Mix,
 }
 
 /// What people have asked for, in order.
@@ -160,6 +161,9 @@ pub struct State {
     wheels: BTreeMap<i64, (usize, u32)>,
     #[serde(default)]
     songs_since_request: u32,
+    /// Of the last song, for the choice of the next one.
+    #[serde(default)]
+    last_mix: Mix,
     /// Interruptions already carried out: the start time, for each playlist or clockwheel.
     #[serde(default)]
     interruptions: BTreeMap<String, DateTime>,
@@ -210,6 +214,7 @@ impl State {
             slots: BTreeMap::new(),
             wheels: BTreeMap::new(),
             songs_since_request: u32::MAX / 2,
+            last_mix: Mix::default(),
             interruptions: BTreeMap::new(),
         }
     }
@@ -270,6 +275,7 @@ impl Planner {
             title: track.title.clone(),
             weight: 1,
             seconds: 0.0,
+            mix: track.mix,
         };
         // The level that would be necessary names the strictest rule that is violated.
         LEVELS
@@ -451,6 +457,7 @@ impl Planner {
         }
         match p.order {
             Order::Weighted => {
+                let allowed = self.fitting(rules, p, allowed);
                 let weights: Vec<u64> =
                     allowed.iter().map(|i| p.tracks[*i].weight as u64).collect();
                 self.state.choose_weighted(&weights).map(|i| allowed[i])
@@ -463,9 +470,28 @@ impl Planner {
                     .filter(|i| round.is_none_or(|r| !r.contains(&p.tracks[*i].id)))
                     .collect();
                 let pool = if fresh.is_empty() { allowed } else { fresh };
+                let pool = self.fitting(rules, p, pool);
                 (!pool.is_empty()).then(|| pool[self.state.random(pool.len() as u64) as usize])
             }
         }
+    }
+
+    /// Those of some tracks that fit the last song best. All of them, if none does.
+    fn fitting(&self, rules: &Rules, p: &Playlist, tracks: Vec<usize>) -> Vec<usize> {
+        let Some(tolerance) = rules.harmonic.filter(|_| !p.jingle) else { return tracks };
+        let last = &self.state.last_mix;
+        let group = |i: &usize| {
+            let mix = &p.tracks[*i].mix;
+            // A jump in tempo is easier to hear than one in key.
+            match (last.tempo_fits(mix, tolerance), last.key_fits(mix)) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            }
+        };
+        let Some(best) = tracks.iter().map(group).min() else { return tracks };
+        tracks.into_iter().filter(|i| group(i) == best).collect()
     }
 
     /// Records that a track of a playlist is going to play.
@@ -493,6 +519,7 @@ impl Planner {
             artist: c.artist.clone(),
             title: c.title.clone(),
             seconds: c.seconds,
+            mix: c.mix,
         };
         if !p.jingle {
             self.count_song(&facts, now);
@@ -505,6 +532,7 @@ impl Planner {
             *songs = songs.saturating_add(1);
         }
         self.state.songs_since_request = self.state.songs_since_request.saturating_add(1);
+        self.state.last_mix = track.mix;
         self.recent.push_back(Played {
             at: now,
             track: track.id,

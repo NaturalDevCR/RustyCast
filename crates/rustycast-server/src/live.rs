@@ -120,6 +120,9 @@ pub struct UpcomingTrack {
     pub artist: String,
     pub artwork: Option<String>,
     pub seconds: f64,
+    pub bpm: Option<f64>,
+    /// For example `8A`.
+    pub key: Option<String>,
     pub source: Source,
     pub playlist: String,
     pub jingle: bool,
@@ -397,6 +400,7 @@ fn load_rules(
             .collect(),
         request_windows: settings.requests.windows.clone(),
         songs_between_requests: settings.requests.songs_between,
+        harmonic: settings.harmonic.enabled.then_some(settings.harmonic.tempo_percent / 100.0),
     };
     Ok((rules, names))
 }
@@ -959,6 +963,8 @@ impl Live {
                 artist: track.artist,
                 artwork: track.has_artwork.then(|| artwork_url(d.track)),
                 seconds: (d.seconds as f64 * 10.0).round() / 10.0,
+                bpm: track.tempo.value,
+                key: track.key.value.map(String::from),
                 source: d.source,
                 playlist: d
                     .source

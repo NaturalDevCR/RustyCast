@@ -206,6 +206,9 @@ fn check_settings(app: &App, s: &StationSettings) -> ApiResult<()> {
     if !(0.0..=12.0).contains(&s.crossfade_secs) {
         return bad("the crossfade can last 0 to 12 seconds");
     }
+    if !(2.0..=12.0).contains(&s.harmonic.tempo_percent) {
+        return bad("the tempo may differ by 2 to 12 percent");
+    }
     if !(-30.0..=-8.0).contains(&s.target_lufs) {
         return bad("the loudness must be between -30 and -8 LUFS");
     }

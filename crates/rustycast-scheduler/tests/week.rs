@@ -18,6 +18,7 @@ fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playl
             title: format!("t{id}-{i}").into(),
             weight: 1,
             seconds: 150.0 + (i * 37 % 120) as f32,
+            mix: Mix::default(),
         })
         .collect();
     Playlist {
@@ -51,6 +52,7 @@ fn rules(playlists: Vec<Playlist>) -> Rules {
         clockwheels: vec![],
         request_windows: vec![],
         songs_between_requests: 0,
+        harmonic: None,
     }
 }
 
@@ -228,6 +230,7 @@ fn pick(id: i64, track: i64) -> Pick {
         artist: format!("r{track}").into(),
         title: "".into(),
         seconds: 200.0,
+        mix: Mix::default(),
     };
     Pick { id, track: facts }
 }
@@ -335,8 +338,9 @@ fn interruptions_happen_once_and_on_time() {
 fn the_forecast_is_what_happens() {
     let mut jingles = playlist(2, PlaylistKind::EveryMinutes { minutes: 15 }, 3, 1);
     jingles.jingle = true;
-    let r = rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 100, 50), jingles]);
-    let mut sim = Sim::new(r, monday());
+    let songs = analyzed(playlist(1, PlaylistKind::Rotation { weight: 1 }, 100, 50));
+    let r = rules(vec![songs, jingles]);
+    let mut sim = Sim::new(Rules { harmonic: Some(0.06), ..r }, monday());
     sim.run(2);
     let forecast: Vec<Decision> = sim
         .planner
@@ -363,6 +367,7 @@ fn requests_are_checked_against_repetition() {
         artist: artist.into(),
         title: title.into(),
         seconds: 1.0,
+        mix: Mix::default(),
     };
     let check = |f: TrackFacts| sim.planner.conflict(&sim.rules, &f, sim.now);
     assert_eq!(check(facts(c.id, &c.artist, &c.title)), Some(Relaxed::Everything));
@@ -456,4 +461,132 @@ fn clockwheels_follow_the_mood() {
     assert_eq!(heard(sim.run(3)), HashSet::from([1, 3]), "a wheel of another mood is left out");
     sim.rules.clockwheels = vec![wheel(1, &[1, 2, 3])];
     assert_eq!(heard(sim.run(3)), HashSet::from([1, 3]), "and so is a step");
+}
+
+/// Gives tracks a tempo from 80 to 160 and every key.
+fn analyzed(mut p: Playlist) -> Playlist {
+    let tracks = p.tracks.iter().enumerate().map(|(i, c)| {
+        let bpm = 80.0 + (i * 29 % 81) as f32;
+        Candidate { mix: Mix { bpm: Some(bpm), key: Some((i * 7 % 24) as u8) }, ..c.clone() }
+    });
+    p.tracks = tracks.collect();
+    p
+}
+
+fn mixes(rules: &Rules, log: &[(DateTime, Decision)]) -> Vec<Mix> {
+    let all: HashMap<i64, Mix> =
+        rules.playlists.iter().flat_map(|p| p.tracks.iter().map(|c| (c.id, c.mix))).collect();
+    log.iter().filter(|(_, d)| !d.jingle).map(|(_, d)| all[&d.track]).collect()
+}
+
+/// Share of the changes with a close tempo, and with a key that fits as well.
+fn quality(mixes: &[Mix]) -> (f64, f64) {
+    let share = |fits: &dyn Fn(&Mix, &Mix) -> bool| {
+        let good = mixes.windows(2).filter(|w| fits(&w[0], &w[1])).count();
+        good as f64 / (mixes.len() - 1) as f64
+    };
+    (share(&|a, b| a.tempo_fits(b, 0.06)), share(&|a, b| a.tempo_fits(b, 0.06) && a.key_fits(b)))
+}
+
+#[test]
+fn songs_fit_together_without_breaking_a_rule() {
+    let lists = || {
+        let mut jingles = playlist(3, PlaylistKind::EverySongs { songs: 4 }, 3, 1);
+        jingles.jingle = true;
+        vec![
+            analyzed(playlist(1, PlaylistKind::Rotation { weight: 3 }, 400, 90)),
+            analyzed(playlist(2, PlaylistKind::Rotation { weight: 1 }, 200, 50)),
+            jingles,
+        ]
+    };
+    let mut plain = Sim::new(rules(lists()), monday());
+    plain.run(72);
+    let mut fitting = Sim::new(Rules { harmonic: Some(0.06), ..rules(lists()) }, monday());
+    fitting.run(72);
+    let before = quality(&mixes(&plain.rules, &plain.log));
+    let after = quality(&mixes(&fitting.rules, &fitting.log));
+    assert!(before.0 < 0.35 && after.0 > 0.8, "{before:?} {after:?}");
+    assert!(before.1 < 0.1 && after.1 > 0.5, "{before:?} {after:?}");
+
+    assert!(fitting.log.iter().all(|(_, d)| d.relaxed == Relaxed::Nothing));
+    let of = |p| fitting.log.iter().filter(|(_, d)| d.source.playlist() == Some(p)).count() as f64;
+    assert!((2.5..3.5).contains(&(of(1) / of(2))), "the weights still count");
+    // Every song once before the first one comes back.
+    let first: Vec<i64> =
+        fitting.log.iter().map(|(_, d)| d.track).filter(|t| t / 1000 == 1).take(400).collect();
+    assert_eq!(first.iter().collect::<HashSet<_>>().len(), 400);
+}
+
+#[test]
+fn the_best_group_with_songs_is_used() {
+    let song = |id: i64, bpm: Option<f32>, key: Option<u8>| Candidate {
+        id,
+        artist: format!("{id}").into(),
+        title: format!("{id}").into(),
+        weight: 1,
+        seconds: 200.0,
+        mix: Mix { bpm, key },
+    };
+    // Key 14 is 8A. After that song, the others follow from the best to the worst.
+    let songs = [
+        song(1, Some(120.0), Some(14)),
+        song(2, Some(125.0), Some(16)), // both, 9A
+        song(3, Some(61.0), Some(3)),   // half the tempo
+        song(4, Some(100.0), Some(15)), // only the key, 8B
+        song(5, None, None),
+    ];
+    for order in [Order::Shuffled, Order::Weighted] {
+        for seed in 0..40 {
+            for (left, expected) in [(5, 2), (4, 3), (3, 4), (2, 5)] {
+                let mut list = playlist(9, PlaylistKind::Rotation { weight: 1 }, 0, 1);
+                list.order = order;
+                // Without the better ones.
+                list.tracks = songs[songs.len() - left + 1..].into();
+                let mut inputs = Inputs::default();
+                let c = &songs[0];
+                let track = TrackFacts {
+                    id: c.id,
+                    artist: c.artist.clone(),
+                    title: c.title.clone(),
+                    seconds: c.seconds,
+                    mix: c.mix,
+                };
+                inputs.requests.push_back(Pick { id: 1, track });
+                let r = Rules { harmonic: Some(0.06), ..rules(vec![list]) };
+                let now = r.timezone.to_timestamp(monday()).unwrap();
+                let mut planner = Planner::new(State::new(seed, now), []);
+                assert_eq!(planner.next(&r, &mut inputs, now).unwrap().track, 1);
+                // It is remembered after a restart.
+                let state = serde_json::to_string(&planner.state).unwrap();
+                let mut planner = Planner::new(serde_json::from_str(&state).unwrap(), []);
+                let now = now + 200.seconds();
+                assert_eq!(planner.next(&r, &mut inputs, now).unwrap().track, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn tempo_and_key_fit() {
+    let mix = |bpm, key| Mix { bpm, key };
+    for (a, b, fits) in [
+        (100.0, 106.0, true),
+        (106.0, 100.0, true),
+        (100.0, 106.1, false),
+        (70.0, 140.0, true),
+        (143.0, 70.0, true),
+        (90.0, 135.0, false),
+    ] {
+        assert_eq!(mix(Some(a), None).tempo_fits(&mix(Some(b), None), 0.06), fits, "{a} {b}");
+    }
+    assert!(!mix(None, None).tempo_fits(&mix(None, None), 0.06));
+    assert!(!mix(None, None).key_fits(&mix(None, None)));
+}
+
+#[test]
+fn a_state_of_an_earlier_version_is_understood() {
+    let now = Timestamp::UNIX_EPOCH;
+    let mut state = serde_json::to_value(State::new(1, now)).unwrap();
+    state.as_object_mut().unwrap().remove("last_mix").unwrap();
+    serde_json::from_value::<State>(state).unwrap();
 }

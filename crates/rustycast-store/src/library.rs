@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rusqlite::types::Value;
 use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 use rustycast_media::{DOUBTFUL_BPM, DOUBTFUL_KEY, MusicalKey, RHYTHM_VERSION, Rhythm};
-use rustycast_scheduler::{Candidate, artist_key, title_key};
+use rustycast_scheduler::{Candidate, Mix, artist_key, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -988,7 +988,8 @@ impl Store {
         self.read(|c| {
             let mut s = c.prepare_cached(&format!(
                 "SELECT t.id, t.artist, t.title, m.weight,
-                    coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0)
+                    coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0),
+                    {BPM}, {KEY}
                  FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
                  ORDER BY m.position, t.path",
                 members()
@@ -1000,6 +1001,7 @@ impl Store {
                     title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
                     weight: r.get(3)?,
                     seconds: r.get(4)?,
+                    mix: Mix { bpm: r.get(5)?, key: r.get(6)? },
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

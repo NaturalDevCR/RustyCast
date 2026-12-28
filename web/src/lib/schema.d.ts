@@ -3268,6 +3268,20 @@ export interface components {
             artist: string;
             title: string;
         };
+        /**
+         * @description Prefer songs with a tempo and a key that fit the song before. Anti-repetition, hours and weights
+         *     count more.
+         */
+        Harmonic: {
+            /** @default false */
+            enabled: boolean;
+            /**
+             * Format: float
+             * @description How much the tempo may differ. Double and half the tempo fit as well.
+             * @default 6
+             */
+            tempo_percent: number;
+        };
         HighPassSettings: {
             /** @default true */
             enabled: boolean;
@@ -4668,6 +4682,13 @@ export interface components {
             crossfade_secs: number;
             /** @default [] */
             dsp_schedule: components["schemas"]["DspSlot"][];
+            /**
+             * @default {
+             *       "enabled": false,
+             *       "tempo_percent": 6
+             *     }
+             */
+            harmonic: components["schemas"]["Harmonic"];
             /** @default true */
             hls: boolean;
             /**
@@ -5018,7 +5039,11 @@ export interface components {
              * @description Expected start, in seconds since 1970.
              */
             at: number;
+            /** Format: double */
+            bpm?: number | null;
             jingle: boolean;
+            /** @description For example `8A`. */
+            key?: string | null;
             playlist: string;
             relaxed: components["schemas"]["Relaxed"];
             /** Format: double */
