@@ -6,11 +6,13 @@
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import Empty from '../ui/Empty.svelte'
+  import Wishes from './Wishes.svelte'
 
   let { id }: { id: number } = $props()
   const station = $derived(live.stations.get(id)!)
   let list = $state.raw<S['SongRequest'][] | null>(null)
   let enabled = $state(true)
+  let missing = $state(false)
 
   $effect(() => {
     void live.requests.get(id)
@@ -19,6 +21,7 @@
       list = await ok(api.GET('/api/v1/stations/{station}/requests', { params }))
       const s = await ok(api.GET('/api/v1/stations/{station}/settings', { params }))
       enabled = s.settings.requests?.enabled ?? false
+      missing = enabled && (s.settings.requests?.missing ?? false)
     })
   })
 
@@ -74,6 +77,7 @@
       {/each}
     </ul>
   </section>
+  <Wishes {id} enabled={missing} />
   {#if list.some((r) => !open(r))}
     <section class="panel">
       <h2 class="px-4 py-3">{t('requests.done')}</h2>

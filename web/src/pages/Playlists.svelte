@@ -1,6 +1,7 @@
 <script lang="ts">
   import { CalendarClock, Link2, Megaphone, MousePointerClick, Plus, Shuffle } from '@lucide/svelte'
   import { api, ok, type S } from '../lib/api'
+  import { colorsOf } from '../lib/colors'
   import { span } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
   import { live } from '../lib/live.svelte'
@@ -8,11 +9,13 @@
   import { attempt } from '../lib/toast.svelte'
   import Empty from '../ui/Empty.svelte'
   import { hours, kindText } from '../ui/kind'
-  import { colorOf } from '../ui/state'
   import PlaylistDialog from './PlaylistDialog.svelte'
 
   let { id }: { id: number } = $props()
   let list = $state.raw<S['Playlist'][] | null>(null)
+  let wheels = $state.raw<S['Clockwheel'][]>([])
+  /** The same as in the schedule, where clockwheels have colors as well. */
+  const colors = $derived(colorsOf(list ?? [], wheels)[0]!)
   const ICONS = {
     rotation: Shuffle,
     scheduled: CalendarClock,
@@ -27,9 +30,12 @@
     void live.libraryVersion
     void live.playlists.get(id)
     const params = { path: { station: id } }
-    attempt(
-      async () => (list = await ok(api.GET('/api/v1/stations/{station}/playlists', { params }))),
-    )
+    attempt(async () => {
+      ;[list, wheels] = await Promise.all([
+        ok(api.GET('/api/v1/stations/{station}/playlists', { params })),
+        ok(api.GET('/api/v1/stations/{station}/clockwheels', { params })),
+      ])
+    })
   })
 </script>
 
@@ -47,7 +53,7 @@
 {/if}
 <ul class="grid gap-4 sm:grid-cols-[repeat(auto-fill,minmax(17rem,1fr))]">
   {#each list ?? [] as p (p.id)}
-    {const color = $derived(colorOf(p))}
+    {const color = $derived(colors.get(p.id)!)}
     {const Icon = $derived(ICONS[p.settings.kind.type])}
     <li class={p.enabled ? '' : 'opacity-60'}>
       <a

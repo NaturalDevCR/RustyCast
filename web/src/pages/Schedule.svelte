@@ -11,6 +11,7 @@
   } from '@lucide/svelte'
   import { api, ok, type S } from '../lib/api'
   import { lang, presetName, t } from '../lib/i18n.svelte'
+  import { colorsOf } from '../lib/colors'
   import { live } from '../lib/live.svelte'
   import { span } from '../lib/format'
   import { route } from '../lib/route.svelte'
@@ -32,7 +33,6 @@
   import Calendar, { type Item, type Point, type Shown, type Times } from '../ui/Calendar.svelte'
   import { enough, excess } from '../ui/enough'
   import { dayNames, hours, kindText } from '../ui/kind'
-  import { colorOf } from '../ui/state'
   import BlockDialog from './BlockDialog.svelte'
   import ClockwheelDialog from './ClockwheelDialog.svelte'
   import PlaylistDialog from './PlaylistDialog.svelte'
@@ -110,6 +110,7 @@
     windows: S['Window'][]
   }
   const entries = $derived.by(() => {
+    const [listColors, wheelColors] = colorsOf(playlists, wheels)
     const list: Entry[] = playlists.map((p) => {
       const { kind, windows = [], priority = 0 } = p.settings
       const timed = kind.type === 'scheduled' ? [] : [kindText(kind)]
@@ -117,7 +118,7 @@
       return {
         key: `p${p.id}`,
         name: p.name,
-        color: colorOf(p),
+        color: listColors!.get(p.id)!,
         soft: kind.type === 'rotation',
         // Announcements are not about how long they last.
         note: [...timed, ...when, ...(timed.length || !p.tracks ? [] : [span(p.seconds)])].join(
@@ -134,7 +135,7 @@
       list.push({
         key: `w${w.id}`,
         name: w.name,
-        color: colorOf(w),
+        color: wheelColors!.get(w.id)!,
         soft: false,
         note: `${t('clockwheel')} · ${hours(w.settings.windows)}`,
         warning: w.settings.steps?.length ? undefined : t('schedule.no_tracks'),

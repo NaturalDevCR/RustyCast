@@ -45,8 +45,8 @@ pub use jobs::{daily, recover, start};
 pub use preview::{NewDownload, Preview, PreviewSong, create, preview};
 pub(crate) use preview::{check_playlist, check_quality};
 pub use queue::{
-    Answer, Blocked, DownloadList, Pause, Progress, cancel, choose, list, pause, resume, retry,
-    wake,
+    Answer, Blocked, DownloadList, Pause, Progress, cancel, choose, list, pause, reorder, resume,
+    retry, wake,
 };
 
 /// Where the database keeps [`Stored`].

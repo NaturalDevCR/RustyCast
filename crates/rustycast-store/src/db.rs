@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v10.sql"),
     include_str!("v11.sql"),
     include_str!("v12.sql"),
+    include_str!("v13.sql"),
 ];
 const READERS: usize = 4;
 
@@ -178,6 +179,12 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     let version = version(connection)?;
     if version > MIGRATIONS.len() {
         return Err(StoreError::TooNew);
+    }
+    if version < 13 {
+        let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8;
+        connection.create_scalar_function("guest_device", 1, flags, |x| {
+            Ok(crate::guest_device(x.get_raw(0).as_str()?))
+        })?;
     }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
         let transaction = connection.transaction()?;

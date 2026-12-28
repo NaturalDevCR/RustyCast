@@ -56,6 +56,7 @@ pub struct Auth {
     /// `None` means all stations.
     pub stations: Option<Vec<i64>>,
     pub user: Option<i64>,
+    pub key: Option<i64>,
     pub ip: std::net::IpAddr,
 }
 
@@ -189,6 +190,7 @@ pub async fn authenticate(
             role: key.role,
             stations: key.stations,
             user: None,
+            key: Some(key.id),
             ip: client.ip,
         });
     }
@@ -206,6 +208,7 @@ pub async fn authenticate(
         role: user.role,
         stations: user.stations,
         user: Some(user.id),
+        key: None,
         ip: client.ip,
     })
 }

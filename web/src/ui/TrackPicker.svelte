@@ -13,6 +13,7 @@
     onclose,
     onpick,
     first = false,
+    search = $bindable(''),
   }: {
     title: string
     /** Only offer what this station may use. */
@@ -21,9 +22,10 @@
     onpick: (track: S['Track'], first: boolean) => void
     /** Offer to put a track in front. */
     first?: boolean
+    /** What to look for to begin with. */
+    search?: string
   } = $props()
 
-  let search = $state('')
   let tracks = $state.raw<S['Track'][] | null>(null)
 
   $effect(() => {

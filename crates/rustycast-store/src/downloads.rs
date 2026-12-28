@@ -162,6 +162,7 @@ pub struct Batch {
     pub total: i64,
     pub finished: i64,
     pub failed: i64,
+    pub splitting: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -212,14 +213,25 @@ pub struct NewBatch<'a> {
 #[derive(Clone, Debug, Default, Serialize, ToSchema)]
 pub struct DownloadPage {
     pub downloads: Vec<Download>,
-    /// How many there are without a limit.
+    /// How many there are without a limit. Those of collapsed batches do not count.
     pub total: i64,
-    /// Those of these downloads.
+    /// Those of these downloads. For what is not over: all of them, in the order of the queue.
     pub batches: Vec<Batch>,
     /// How many wait or are being done.
     pub queued: i64,
     /// How many somebody has to choose.
     pub choices: i64,
+}
+
+/// Where something goes in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    First,
+    Last,
+    /// Before the one with this id.
+    Before(i64),
+    After(i64),
 }
 
 /// What to do next.
@@ -302,6 +314,7 @@ fn batch(r: &Row) -> rusqlite::Result<Batch> {
         total: r.get("total")?,
         finished: r.get("finished")?,
         failed: r.get("failed")?,
+        splitting: r.get("splitting")?,
     })
 }
 
@@ -309,7 +322,8 @@ fn batches() -> String {
     format!(
         "SELECT t.*, count(d.id) AS total,
             coalesce(sum(d.state IN {OVER}), 0) AS finished,
-            coalesce(sum(d.state = 'failed'), 0) AS failed
+            coalesce(sum(d.state = 'failed'), 0) AS failed,
+            coalesce(sum(d.state = 'splitting'), 0) AS splitting
          FROM download_batch t LEFT JOIN download d ON d.batch = t.id"
     )
 }
@@ -330,8 +344,9 @@ pub(crate) fn insert_batch<'a>(
 ) -> Result<i64> {
     t.execute(
         "INSERT INTO download_batch
-            (title, link, source, options, folder, created_by, created_at, watch)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (title, link, source, options, folder, created_by, created_at, watch, rank)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+            (SELECT coalesce(max(rank), 0) + 1 FROM download_batch))",
         params![
             new.title,
             new.link,
@@ -345,8 +360,8 @@ pub(crate) fn insert_batch<'a>(
     )?;
     let id = t.last_insert_rowid();
     let mut insert = t.prepare(
-        "INSERT INTO download (batch, position, source, source_id, song, again, names)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO download (batch, position, rank, source, source_id, song, again, names)
+         VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for (position, (song, again, names)) in songs.enumerate() {
         insert.execute(params![
@@ -362,6 +377,39 @@ pub(crate) fn insert_batch<'a>(
     Ok(id)
 }
 
+type Pairs = rusqlite::Result<Vec<(i64, i64)>>;
+
+fn pair(r: &Row) -> rusqlite::Result<(i64, i64)> {
+    Ok((r.get(0)?, r.get(1)?))
+}
+
+/// Gives the ranks that a list of ids already has to the same ids in another order.
+fn set_ranks(
+    t: &Transaction,
+    table: &str,
+    list: Vec<(i64, i64)>,
+    id: i64,
+    to: Place,
+) -> Result<()> {
+    let (mut ids, ranks): (Vec<i64>, Vec<i64>) = list.into_iter().unzip();
+    let find =
+        |ids: &[i64], id| ids.iter().position(|i| *i == id).ok_or(crate::StoreError::NotFound);
+    ids.remove(find(&ids, id)?);
+    let at = match to {
+        Place::First => 0,
+        Place::Last => ids.len(),
+        Place::Before(other) => find(&ids, other)?,
+        Place::After(other) => find(&ids, other)? + 1,
+    };
+    ids.insert(at, id);
+    let mut set =
+        t.prepare(&format!("UPDATE {table} SET rank = ?2 WHERE id = ?1 AND rank != ?2"))?;
+    for (id, rank) in ids.iter().zip(ranks) {
+        set.execute([*id, rank])?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn add_downloads(&self, new: &NewBatch, songs: &[NewSong]) -> Result<i64> {
         self.write(|t| {
@@ -369,14 +417,18 @@ impl Store {
         })
     }
 
-    /// Those that somebody limited to some stations may see.
+    /// Those that somebody limited to some stations may see. Of `collapsed` batches that are not
+    /// over, only the batch itself is given.
     pub fn downloads(
         &self,
         view: DownloadView,
         limit: Option<&[i64]>,
-        count: u32,
-        offset: u32,
+        collapsed: &[i64],
+        (count, offset): (u32, u32),
     ) -> Result<DownloadPage> {
+        let history = view == DownloadView::History;
+        let collapsed = if history { &[][..] } else { collapsed };
+        let collapsed = serde_json::to_string(collapsed)?;
         let (visible, limit) = (visible(), stations(limit)?);
         self.read(|c| {
             let number = |view: DownloadView| {
@@ -388,28 +440,36 @@ impl Store {
                 s.query_row([&limit], |r| r.get::<_, i64>(0))
             };
             let (queued, choices) = (number(DownloadView::Queue)?, number(DownloadView::Choice)?);
-            let total = match view {
-                DownloadView::Queue => queued,
-                DownloadView::Choice => choices,
-                DownloadView::History => number(view)?,
-            };
-            let order = match view {
-                DownloadView::History => "d.finished_at DESC, d.id DESC",
-                _ => "d.batch, d.position",
-            };
+            let order = if history { "d.finished_at DESC, d.id DESC" } else { "t.rank, d.rank" };
+            let from = format!(
+                "FROM download d JOIN download_batch t ON t.id = d.batch
+                 WHERE {} AND {visible}",
+                view.condition()
+            );
+            let shown = "d.batch NOT IN (SELECT value FROM json_each(?2))";
+            let total = c
+                .prepare_cached(&format!("SELECT count(*) {from} AND {shown}"))?
+                .query_row([&limit, &Some(collapsed.clone())], |r| r.get(0))?;
             let mut s = c.prepare_cached(&format!(
                 "{DOWNLOADS} JOIN download_batch t ON t.id = d.batch
-                 WHERE {} AND {visible} ORDER BY {order} LIMIT ?2 OFFSET ?3",
+                 WHERE {} AND {visible} AND {shown} ORDER BY {order} LIMIT ?3 OFFSET ?4",
                 view.condition()
             ))?;
             let downloads = s
-                .query_map(params![limit, count, offset], download)?
+                .query_map(params![limit, collapsed, count, offset], download)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut ids: Vec<i64> = downloads.iter().map(|d| d.batch).collect();
+            let mut ids: Vec<i64> = if history {
+                downloads.iter().map(|d| d.batch).collect()
+            } else {
+                c.prepare_cached(&format!("SELECT DISTINCT d.batch {from}"))?
+                    .query_map([&limit], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
             ids.sort_unstable();
             ids.dedup();
             let mut s = c.prepare_cached(&format!(
-                "{} WHERE t.id IN (SELECT value FROM json_each(?1)) GROUP BY t.id ORDER BY t.id",
+                "{} WHERE t.id IN (SELECT value FROM json_each(?1)) GROUP BY t.id
+                 ORDER BY t.rank",
                 batches()
             ))?;
             let batches = s
@@ -443,10 +503,11 @@ impl Store {
             let next = t
                 .query_row(
                     &format!(
-                        "{DOWNLOADS} WHERE state = 'queued'
-                     AND (retry_at IS NULL OR retry_at <= ?1)
-                     AND source NOT IN (SELECT value FROM json_each(?2))
-                     ORDER BY coalesce(retry_at, 0), batch, position LIMIT 1"
+                        "{DOWNLOADS} JOIN download_batch t ON t.id = d.batch
+                     WHERE d.state = 'queued'
+                     AND (d.retry_at IS NULL OR d.retry_at <= ?1)
+                     AND d.source NOT IN (SELECT value FROM json_each(?2))
+                     ORDER BY coalesce(d.retry_at, 0), t.rank, d.rank LIMIT 1"
                     ),
                     params![now(), held],
                     download,
@@ -465,6 +526,33 @@ impl Store {
                 |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)),
             )?;
             Ok(if waiting > 0 { Next::Wait(retry_at) } else { Next::Nothing })
+        })
+    }
+
+    /// Moves a batch in the queue, among those that somebody limited to some stations sees. The
+    /// others keep their places.
+    pub fn move_batch(&self, id: i64, to: Place, limit: Option<&[i64]>) -> Result<()> {
+        let limit = stations(limit)?;
+        self.write(|t| {
+            let list = format!(
+                "SELECT t.id, t.rank FROM download_batch t WHERE {} AND EXISTS (
+                    SELECT 1 FROM download d WHERE d.batch = t.id AND {})
+                 ORDER BY t.rank",
+                visible(),
+                DownloadView::Queue.condition()
+            );
+            let list = t.prepare(&list)?.query_map([limit], pair)?.collect::<Pairs>()?;
+            set_ranks(t, "download_batch", list, id, to)
+        })
+    }
+
+    /// Moves a download that has not begun among those of its batch.
+    pub fn move_download(&self, id: i64, to: Place) -> Result<()> {
+        self.write(|t| {
+            let list = "SELECT id, rank FROM download WHERE state = 'queued'
+                        AND batch = (SELECT batch FROM download WHERE id = ?1) ORDER BY rank";
+            let list = t.prepare(list)?.query_map([id], pair)?.collect::<Pairs>()?;
+            set_ranks(t, "download", list, id, to)
         })
     }
 

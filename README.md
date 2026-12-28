@@ -10,7 +10,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 - **Sound.** Brings every song to the same loudness without touching the files, then a 10-band parametric equalizer with [dynamic bands](docs/sound.md) and a live spectrum, automatic gain, a 4-band compressor, stereo width and a true-peak limiter. Everything changes while you listen, and presets can follow the time of day or belong to a playlist.
 - **Tempo, key and energy.** Finds the BPM, the Camelot key and the [energy](docs/library.md#energy) of songs, reads the tempo and key that DJ software left in the tags, and [filters by both](docs/library.md#tempo-and-key).
 - **Streams.** MP3, Opus, FLAC and HLS at fixed addresses, and raw audio for [Snapcast](docs/integrations.md#snapcast) and its synchronized rooms.
-- **Requests.** Listeners scan a QR code, search your music and ask for a song. You decide the limits, and whether somebody has to approve.
+- **Requests.** Listeners scan a QR code, search your music and ask for a song. You decide the limits, and whether somebody has to approve. If you want, they can also ask for [songs that you do not have](docs/public-page.md#songs-that-are-missing) and say [which ones they like](docs/public-page.md#likes-and-dislikes).
 - **Library.** Nested folders that you manage [like on your computer](docs/library.md), by dragging. Music for all stations or only for some, and playlists that stations share. Upload in the browser or copy files into the folder. Plays MP3, FLAC, WAV, AIFF, ALAC, AAC, Ogg Vorbis and Opus, and more formats with FFmpeg. Edits tags and covers, and finds recordings that you have twice, even in different formats.
 - **Long recordings.** [Splits an album or a concert](docs/library.md#splitting-a-recording-into-songs) into named and numbered songs, by chapters, a list with times or silence. You see and correct the cuts first.
 - **Public page.** A player for every station, with your own background, colors, logo, texts and order, or [your own CSS and JavaScript](docs/public-page.md).
@@ -24,7 +24,7 @@ Self-hosted radio with as many stations as you need, for a private network or th
 | ![Schedule of a week](docs/images/schedule.webp) | ![Equalizer](docs/images/sound.webp) |
 | ![Music library](docs/images/library.webp) | ![Overview of all stations](docs/images/overview.webp) |
 
-In the schedule, drag blocks to other hours, days or playlists. Where several coincide, the one on top is heard.
+In the schedule, every playlist has a color of its own, automatic or chosen by you. Drag blocks to other hours, days or playlists. Where several coincide, the one on top is heard.
 
 ## Install
 

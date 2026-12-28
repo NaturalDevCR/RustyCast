@@ -85,7 +85,7 @@ Home Assistant finds the server by itself, because RustyCast announces itself on
 
 ## Webhooks
 
-Under Administration > Webhooks, RustyCast calls an address of yours when something happens: `track_changed`, `station_state`, `request_received` or `alert`.
+Under Administration > Webhooks, RustyCast calls an address of yours when something happens: `track_changed`, `station_state`, `request_received`, `wish_received` (a listener asks for a song that the station does not have) or `alert`.
 
 ```json
 {

@@ -23,6 +23,7 @@
   import { keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
+  import { votes } from '../lib/votes.svelte'
   import { ask } from '../ui/ask.svelte'
   import Ambient from '../ui/Ambient.svelte'
   import Copy from '../ui/Copy.svelte'
@@ -33,6 +34,7 @@
   import Range from '../ui/Range.svelte'
   import { sourceText, stateText } from '../ui/state'
   import Strip from '../ui/Strip.svelte'
+  import Thumbs from '../ui/Thumbs.svelte'
   import TrackPicker from '../ui/TrackPicker.svelte'
 
   let { id }: { id: number } = $props()
@@ -70,6 +72,10 @@
       (x) => (zone = x.settings.timezone ?? ''),
       console.error,
     )
+  })
+
+  $effect(() => {
+    votes.load()
   })
 
   const absolute = (url: string) => (url.startsWith('/') ? location.origin + url : url)
@@ -208,6 +214,15 @@
               <Square size={14} fill="currentColor" />{t('listen.stop')}
             {:else}<Headphones size={16} />{t('listen')}{/if}
           </button>
+          {#if operator && s.now && !s.now.jingle}
+            {const track = $derived(s.now.track)}
+            <Thumbs
+              big
+              vote={votes.mine.get(track)}
+              onvote={(v) => votes.rate(track, v)}
+              song={s.now.title}
+            />
+          {/if}
           <label class="ml-auto flex w-52 items-center gap-2.5" title={t('volume')}>
             <Volume2 size={18} class="shrink-0 text-soft" aria-hidden="true" />
             <span class="sr-only">{t('volume')}</span>

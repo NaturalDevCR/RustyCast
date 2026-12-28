@@ -5,11 +5,12 @@
   import { errorText, t } from '../lib/i18n.svelte'
   import { groups, NOW, pageTheme, readable, type Block, type Design } from '../lib/page'
   import { theme } from '../lib/theme.svelte'
-  import { toasts } from '../lib/toast.svelte'
+  import { attempt, toasts } from '../lib/toast.svelte'
   import Cover from '../ui/Cover.svelte'
   import Language from '../ui/Language.svelte'
   import Overlays from '../ui/Overlays.svelte'
   import Range from '../ui/Range.svelte'
+  import Thumbs from '../ui/Thumbs.svelte'
   import Backdrop from './Backdrop.svelte'
   import Requests from './Requests.svelte'
 
@@ -205,6 +206,22 @@
     navigator.mediaSession.setActionHandler('pause', stop)
     navigator.mediaSession.setActionHandler('stop', stop)
   })
+  let voting = $state(false)
+  async function rate(vote: S['Vote'] | null) {
+    const now = s?.now
+    if (!s || !now || voting) return
+    voting = true
+    const params = { path: { station: slug }, query: { token } }
+    const body = { track: now.id, vote }
+    try {
+      const done = await attempt(() =>
+        ok(api.PUT('/api/v1/public/{station}/vote', { params, body })),
+      )
+      if (done && s?.now?.id === now.id) s = { ...s, vote }
+    } finally {
+      voting = false
+    }
+  }
   function setVolume(v: number) {
     volume = audio.volume = v
     localStorage.setItem('volume', String(v))
@@ -256,7 +273,7 @@
       </div>
     </div>
   {:else if name === 'player'}
-    <div class="rc-player flex w-full items-center justify-center gap-5">
+    <div class="rc-player flex w-full flex-wrap items-center justify-center gap-5">
       <button
         class="rc-play play-btn size-18"
         onclick={() => (playing ? stop() : start())}
@@ -266,6 +283,9 @@
         {:else if playing}<Square size={26} fill="currentColor" />
         {:else}<Play size={30} fill="currentColor" />{/if}
       </button>
+      {#if s.ratings && s.now}
+        <div class="rc-votes"><Thumbs big vote={s.vote} onvote={rate} /></div>
+      {/if}
       {#if d.show_volume}
         <label class="rc-volume flex w-36 items-center gap-2 text-soft">
           <Volume2 size={18} aria-hidden="true" />
@@ -355,6 +375,6 @@
   </main>
 {/if}
 {#if asking}
-  <Requests {slug} {token} onclose={() => (asking = false)} />
+  <Requests {slug} {token} missing={!!s?.missing} onclose={() => (asking = false)} />
 {/if}
 <Overlays />
