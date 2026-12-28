@@ -357,6 +357,7 @@ impl App {
     pub fn library_changed(&self) {
         for live in self.lives() {
             live.invalidate();
+            live.check_song();
         }
         self.analysis.changed();
         if let Ok(stats) = self.store.library_stats() {

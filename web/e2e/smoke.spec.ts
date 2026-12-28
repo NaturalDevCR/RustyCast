@@ -162,6 +162,31 @@ test('songs are found by tempo and key', async () => {
   await dialog.getByRole('button', { name: 'Close' }).click()
 })
 
+test('equal messages are counted instead of covering the page', async () => {
+  await go('Music library')
+  await button(/^Tone 262/).dblclick()
+  const dialog = page.getByRole('dialog')
+  const energy = dialog.getByRole('spinbutton', { name: 'Energy' })
+  const messages = page.locator('[popover]')
+  await expect(messages).toHaveCount(0)
+  for (const [i, value] of ['3', '4', '5'].entries()) {
+    await energy.fill(value)
+    await dialog.getByRole('button', { name: 'Save values' }).click()
+    await expect(messages.getByText('Saved')).toHaveCount(1)
+    if (i) await expect(messages).toContainText(`×${i + 1}`)
+  }
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await messages.getByRole('button', { name: 'Close' }).click()
+  await expect(messages).toHaveCount(0)
+  await button(/^Tone 262/).dblclick()
+  await dialog
+    .getByRole('form', { name: 'Tempo, key and energy' })
+    .getByRole('button', { name: 'Back to automatic' })
+    .click()
+  await expect(dialog.getByText('From 1, very calm, to 10')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+})
+
 test('a tempo limit covers what the list shows as that number', async () => {
   const found = await page.request.get('/api/v1/tracks?search=Tone%20262')
   const [{ id }] = (await found.json()).tracks
@@ -251,8 +276,15 @@ test('a new folder is in sight although songs were filtered', async () => {
 })
 
 test('the library shows how far the analysis is', async () => {
-  const card = page.getByRole('region', { name: 'Analysis of songs' })
-  await expect(card).toHaveCount(0)
+  const line = button('Details of the analysis')
+  const table = page.getByRole('table')
+  await expect(line).toHaveCount(0)
+  // Moods do not need a station.
+  await expect(page.getByRole('button', { name: 'Moods', exact: true })).toBeVisible()
+  // Without the list of finished uploads.
+  await page.reload()
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  const place = await table.boundingBox()
   // The songs of this test are ready too soon to look at it.
   const progress = {
     done: 30,
@@ -272,17 +304,24 @@ test('the library shows how far the analysis is', async () => {
     })
   })
   await page.reload()
-  await expect(card).toContainText('Analyzing songs: 30 of 100')
+  await expect(line).toContainText('Analyzing songs: 30 of 100 · 30 %')
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toBeVisible()
+  // Nothing moves because of it.
+  expect(await table.boundingBox()).toEqual(place)
+  await line.click()
+  const card = page.getByRole('dialog', { name: 'Analysis of songs' })
   await expect(card).toContainText('30 % · about 25 min left')
   await expect(card).toContainText('New or changed: 10')
   await expect(card).toContainText('can be played already: 60')
   await expect(card).toContainText('Now: One.mp3')
   await expect(card.getByRole('progressbar')).toHaveAttribute('value', '30')
+  await card.getByRole('button', { name: 'Close' }).click()
   real = true
   await page.unroute('**/api/v1/library/analysis')
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Music library' })).toBeVisible()
-  await expect(card).toHaveCount(0)
+  await expect(page.getByText(/^6 tracks · /)).toBeVisible()
+  await expect(line).toHaveCount(0)
+  expect(await table.boundingBox()).toEqual(place)
 })
 
 test('a list that cannot be loaded says why', async () => {
@@ -515,8 +554,11 @@ test('the auto-DJ mixes by tempo and key', async () => {
   // Up next says what fits together.
   const { tracks } = await (await page.request.get('/api/v1/tracks?search=concert')).json()
   expect(tracks[0].title).toBe('Concert pitch')
-  const correct = async (data: { bpm?: number; key?: string; energy?: number }) => {
-    const path = `/api/v1/tracks/${tracks[0].id}/rhythm`
+  const correct = async (
+    data: { bpm?: number; key?: string; energy?: number },
+    id = tracks[0].id,
+  ) => {
+    const path = `/api/v1/tracks/${id}/rhythm`
     const answer = await page.request.put(path, { headers: { 'X-RustyCast': '1' }, data })
     expect(answer.ok()).toBe(true)
   }
@@ -524,8 +566,36 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await go('On air')
   const song = page.locator('ol > li', { hasText: 'Concert pitch' }).first()
   await expect(song.getByTitle('BPM')).toHaveText('124')
-  await expect(song.getByTitle('A minor')).toHaveText('8A')
+  await expect(song.getByTitle('A minor')).toHaveText('8A (A minor)')
   await expect(song.getByTitle('Energy')).toHaveText('E7')
+  // So does the song on air. All of them, because the next one may begin at any time.
+  const all = (await (await page.request.get('/api/v1/tracks')).json()).tracks
+  const correctAll = async (data: { bpm?: number; key?: string; energy?: number }) => {
+    for (const { id } of all) await correct(data, id)
+  }
+  await correctAll({ bpm: 123.6, key: '8A', energy: 6.8 })
+  const values = /124 BPM · 8A \(A minor\) · Energy 7/
+  const onAir = page.getByRole('region', { name: 'Now playing' })
+  await expect(onAir).toContainText(values, { timeout: 15_000 })
+  await page.getByRole('link', { name: 'Overview' }).click()
+  await expect(page.locator('main li').first()).toContainText(values)
+  // The version of the server is always in sight.
+  await expect(page.getByRole('navigation', { name: 'Menu' })).toContainText(
+    /RustyCast Version \d+\.\d+\.\d+/,
+  )
+  await go('Music library')
+  await expect(
+    button(/^Tone 262/)
+      .or(page.getByRole('row', { name: /Tone 262/ }))
+      .first(),
+  ).toBeVisible()
+  await expect(page.getByRole('row', { name: /Tone 262/ })).toContainText('A minor')
+  await page
+    .getByRole('link', { name: /^Lobby/ })
+    .first()
+    .click()
+  await correctAll({})
+  await correct({ bpm: 123.6, key: '8A', energy: 6.8 })
   // The songs of this test have no beats, so the answer is changed.
   await page.route('**/api/v1/stations/*/queue*', async (route) => {
     const answer = await route.fetch()

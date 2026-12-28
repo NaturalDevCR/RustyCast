@@ -233,6 +233,12 @@
         <LogOut size={17} />
       </button>
     </div>
+    {#if live.status}
+      <p class="num px-2 pt-1 text-xs text-soft">
+        RustyCast <span class="sr-only">{t('system.version')}</span>
+        {live.status.version}
+      </p>
+    {/if}
   </nav>
 
   <main

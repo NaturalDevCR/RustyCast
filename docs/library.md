@@ -66,7 +66,7 @@ If silence finds too many cuts, ask for a longer silence or a longer song. If it
 
 ## Analysis
 
-Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
+Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, a line below the title of the library shows how many songs are ready. Click it to see roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
 
 It uses a quarter of the processor cores, so that the stations are not disturbed. `RUSTYCAST_ANALYSIS_THREADS` sets another number, which helps with a large library.
 
@@ -123,7 +123,7 @@ Within the first group that has songs, chance decides, and the weight of the son
 - Playlists in a fixed order, jingles, requests and songs from the queue play as before. The song after a request adapts to the request.
 - The more songs a playlist has, the better they fit. In a shuffled playlist every song still plays once before any is repeated, so the last ones of a round may not fit.
 
-**Up next** shows the tempo, key and energy of the songs, except on narrow screens.
+The song on air shows its tempo, key and energy below its title. So does **Up next** for the following songs, except on narrow screens.
 
 ### Matching beats
 
