@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 use crate::db::{Json, Result, found};
 use crate::folders::usable;
 use crate::library::{BPM, ENERGY, PLAYABLE, SECONDS, track};
+use crate::listeners::add_ratings;
 use crate::rules::{Prepared, RulePreview, TrackRule, as_shown, genres, waiting};
 use crate::{Store, StoreError, Track};
 
@@ -128,7 +129,9 @@ fn all(c: &Connection) -> Result<Vec<Mood>> {
 }
 
 /// Fills in the moods of tracks that were just read.
+/// Fills in what is not in the row of a track: ratings and moods.
 pub(crate) fn add_moods(c: &Connection, tracks: &mut [Track]) -> Result<()> {
+    add_ratings(c, tracks)?;
     let moods: Vec<(Mood, Matcher)> = all(c)?
         .into_iter()
         .map(|m| {

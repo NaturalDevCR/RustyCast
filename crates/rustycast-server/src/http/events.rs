@@ -184,7 +184,8 @@ mod tests {
         let event = Event::Module { module: Box::new(app.downloads.status()) };
         for role in [Role::Viewer, Role::Operator, Role::Manager, Role::Admin] {
             let ip = std::net::Ipv4Addr::LOCALHOST.into();
-            let auth = Auth { name: String::new(), role, stations: None, user: None, ip };
+            let auth =
+                Auth { name: String::new(), role, stations: None, user: None, key: None, ip };
             assert_eq!(visible(&auth, &event), role == Role::Admin, "{role:?}");
         }
     }

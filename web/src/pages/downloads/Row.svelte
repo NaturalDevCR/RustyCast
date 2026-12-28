@@ -5,10 +5,20 @@
   import { t } from '../../lib/i18n.svelte'
   import { attempt } from '../../lib/toast.svelte'
   import { ask } from '../../ui/ask.svelte'
+  import Grip from '../../ui/Grip.svelte'
   import Choice from './Choice.svelte'
   import Cover from '../../ui/Cover.svelte'
 
-  let { download: d, done }: { download: S['Download']; done?: number } = $props()
+  let {
+    download: d,
+    done,
+    waiting = [],
+  }: {
+    download: S['Download']
+    done?: number
+    /** Those of the group that have not begun, whose order can change. */
+    waiting?: number[]
+  } = $props()
 
   // What was skipped is in the library already, so nothing there got the names written by hand.
   const name = $derived(d.state === 'skipped' ? d.song : (d.names ?? d.song))
@@ -43,13 +53,27 @@
 
 <li
   bind:this={row}
+  data-sort={d.id}
   class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2"
 >
+  {#if d.state === 'queued' && waiting.length > 1}
+    <span class="-ml-2">
+      <Grip
+        id={d.id}
+        ids={waiting}
+        label={song(name)}
+        onmove={(to) =>
+          attempt(() =>
+            ok(api.POST('/api/v1/downloads/{download}/move', { ...params, body: { to } })),
+          )}
+      />
+    </span>
+  {/if}
   <Cover
     src={d.has_artwork ? `/api/v1/tracks/${d.track}/artwork` : null}
     seed={name.artist || name.title}
   />
-  <div class="min-w-0 grow basis-40">
+  <div class="min-w-0 grow basis-24">
     <p class="truncate font-medium">{name.title || d.song.url}</p>
     <p class="hint truncate">
       {name.artist || '–'}{asks && d.song.duration ? ` · ${clock(d.song.duration)}` : ''}
@@ -72,7 +96,15 @@
       </span>
     {/if}
   </div>
-  <span class="tag {d.state === 'done' ? 'text-good!' : d.state === 'failed' ? 'text-bad!' : ''}">
+  <span
+    class="tag {d.state === 'done'
+      ? 'text-good!'
+      : d.state === 'failed'
+        ? 'text-bad!'
+        : d.state === 'queued'
+          ? 'max-sm:hidden'
+          : ''}"
+  >
     {t(`downloads.state.${d.state}`)}{d.state === 'downloading' && done != null
       ? ` ${Math.round(done * 100)} %`
       : ''}

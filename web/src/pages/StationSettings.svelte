@@ -227,6 +227,7 @@
       </button>
       <Check label={t('hls')} hint={t('hls.hint')} bind:checked={s.hls} />
       <Check label={t('address.page')} hint={t('public.hint')} bind:checked={s.public_page} />
+      <Check label={t('votes.enable')} hint={t('votes.hint')} bind:checked={s.ratings} />
     </section>
 
     <section class="panel grid gap-4 p-4">
@@ -238,6 +239,11 @@
       />
       {#if s.requests.enabled}
         <Check label={t('requests.moderated')} bind:checked={s.requests.moderated} />
+        <Check
+          label={t('requests.missing')}
+          hint={t('requests.missing_hint')}
+          bind:checked={s.requests.missing}
+        />
         <div class="grid gap-4 sm:grid-cols-2">
           <Field label={t('requests.between')}>
             <input

@@ -10,17 +10,18 @@ use jiff::Timestamp;
 use rustycast_engine::StationState;
 use rustycast_scheduler::{Relaxed, is_active};
 use rustycast_store::{
-    PageDesign, PageImage, RequestStatus, SongRequest, Station, Track, WebhookEvent, now,
+    PageDesign, PageImage, RequestStatus, SongRequest, Station, Store, Track, Vote, WebhookEvent,
+    Wish, WishStatus, now,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::auth::cookie;
+use super::auth::{cookie, token_hash};
 use super::client::Client;
 use super::listen::{Token, admit};
-use crate::app::{App, Event, lock, random_token};
+use crate::app::{App, Event, hex, lock, random_token};
 use crate::error::{ApiError, ApiResult};
 use crate::library;
 use crate::live::{Live, StreamInfo, timezone};
@@ -36,6 +37,8 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(artwork))
         .routes(routes!(search))
         .routes(routes!(my_requests, request))
+        .routes(routes!(my_wishes, make_wish))
+        .routes(routes!(rate))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -65,6 +68,12 @@ pub struct PublicStation {
     pub requests: bool,
     /// Requests are accepted at this moment.
     pub requests_open: bool,
+    /// Listeners may also ask for songs that the station does not have.
+    pub missing: bool,
+    /// Listeners may like or dislike the current track.
+    pub ratings: bool,
+    /// What this device said about the current track.
+    pub vote: Option<Vote>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -97,6 +106,27 @@ impl From<SongRequest> for PublicRequest {
             artist: r.artist,
             status: r.status,
             created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PublicWish {
+    pub id: i64,
+    pub title: String,
+    pub artist: String,
+    pub status: WishStatus,
+    pub created_at: i64,
+}
+
+impl From<Wish> for PublicWish {
+    fn from(w: Wish) -> Self {
+        Self {
+            id: w.id,
+            title: w.title,
+            artist: w.artist,
+            status: w.status,
+            created_at: w.created_at,
         }
     }
 }
@@ -150,15 +180,25 @@ async fn station(
     client: Client,
     Path(slug): Path<String>,
     Query(token): Query<Token>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<PublicStation>> {
     let live = page(&app, &client, &slug, &token)?;
     let status = live.status();
     let station = live.station();
     let id = live.id;
-    let recent =
-        app.blocking(move |a| a.store.history(id, now() - 86_400, i64::MAX, None, 12)).await?;
     let current = status.now.as_ref().map(|n| n.history);
     let playing = status.now.filter(|n| !n.jingle);
+    let ratings = station.settings.ratings;
+    let voter = playing.as_ref().map(|n| n.track).filter(|_| ratings).zip(device_token(&headers));
+    let (recent, vote) = app
+        .blocking(move |a| -> ApiResult<_> {
+            let vote = match voter {
+                Some((track, device)) => a.store.vote(track, &listener(&device, track))?,
+                None => None,
+            };
+            Ok((a.store.history(id, now() - 86_400, i64::MAX, None, 12)?, vote))
+        })
+        .await?;
     Ok(Json(PublicStation {
         name: status.name,
         description: status.description,
@@ -182,6 +222,9 @@ async fn station(
         hls: status.hls,
         requests: station.settings.requests.enabled,
         requests_open: requests_open(&station),
+        missing: station.settings.requests.enabled && station.settings.requests.missing,
+        ratings,
+        vote,
     }))
 }
 
@@ -324,9 +367,13 @@ async fn search(
     }))
 }
 
-fn device(headers: &HeaderMap) -> Option<String> {
+fn device_token(headers: &HeaderMap) -> Option<String> {
     let id = cookie(headers, DEVICE_COOKIE)?;
     (id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
+}
+
+fn device(headers: &HeaderMap) -> Option<String> {
+    device_token(headers).as_deref().map(rustycast_store::guest_device)
 }
 
 /// Requests from this device during the last day.
@@ -348,16 +395,16 @@ async fn my_requests(
             Json(list.into_iter().map(PublicRequest::from).collect::<Vec<_>>()).into_response()
         );
     }
-    let mut response = Json(Vec::<PublicRequest>::new()).into_response();
+    let empty = Json(Vec::<PublicRequest>::new());
+    Ok(([(header::SET_COOKIE, device_cookie(&client, &random_token()))], empty).into_response())
+}
+
+fn device_cookie(client: &Client, device: &str) -> HeaderValue {
     let secure = if client.https { "; Secure" } else { "" };
     let text = format!(
-        "{DEVICE_COOKIE}={}; Path=/api/v1/public; HttpOnly; SameSite=Lax; Max-Age=31536000{secure}",
-        random_token()
+        "{DEVICE_COOKIE}={device}; Path=/api/v1/public; HttpOnly; SameSite=Lax; Max-Age=31536000{secure}"
     );
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, HeaderValue::from_str(&text).expect("only ASCII"));
-    Ok(response)
+    HeaderValue::from_str(&text).expect("only ASCII")
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -432,4 +479,157 @@ async fn request(
         })
         .await?;
     Ok((StatusCode::CREATED, Json(request.into())))
+}
+
+/// Songs that this device missed, and what became of them during the last month.
+#[utoipa::path(get, path = "/public/{station}/wishes", tag = "public", security(()),
+    params(("station" = String, Path), ("token" = Option<String>, Query)),
+    responses((status = OK, body = Vec<PublicWish>)))]
+async fn my_wishes(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path(slug): Path<String>,
+    Query(token): Query<Token>,
+    headers: HeaderMap,
+) -> ApiResult<Json<Vec<PublicWish>>> {
+    let id = page(&app, &client, &slug, &token)?.id;
+    let Some(device) = device(&headers) else { return Ok(Json(Vec::new())) };
+    let list = app.blocking(move |a| a.store.device_wishes(id, &device)).await?;
+    Ok(Json(list.into_iter().map(PublicWish::from).collect()))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct NewWish {
+    #[schema(max_length = 200)]
+    title: String,
+    #[serde(default)]
+    #[schema(max_length = 200)]
+    artist: String,
+    /// Anything that helps to find it.
+    #[serde(default)]
+    #[schema(max_length = 500)]
+    note: String,
+}
+
+/// Wishes that may be open at the same time.
+const MAX_WISHES: u32 = 300;
+
+/// Ask for a song that the station does not have. The error code tells why it is refused.
+#[utoipa::path(post, path = "/public/{station}/wishes", tag = "public", security(()),
+    params(("station" = String, Path), ("token" = Option<String>, Query)),
+    responses((status = CREATED, body = PublicWish), (status = CONFLICT, body = crate::error::ErrorBody)))]
+async fn make_wish(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path(slug): Path<String>,
+    Query(token): Query<Token>,
+    headers: HeaderMap,
+    Json(body): Json<NewWish>,
+) -> ApiResult<(StatusCode, Json<PublicWish>)> {
+    let live = page(&app, &client, &slug, &token)?;
+    let station = live.station();
+    if !station.settings.requests.missing || !requests_open(&station) {
+        return Err(refuse("requests_closed", "requests are not accepted at the moment"));
+    }
+    let device =
+        device(&headers).ok_or_else(|| refuse("cookies_needed", "requests need cookies"))?;
+    let (title, artist) = (one_line(&body.title), one_line(&body.artist));
+    let note = body.note.trim().to_owned();
+    if !Store::is_wish(&title) {
+        return Err(ApiError::invalid("a title is needed"));
+    }
+    if [&title, &artist].iter().any(|t| t.chars().count() > 200) || note.chars().count() > 500 {
+        return Err(ApiError::invalid("this text is too long"));
+    }
+    let ip = client.ip.to_string();
+    let wish = app
+        .blocking(move |a| -> ApiResult<_> {
+            let _one = lock(&a.requesting);
+            let limits = &station.settings.requests;
+            let (by_device, by_ip, open) = a.store.wish_counts(live.id, &device, &ip)?;
+            if by_device >= limits.per_device_hour || by_ip >= limits.per_ip_hour {
+                return Err(refuse("limit_reached", "you have reached the limit, try again later"));
+            }
+            if open >= MAX_WISHES {
+                return Err(refuse("queue_full", "too many requests are waiting"));
+            }
+            if a.store.is_unwanted(live.id, &title, &artist)? {
+                return Err(refuse("not_wanted", "the station does not play this song"));
+            }
+            let (wish, new) = a.store.add_wish(live.id, (&title, &artist, &note), &device, &ip)?;
+            if new {
+                a.emit(Event::Requests { station: live.id });
+                a.hook(
+                    WebhookEvent::WishReceived,
+                    Some(live.id),
+                    serde_json::json!({
+                        "wish": wish.id, "title": wish.title, "artist": wish.artist,
+                        "note": note, "guests": wish.guests,
+                    }),
+                );
+            }
+            Ok(wish)
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(wish.into())))
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A listener as somebody who rates one song. Nobody can tell what else they rated.
+fn listener(device: &str, track: i64) -> String {
+    hex(&token_hash(&format!("{device} {track}")))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct PublicVote {
+    track: i64,
+    /// `null` takes it back.
+    vote: Option<Vote>,
+}
+
+/// New votes that one address may give in an hour. A whole network can share one.
+const VOTES_PER_HOUR: u32 = 60;
+
+/// Like or dislike the current track, or one that played just before.
+#[utoipa::path(put, path = "/public/{station}/vote", tag = "public", security(()),
+    params(("station" = String, Path), ("token" = Option<String>, Query)),
+    responses((status = NO_CONTENT), (status = CONFLICT, body = crate::error::ErrorBody)))]
+async fn rate(
+    State(app): State<Arc<App>>,
+    client: Client,
+    Path(slug): Path<String>,
+    Query(token): Query<Token>,
+    headers: HeaderMap,
+    Json(body): Json<PublicVote>,
+) -> ApiResult<Response> {
+    let live = page(&app, &client, &slug, &token)?;
+    if !live.station().settings.ratings {
+        return Err(ApiError::not_found());
+    }
+    let known = device_token(&headers);
+    let device = known.clone().unwrap_or_else(random_token);
+    let ip = client.ip.to_string();
+    let voter = listener(&device, body.track);
+    app.blocking(move |a| -> ApiResult<_> {
+        let _one = lock(&a.requesting);
+        if !a.store.was_heard(live.id, body.track)? {
+            return Err(ApiError::not_found());
+        }
+        let first = a.store.vote(body.track, &voter)?.is_none();
+        if first && body.vote.is_some() && a.store.votes_from(&ip)? >= VOTES_PER_HOUR {
+            return Err(refuse("limit_reached", "you have reached the limit, try again later"));
+        }
+        Ok(a.store.rate(body.track, &voter, &ip, body.vote)?)
+    })
+    .await?;
+    Ok(match known {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => {
+            let cookie = [(header::SET_COOKIE, device_cookie(&client, &device))];
+            (StatusCode::NO_CONTENT, cookie).into_response()
+        }
+    })
 }

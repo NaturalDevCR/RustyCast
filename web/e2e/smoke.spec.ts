@@ -1024,7 +1024,12 @@ test('files are managed like on a computer', async () => {
   await expect(move).toHaveCount(0)
   // One request gives all of them their names back.
   const sent: string[] = []
-  const note = (r: Request) => void (r.method() !== 'GET' && sent.push(new URL(r.url()).pathname))
+  const note = (r: Request) => {
+    const path = new URL(r.url()).pathname
+    // The library also uses POST to look up playlist membership after a refresh.
+    if (r.method() === 'POST' && path === '/api/v1/library/playlists') return
+    if (r.method() !== 'GET') sent.push(path)
+  }
   page.on('request', note)
   await button('Undo').click()
   await expect(page.getByText('01Tone 220.wav')).toHaveCount(0)
@@ -1250,6 +1255,63 @@ test('guests request songs on the public page', async ({ browser }) => {
   await guest.close()
 })
 
+test('guests ask for missing songs and rate what they hear', async ({ browser }) => {
+  await go('Settings')
+  await page.getByLabel('Accept songs that are missing').check()
+  await page.getByLabel('Let listeners rate songs').check()
+  await button('Save').click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+
+  const guest = await browser.newPage({ viewport: { width: 375, height: 700 } })
+  await guest.goto('/p/lobby')
+  const dislike = guest.getByRole('button', { name: 'I do not like it' })
+  await dislike.click()
+  await expect(dislike).toHaveAttribute('aria-pressed', 'true')
+  await guest.getByRole('button', { name: 'Request a song' }).click()
+  await guest.getByLabel('Search by title').fill('Imagine')
+  await guest.getByRole('button', { name: 'Not here? Ask for it' }).click()
+  await expect(guest.getByRole('textbox', { name: 'Title' })).toHaveValue('Imagine')
+  await guest.getByRole('textbox', { name: 'Artist' }).fill('John Lennon')
+  await guest.getByRole('textbox', { name: /^Note/ }).fill('The version of 1971')
+  await guest.getByRole('button', { name: 'Send' }).click()
+  await expect(guest.getByText('Being looked for')).toBeVisible()
+
+  await go('Requests')
+  const wishes = page.getByRole('region', { name: 'To be found' })
+  await expect(wishes.getByText('The version of 1971')).toBeVisible()
+  await wishes.getByRole('button', { name: 'We have it' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Which one is “Imagine”?' })
+  await dialog.getByRole('searchbox').fill('tone 220')
+  await dialog.getByRole('button', { name: /^Add/ }).click()
+  await expect(wishes.getByText('Added', { exact: true })).toBeVisible()
+  await expect(guest.getByText('Added', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await guest.close()
+
+  await go('Music library')
+  await page.getByText('Disliked', { exact: true }).first().click()
+  const row = page.getByRole('row').filter({ has: page.getByRole('group', { name: 'Votes' }) })
+  await expect(row).toHaveCount(1)
+  // The guest and the administrator.
+  await row.getByRole('button', { name: /^I do not like it: .* \(1\)$/ }).click()
+  await expect(row.getByRole('button', { name: /^I do not like it: .* \(2\)$/ })).toBeVisible()
+  await page.goto('/')
+  await page.getByRole('link', { name: /Lobby/ }).first().click()
+  await expect(page.getByRole('group', { name: 'Votes' })).toBeVisible()
+  // Until the queue is there, its place has a link with this name as well.
+  await page.getByRole('navigation').getByRole('link', { name: 'Playlists' }).click()
+  await button('New playlist').click()
+  const color = page.getByRole('group', { name: 'Color' })
+  await expect(color.getByRole('button', { name: 'Automatic' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await color.getByLabel('Another color').fill('#123456')
+  await expect(color.getByRole('button', { pressed: true })).toHaveCount(0)
+  await color.scrollIntoViewIfNeeded()
+  await color.getByRole('button', { name: 'Automatic' }).click()
+  await page.keyboard.press('Escape')
+})
+
 test('the public page can be designed', async ({ browser }) => {
   await go('Public page')
   const preview = page.frameLocator('iframe')
@@ -1283,6 +1345,68 @@ test('the public page can be designed', async ({ browser }) => {
   expect(errors).toEqual([])
   await guest.close()
 })
+
+/** Changes what is downloaded first, while nothing starts. */
+async function arrangeQueue() {
+  const box = page.getByLabel('Link or name of a song')
+  const found = page.getByRole('region', { name: 'What was found' })
+  await button('Pause').click()
+  for (const link of ['playlist?list=PLmixed', 'watch?v=song0000002']) {
+    await box.fill(`https://www.youtube.com/${link}`)
+    await box.press('Enter')
+    const all = found.getByRole('checkbox')
+    await expect(all.first()).toBeVisible()
+    for (const one of await found.getByRole('listitem').getByRole('checkbox').all())
+      await one.check()
+    await button(/^Download \(/).click()
+    await expect(found).toHaveCount(0)
+  }
+  const groups = page.locator('main section[data-sort]')
+  const titles = groups.getByRole('heading')
+  await expect(titles).toHaveCount(2)
+  await expect(titles.first()).toHaveText('Mixed')
+  const second = (await titles.last().textContent())!.trim()
+
+  // With the mouse.
+  const grip = groups
+    .last()
+    .getByRole('button', { name: /^Change the order/ })
+    .first()
+  const [from, to] = [(await grip.boundingBox())!, (await groups.first().boundingBox())!]
+  await page.mouse.move(from.x + 10, from.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 10, to.y + 15, { steps: 5 })
+  await expect(page.locator('[data-drop=before]')).toBeVisible()
+  await page.mouse.up()
+  await expect(titles.first()).toHaveText(second)
+
+  // Without it.
+  const songs = groups.last().getByRole('listitem')
+  const last = (await songs.last().locator('p').first().textContent())!
+  await songs
+    .last()
+    .getByRole('button', { name: /^Change the order/ })
+    .click()
+  await page.getByRole('menuitem', { name: 'To the top' }).click()
+  await expect(songs.first()).toContainText(last)
+
+  await titles.last().getByRole('button').click()
+  await expect(songs).toHaveCount(0)
+  await page.reload()
+  await expect(titles).toHaveCount(2)
+  await expect(songs).toHaveCount(0)
+  await page.setViewportSize({ width: 375, height: 800 })
+  await titles.last().getByRole('button').click()
+  await expect(songs).toHaveCount(3)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  for (const n of [1, 0]) {
+    await button(/^Cancel all/)
+      .first()
+      .click()
+    await expect(titles).toHaveCount(n)
+  }
+  await button('Continue').click()
+}
 
 /** Downloads a playlist and one song of a search. The songs are tones of the fake yt-dlp. */
 async function download() {
@@ -1385,6 +1509,8 @@ async function download() {
   await page.getByRole('dialog').getByRole('button', { name: 'Stop watching' }).click()
   await expect(page.getByText('No playlist is watched.')).toBeVisible()
   await page.getByRole('main').getByRole('link', { name: 'History' }).click()
+
+  await arrangeQueue()
 
   await box.fill('https://www.youtube.com/watch?v=blocked0001')
   await box.press('Enter')

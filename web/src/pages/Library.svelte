@@ -24,12 +24,14 @@
     Smile,
     Square,
     Tags,
+    ThumbsDown,
+    ThumbsUp,
     Trash2,
     TriangleAlert,
     Undo2,
     Upload,
   } from '@lucide/svelte'
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import { api, ApiError, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
@@ -41,12 +43,14 @@
   import { attempt, toasts } from '../lib/toast.svelte'
   import { between, free, join, leaf, limit, movable, parent, trail, tree } from '../lib/tree'
   import { dropped, uploads } from '../lib/upload.svelte'
+  import { votes } from '../lib/votes.svelte'
   import { ask } from '../ui/ask.svelte'
   import Cover from '../ui/Cover.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
   import FolderTree from '../ui/FolderTree.svelte'
   import Menu, { type Entry } from '../ui/Menu.svelte'
+  import Thumbs from '../ui/Thumbs.svelte'
   import AddToPlaylist from './AddToPlaylist.svelte'
   import BulkMoods from './BulkMoods.svelte'
   import BulkTags from './BulkTags.svelte'
@@ -71,6 +75,8 @@
     all: Music,
     unassigned: CircleOff,
     problems: TriangleAlert,
+    liked: ThumbsUp,
+    disliked: ThumbsDown,
     trash: Trash2,
   }
   type View = keyof typeof VIEWS
@@ -200,6 +206,20 @@
   }
   const reload = async () => {
     await Promise.all([load(), loadFolders()])
+  }
+
+  /** Here the votes are what matters. */
+  const rated = $derived(view === 'liked' || view === 'disliked')
+  $effect(() => {
+    votes.load()
+  })
+  $effect(() => {
+    if (rated) [sort, descending] = ['rating', view === 'liked']
+    else if (untrack(() => sort) === 'rating') [sort, descending] = ['title', false]
+  })
+  async function rate(id: number, vote: S['Vote'] | null) {
+    const changed = await votes.rate(id, vote)
+    if (changed) tracks = tracks?.map((x) => (x.id === id ? changed : x)) ?? null
   }
 
   $effect(() => {
@@ -655,7 +675,7 @@
 
   function order(by: S['TrackSort']) {
     if (sort === by) descending = !descending
-    else [sort, descending] = [by, by === 'added']
+    else [sort, descending] = [by, by === 'added' || by === 'rating']
   }
   const names = (stations: number[]) =>
     stations
@@ -944,12 +964,13 @@
                 </th>
               {/if}
               {@render head('title', t('name'))}
-              {@render head('path', t('file'), 'max-xl:hidden')}
+              {@render head('path', t('file'), rated ? 'max-2xl:hidden' : 'max-xl:hidden')}
               {@render head('duration', t('duration'), 'text-right! max-sm:hidden')}
               {@render head('tempo', t('track.bpm'), 'text-right! max-md:hidden')}
               {@render head('key', t('track.key'), 'max-md:hidden')}
               {@render head('energy', t('track.energy'), 'text-right! max-lg:hidden')}
               <th class="text-right! max-md:hidden">LUFS</th>
+              {@render head('rating', t('votes'), rated ? '' : 'max-[86rem]:hidden')}
               {@render head('added', t('track.added'), 'max-2xl:hidden')}
               <th class="w-0"></th>
             </tr>
@@ -996,6 +1017,7 @@
                 <td class="max-md:hidden"></td>
                 <td class="max-lg:hidden"></td>
                 <td class="max-md:hidden"></td>
+                <td class="max-[86rem]:hidden"></td>
                 <td class="max-2xl:hidden"></td>
                 <td class="text-right whitespace-nowrap">
                   {@render lists(key, leaf(b.path))}
@@ -1041,7 +1063,7 @@
                     {/if}
                   </div>
                 </td>
-                <td class="max-w-0 text-soft max-xl:hidden xl:w-1/4">
+                <td class="max-w-0 text-soft {rated ? 'max-2xl:hidden' : 'max-xl:hidden'} xl:w-1/4">
                   <span class="block truncate">{leaf(track.path)}</span>
                   {#if !listing && view !== 'trash'}
                     <button
@@ -1077,6 +1099,16 @@
                 <td class="num text-right text-soft max-md:hidden">
                   {track.lufs?.toFixed(1) ?? '–'}
                 </td>
+                <td class="whitespace-nowrap {rated ? '' : 'max-[86rem]:hidden'}" data-own>
+                  <Thumbs
+                    vote={votes.mine.get(track.id)}
+                    onvote={(v) => rate(track.id, v)}
+                    song={track.title}
+                    likes={track.likes}
+                    dislikes={track.dislikes}
+                    disabled={!live.can('operator')}
+                  />
+                </td>
                 <td class="num whitespace-nowrap text-soft max-2xl:hidden">
                   {dateTime(track.added_at)}
                 </td>
@@ -1105,11 +1137,13 @@
         {:else if tracks && !keys.length}
           <Empty
             text={t(
-              search || view || filtered
-                ? 'library.nothing'
-                : folder
-                  ? 'folder.empty'
-                  : 'library.empty',
+              rated && !search && !filtered
+                ? 'votes.none'
+                : search || view || filtered
+                  ? 'library.nothing'
+                  : folder
+                    ? 'folder.empty'
+                    : 'library.empty',
             )}
           />
         {/if}

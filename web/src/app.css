@@ -182,6 +182,16 @@
   .icon-btn:disabled {
     opacity: 0.35;
   }
+  /* What is dragged to another place of a list, and where it would go. */
+  .sorting {
+    @apply relative z-10 rounded-xl bg-panel opacity-90 shadow-float;
+  }
+  [data-drop='before'] {
+    box-shadow: 0 -3px 0 var(--accent);
+  }
+  [data-drop='after'] {
+    box-shadow: 0 3px 0 var(--accent);
+  }
   /* The round one that starts the music. */
   .play-btn {
     @apply grid shrink-0 place-items-center rounded-full bg-accent text-on-accent;
