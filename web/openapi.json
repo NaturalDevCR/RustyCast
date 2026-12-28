@@ -3578,6 +3578,106 @@
         }
       }
     },
+    "/api/v1/stations/{station}/playlists/{playlist}/rules": {
+      "put": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Choose rules. Tracks that fulfil all of them belong to the playlist, now and in the future, in\naddition to those of its folders and those that were added one by one. Without rules, none do.",
+        "operationId": "playlists_set_rules",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rules"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/playlists/{playlist}/rules/preview": {
+      "post": {
+        "tags": [
+          "playlists"
+        ],
+        "summary": "Which tracks would fulfil some rules. Nothing changes.",
+        "operationId": "playlists_preview_rules",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "playlist",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rules"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulePreview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/stations/{station}/playlists/{playlist}/tracks": {
       "get": {
         "tags": [
@@ -4662,6 +4762,52 @@
         },
         "responses": {
           "204": {}
+        }
+      }
+    },
+    "/api/v1/tracks/values": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Genres or artists of the library, the most frequent ones first. At most 50.",
+        "operationId": "library_track_values",
+        "parameters": [
+          {
+            "name": "field",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "genre",
+                "artist"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TrackValue"
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -9230,6 +9376,7 @@
           "enabled",
           "settings",
           "folders",
+          "rules",
           "tracks",
           "seconds",
           "shared_with"
@@ -9251,6 +9398,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "description": "Tracks that fulfil all of these belong to the playlist automatically."
           },
           "seconds": {
             "type": "number",
@@ -10038,6 +10192,54 @@
           "manager",
           "admin"
         ]
+      },
+      "RulePreview": {
+        "type": "object",
+        "description": "What a playlist would take because of some rules.",
+        "required": [
+          "total",
+          "seconds",
+          "first",
+          "waiting"
+        ],
+        "properties": {
+          "first": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Track"
+            },
+            "description": "The first of them."
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Playable tracks."
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tracks of the library whose tempo and key are not known yet, because their analysis has not\nfinished."
+          }
+        }
+      },
+      "Rules": {
+        "type": "object",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackRule"
+            },
+            "description": "At most 20."
+          }
+        }
       },
       "Separation": {
         "type": "object",
@@ -12079,6 +12281,208 @@
           }
         }
       },
+      "TrackRule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Beats per minute, both limits included.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "max": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "min": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tempo"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "keys",
+              "type"
+            ],
+            "properties": {
+              "compatible": {
+                "type": "boolean",
+                "description": "Also the keys that mix well with them."
+              },
+              "keys": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Codes such as `8A`."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "key"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Complete names. Case, accents and punctuation do not matter.",
+            "required": [
+              "values",
+              "type"
+            ],
+            "properties": {
+              "not": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "genre"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The main artist, without guests.",
+            "required": [
+              "values",
+              "type"
+            ],
+            "properties": {
+              "not": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "artist"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "max": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "min": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "year"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Folders with everything inside. The main folder is empty.",
+            "required": [
+              "values",
+              "type"
+            ],
+            "properties": {
+              "not": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "folder"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "When the song came to the library: in the last days, or between two dates.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "days": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "First day, in the time zone of the server."
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date",
+                "description": "Last day."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "added"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One condition. A song must fulfil all rules of a playlist, and one value of each rule is\nenough. Songs without the information do not fulfil a rule, unless it says `not`."
+      },
       "TrackSort": {
         "type": "string",
         "enum": [
@@ -12091,6 +12495,23 @@
           "tempo",
           "key"
         ]
+      },
+      "TrackValue": {
+        "type": "object",
+        "description": "A genre or an artist of the library.",
+        "required": [
+          "value",
+          "tracks"
+        ],
+        "properties": {
+          "tracks": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
       },
       "UndoNames": {
         "type": "object",

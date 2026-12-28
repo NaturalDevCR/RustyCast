@@ -134,12 +134,24 @@ pub fn tidy_up(app: &Arc<App>) {
     }
 }
 
+/// Songs leave playlists such as "added in the last 30 days" without anybody changing something.
+fn follow_time(app: &Arc<App>) {
+    for live in app.lives() {
+        match app.store.has_moving_rules(live.id) {
+            Ok(true) => live.invalidate(),
+            Ok(false) => {}
+            Err(e) => tracing::error!(station = live.id, "reading the rules of playlists: {e}"),
+        }
+    }
+}
+
 pub fn housekeeping(app: &Weak<App>) {
     // Not in the first minute, when everything starts.
     std::thread::sleep(Duration::from_secs(60));
     loop {
         {
             let Some(app) = app.upgrade().filter(|a| !a.is_stopping()) else { return };
+            follow_time(&app);
             tidy_up(&app);
         }
         std::thread::sleep(Duration::from_secs(3600));

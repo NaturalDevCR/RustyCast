@@ -22,6 +22,14 @@ export const messages: Record<string, string> = {
   'this station cannot use this folder': 'Esta estación no puede usar esta carpeta',
   'this station cannot use some of these tracks':
     'Esta estación no puede usar algunas de estas canciones',
+  'a playlist can have up to 20 rules': 'Una lista puede tener hasta 20 reglas',
+  'a rule needs a value': 'Falta un valor en una regla',
+  'a rule can have up to 50 values': 'Una regla puede tener hasta 50 valores',
+  'a value of a rule can have up to 200 characters':
+    'Un valor de una regla puede tener hasta 200 caracteres',
+  'a value of a rule is out of range': 'Un valor de una regla está fuera de rango',
+  'a rule must not end before it begins': 'Una regla no puede terminar antes de empezar',
+  'choose either the last days or two dates': 'Elige los últimos días o dos fechas, no ambos',
   'this playlist plays the tracks of another one':
     'Esta lista reproduce las canciones de otra lista',
   'the file name must keep its extension': 'El nombre del archivo debe conservar su extensión',

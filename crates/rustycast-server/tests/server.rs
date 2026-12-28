@@ -18,6 +18,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 #[path = "server/downloads.rs"]
 mod downloads;
+#[path = "server/rules.rs"]
+mod rules;
 #[path = "server/splits.rs"]
 mod splits;
 

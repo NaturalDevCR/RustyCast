@@ -115,7 +115,7 @@ fn check_preset(app: &App, s: &PlaylistSettings) -> ApiResult<()> {
 }
 
 /// Finds a playlist and checks that it belongs to the station in the address.
-fn playlist_of(app: &App, station: i64, id: i64) -> ApiResult<Playlist> {
+pub(super) fn playlist_of(app: &App, station: i64, id: i64) -> ApiResult<Playlist> {
     let playlist = app.store.playlist(id)?;
     if playlist.station == station { Ok(playlist) } else { Err(ApiError::not_found()) }
 }
@@ -196,7 +196,7 @@ async fn change_playlist(
 }
 
 /// Like `change_playlist`, for the tracks. They cannot change where they are only borrowed.
-async fn change_tracks(
+pub(super) async fn change_tracks(
     app: Arc<App>,
     auth: Auth,
     ids: (i64, i64),

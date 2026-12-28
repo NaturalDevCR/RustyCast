@@ -7,6 +7,7 @@ mod library;
 mod modules;
 mod page;
 mod program;
+mod rules;
 mod splits;
 mod stations;
 
@@ -32,6 +33,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(auth::change_password))
         .merge(stations::routes())
         .merge(program::routes())
+        .merge(rules::routes())
         .merge(page::routes())
         .merge(library::routes())
         .merge(files::routes())
