@@ -149,7 +149,7 @@ struct NewVote {
     vote: Option<Vote>,
 }
 
-/// Like or dislike a song. This only counts votes and does not change what plays.
+/// Like or dislike a song. Votes only affect rotation when enabled in Auto-DJ planning.
 #[utoipa::path(put, path = "/tracks/{track}/vote", tag = "library", params(("track" = i64, Path)),
     responses((status = OK, body = Track)))]
 async fn rate(

@@ -157,16 +157,13 @@ fn facts() -> String {
 }
 
 impl Store {
-    /// Aggregate anonymous counts only. A database without the ratings module has no votes.
+    /// Aggregate likes and total votes for songs that reach the minimum.
     pub fn dj_ratings(&self, minimum: u32) -> Result<std::collections::HashMap<i64, (u32, u32)>> {
         self.read(|c| {
-            if !c.table_exists(None, "rating")? {
-                return Ok(Default::default());
-            }
             let mut query = c.prepare_cached(
                 "SELECT track, sum(likes), count(*) FROM rating GROUP BY track HAVING count(*) >= ?1"
             )?;
-            let rows = query.query_map([minimum], |r| Ok((r.get(0)?, (r.get(1)?,r.get(2)?))))?;
+            let rows = query.query_map([minimum], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }

@@ -2313,7 +2313,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Like or dislike a song. This only counts votes and does not change what plays. */
+        /** Like or dislike a song. Votes only affect rotation when enabled in Auto-DJ planning. */
         put: operations["library_rate"];
         post?: never;
         delete?: never;

@@ -1748,3 +1748,17 @@ fn closed_wishes_stay_for_at_least_thirty_days() {
     assert!(s.wishes(station).unwrap().is_empty());
     assert!(!s.is_unwanted(station, "No", "Band").unwrap());
 }
+
+#[test]
+fn withdrawn_votes_stop_counting_toward_the_rotation_minimum() {
+    let (_dir, s) = store();
+    let id = s.save_file(&file("vote.wav", "Test", "Vote")).unwrap();
+    for n in 0..5 {
+        let vote = if n == 4 { Vote::Dislike } else { Vote::Like };
+        s.rate(id, &format!("test-{n}"), "", Some(vote)).unwrap();
+    }
+    assert!(s.dj_ratings(6).unwrap().is_empty());
+    assert_eq!(s.dj_ratings(5).unwrap()[&id], (4, 5));
+    s.rate(id, "test-1", "", None).unwrap();
+    assert!(s.dj_ratings(5).unwrap().is_empty());
+}

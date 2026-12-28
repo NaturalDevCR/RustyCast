@@ -37,7 +37,7 @@ Open a song to see its format, bitrate, sampling and channels, next to its lengt
 
 The column **Votes** shows how many people like a song and how many do not. It needs a wide window, but is always there in the two views **Liked** and **Disliked**. Votes come from listeners, if the station [lets them rate songs](public-page.md#likes-and-dislikes), and from operators, managers and administrators, who vote with the same two buttons here or under **On air**. Everybody has one vote for a song.
 
-**Disliked** starts with the songs that have the most votes against them after subtracting those in favor. Listen to them there, choose several with the boxes, and move them to the trash if you want. RustyCast never removes a song because of its votes, nor plays it less.
+**Disliked** starts with the songs that have the most votes against them after subtracting those in favor. Listen to them there, choose several with the boxes, and move them to the trash if you want. RustyCast never removes a song because of its votes. Votes only affect rotation if you [enable them in Auto-DJ planning](#auto-dj-planning).
 
 ## The songs of a playlist
 
@@ -136,7 +136,7 @@ You can also set a separation in minutes for the same album or genre. Zero turns
 
 In the station settings, **Auto-DJ planning** controls how far ahead the auto-DJ looks when it has a choice. **Up next** shows the reason for each selection.
 
-- **Songs to consider** starts at 5 and goes up to 10. Set it to 1 to choose a single song. When comparing transitions, the auto-DJ looks for a sequence of compatible songs in the selected playlist. It can save a song that connects two different tempos for later in the round. For large playlists it compares a sample of possible continuations. It only commits to the next song, so the queue, requests and schedule can still change.
+- **Songs to consider** starts at 5 and goes up to 10. Set it to 1 to choose a single song. With harmonic mixing, beat matching, an active energy curve or an approaching hourly target, the auto-DJ looks for a sequence of compatible songs in the selected playlist. It can save a song that connects two different tempos for later in the round. For large playlists it compares a sample of possible continuations. It only commits to the next song, so the queue, requests and schedule can still change.
 - **Energy by time of day** sets a target for each song. For example, a curve from 4 at 20:00 to 8 at 23:00 aims for 6 at 21:30. The station’s time zone applies. A curve can run past midnight or descend. When two curves overlap, the first one wins.
 - **Aim for the top of the hour** prefers combinations of lengths that reach the hour with the least delay, accounting for mix points and overlaps. An hourly jingle needs the previous song to finish. Exact timing depends on the available lengths. This option never cuts a song. Existing scheduled interruptions still take precedence.
 - **Emergency playlist** is the last resort when the program has no playable songs. A manual playlist of known good files works well. It must belong to the station and be enabled. In an emergency its own schedule and mood are ignored. The station’s closing hours still apply. If the list is empty or unavailable the station can still fall silent.

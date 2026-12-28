@@ -5903,7 +5903,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Like or dislike a song. This only counts votes and does not change what plays.",
+        "summary": "Like or dislike a song. Votes only affect rotation when enabled in Auto-DJ planning.",
         "operationId": "library_rate",
         "parameters": [
           {
