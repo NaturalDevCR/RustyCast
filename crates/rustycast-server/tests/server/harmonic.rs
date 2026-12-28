@@ -72,6 +72,7 @@ fn the_queue_says_where_beats_will_match() {
     // much calmer.
     let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
     let odd = [1, 3, 4].map(|i| songs[i]["id"].clone());
+    let before_calm = songs[2]["id"].clone();
     for (i, song) in songs.as_array().unwrap().iter().enumerate() {
         let bpm = if i == 1 { 150.0 } else { 120.0 + i as f32 * 0.5 };
         let secs = song["duration"].as_f64().unwrap();
@@ -102,6 +103,14 @@ fn the_queue_says_where_beats_will_match() {
         let path = song["path"].as_str().unwrap();
         s.app.store.save_analysis(song["id"].as_i64().unwrap(), path, &result).unwrap();
     }
+    // Always in the same order, so that chance does not decide which songs meet.
+    let playlists = format!("/stations/{id}/playlists");
+    let list = s.api(&admin, "GET", &playlists, Value::Null).ok()[0].clone();
+    let mut settings = list["settings"].clone();
+    settings["order"] = json!("sequential");
+    let body = json!({ "name": list["name"], "settings": settings });
+    s.api(&admin, "PUT", &format!("{playlists}/{}", list["id"]), body).ok();
+
     let path = format!("/stations/{id}/settings");
     let save = |on: bool, crossfade: f64| {
         let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
@@ -127,7 +136,8 @@ fn the_queue_says_where_beats_will_match() {
             !pair.iter().any(|x| odd.contains(&x["track"])) || pair[0]["track"] == pair[1]["track"];
         assert_eq!(pair[1]["beat_match"], fits, "{pair:?}");
     }
-    assert!(matched(&songs) > 3, "{songs:?}");
+    // Only the last song and the first one fit, once in every round.
+    assert!(matched(&songs) >= 4, "{songs:?}");
 
     // Somebody corrects the calm one.
     let calm = songs.iter().find(|x| x["track"] == odd[1]).expect("in the queue");
@@ -140,8 +150,8 @@ fn the_queue_says_where_beats_will_match() {
     let saved = set(json!(7.5)).ok()["energy"].clone();
     let expected = json!({ "value": 7.5, "manual": 7.5, "auto": 3.0, "start": 6.5, "end": 7.0 });
     assert_eq!(saved, expected);
-    let songs = queue();
-    let after = |x: &Value| x["track"] == odd[1];
-    let pairs: Vec<_> = songs.windows(2).filter(|w| after(&w[1])).collect();
-    assert!(pairs.iter().any(|w| w[1]["beat_match"] == true), "{pairs:?}");
+    let now = queue();
+    let meet = |w: &&[Value]| w[0]["track"] == before_calm && w[1]["track"] == odd[1];
+    let pairs: Vec<_> = now.windows(2).filter(meet).collect();
+    assert!(pairs.len() >= 4 && pairs.iter().all(|w| w[1]["beat_match"] == true), "{pairs:?}");
 }
