@@ -2218,6 +2218,7 @@ dependencies = [
 name = "rustycast-store"
 version = "0.7.1"
 dependencies = [
+ "jiff",
  "rusqlite",
  "rustycast-downloads",
  "rustycast-dsp",
@@ -2228,6 +2229,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tracing",
  "utoipa",
 ]
 

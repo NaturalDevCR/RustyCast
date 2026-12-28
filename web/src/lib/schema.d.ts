@@ -1418,6 +1418,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stations/{station}/playlists/{playlist}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose rules. Tracks that fulfil all of them belong to the playlist, now and in the future, in
+         *     addition to those of its folders and those that were added one by one. Without rules, none do.
+         */
+        put: operations["playlists_set_rules"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/playlists/{playlist}/rules/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Which tracks would fulfil some rules. Nothing changes. */
+        post: operations["playlists_preview_rules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stations/{station}/playlists/{playlist}/tracks": {
         parameters: {
             query?: never;
@@ -1838,6 +1875,23 @@ export interface paths {
         put?: never;
         /** Move tracks to the trash, from where they can be restored for 30 days. */
         post: operations["library_trash"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tracks/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Genres or artists of the library, the most frequent ones first. At most 50. */
+        get: operations["library_track_values"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3782,6 +3836,8 @@ export interface components {
             /** Format: int64 */
             id: number;
             name: string;
+            /** @description Tracks that fulfil all of these belong to the playlist automatically. */
+            rules: components["schemas"]["TrackRule"][];
             /** Format: double */
             seconds: number;
             settings: components["schemas"]["PlaylistSettings"];
@@ -4076,6 +4132,28 @@ export interface components {
          * @enum {string}
          */
         Role: "viewer" | "operator" | "manager" | "admin";
+        /** @description What a playlist would take because of some rules. */
+        RulePreview: {
+            /** @description The first of them. */
+            first: components["schemas"]["Track"][];
+            /** Format: double */
+            seconds: number;
+            /**
+             * Format: int64
+             * @description Playable tracks.
+             */
+            total: number;
+            /**
+             * Format: int64
+             * @description Tracks of the library whose tempo and key are not known yet, because their analysis has not
+             *     finished.
+             */
+            waiting: number;
+        };
+        Rules: {
+            /** @description At most 20. */
+            rules: components["schemas"]["TrackRule"][];
+        };
         /** @description Minutes that must pass before something is heard again. */
         Separation: {
             /**
@@ -4863,8 +4941,70 @@ export interface components {
             total: number;
             tracks: components["schemas"]["Track"][];
         };
+        /**
+         * @description One condition. A song must fulfil all rules of a playlist, and one value of each rule is
+         *     enough. Songs without the information do not fulfil a rule, unless it says `not`.
+         */
+        TrackRule: {
+            /** Format: double */
+            max?: number | null;
+            /** Format: double */
+            min?: number | null;
+            /** @enum {string} */
+            type: "tempo";
+        } | {
+            /** @description Also the keys that mix well with them. */
+            compatible?: boolean;
+            /** @description Codes such as `8A`. */
+            keys: string[];
+            /** @enum {string} */
+            type: "key";
+        } | {
+            not?: boolean;
+            /** @enum {string} */
+            type: "genre";
+            values: string[];
+        } | {
+            not?: boolean;
+            /** @enum {string} */
+            type: "artist";
+            values: string[];
+        } | {
+            /** Format: int64 */
+            max?: number | null;
+            /** Format: int64 */
+            min?: number | null;
+            /** @enum {string} */
+            type: "year";
+        } | {
+            not?: boolean;
+            /** @enum {string} */
+            type: "folder";
+            values: string[];
+        } | {
+            /** Format: int32 */
+            days?: number | null;
+            /**
+             * Format: date
+             * @description First day, in the time zone of the server.
+             */
+            from?: string | null;
+            /**
+             * Format: date
+             * @description Last day.
+             */
+            to?: string | null;
+            /** @enum {string} */
+            type: "added";
+        };
         /** @enum {string} */
         TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key";
+        /** @description A genre or an artist of the library. */
+        TrackValue: {
+            /** Format: int64 */
+            tracks: number;
+            value: string;
+        };
         UndoNames: {
             /** @description As `/tracks/names` answered them. */
             names: components["schemas"]["Renamed"][];
@@ -7494,6 +7634,58 @@ export interface operations {
             };
         };
     };
+    playlists_set_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Rules"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Playlist"];
+                };
+            };
+        };
+    };
+    playlists_preview_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                playlist: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Rules"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RulePreview"];
+                };
+            };
+        };
+    };
     playlists_entries: {
         parameters: {
             query?: never;
@@ -8160,6 +8352,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    library_track_values: {
+        parameters: {
+            query: {
+                field: "genre" | "artist";
+                /** @description Part of the name. */
+                search?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrackValue"][];
+                };
             };
         };
     };

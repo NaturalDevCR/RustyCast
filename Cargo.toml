@@ -23,7 +23,7 @@ tracing = "0.1"
 tokio = { version = "1", features = ["full"] }
 ebur128 = "0.1"
 bytes = "1"
-rusqlite = { version = "0.44", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "functions"] }
 utoipa = { version = "6", features = ["macros"] }
 jiff = { version = "1", features = ["serde", "tzdb-bundle-always"] }
 

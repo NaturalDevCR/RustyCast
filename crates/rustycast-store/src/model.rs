@@ -6,6 +6,8 @@ use rustycast_scheduler::{ClockwheelStep, Order, PlaylistKind, Separation, Windo
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::TrackRule;
+
 /// Settings of a station that a manager may change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -215,6 +217,8 @@ pub struct Playlist {
     pub settings: PlaylistSettings,
     /// Folders whose tracks belong to the playlist automatically, including subfolders.
     pub folders: Vec<String>,
+    /// Tracks that fulfil all of these belong to the playlist automatically.
+    pub rules: Vec<TrackRule>,
     /// Playable tracks.
     pub tracks: i64,
     pub seconds: f64,
