@@ -261,3 +261,32 @@ fn recordings_are_measured_over_time() {
     let silent = write(dir.path(), "b.wav", &silence(3.0));
     assert_eq!(measure(&silent, || false, |_| {}).unwrap().lufs, None);
 }
+
+#[test]
+fn drums_have_more_energy_than_long_chords() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = chords(&[[0, 3, 7], [5, 8, 12]], 40.0);
+    let quiet: Vec<f32> = calm.iter().map(|x| x * 0.3).collect();
+    let beat: Vec<f32> = drums(125.0, 0.0, 40.0).iter().zip(&calm).map(|(d, c)| d + c).collect();
+    let energy = |name: &str, audio: &[f32]| rhythm(&write(dir.path(), name, audio)).energy;
+
+    let (soft, hard) = (energy("a.wav", &calm).unwrap(), energy("b.wav", &beat).unwrap());
+    assert!(hard.whole > soft.whole + 2.5, "{soft:?} {hard:?}");
+    for e in [soft, hard] {
+        let all = [e.whole, e.start, e.end];
+        assert!(all.iter().all(|v| (1.0..=10.0).contains(v) && (v - e.whole).abs() < 0.5), "{e:?}");
+    }
+
+    // The station plays every song at the same loudness.
+    let turned_down: Vec<f32> = beat.iter().map(|x| x * 0.2).collect();
+    let same = energy("c.wav", &turned_down).unwrap();
+    assert!((same.whole - hard.whole).abs() < 0.3, "{same:?} {hard:?}");
+
+    // Silence around the song and a soft beginning.
+    let grows = [silence(5.0), quiet, beat, silence(5.0)].concat();
+    let e = energy("d.wav", &grows).unwrap();
+    assert!(e.start < e.end - 2.5, "{e:?}");
+    assert!(e.start <= e.whole && e.whole <= e.end, "{e:?}");
+    assert_eq!(energy("e.wav", &silence(40.0)), None);
+    assert_eq!(energy("f.wav", &drums(120.0, 0.0, 20.0)), None);
+}

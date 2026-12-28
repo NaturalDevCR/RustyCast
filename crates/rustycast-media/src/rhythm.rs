@@ -1,5 +1,6 @@
-//! Tempo, key and beats of a song. The engine comes from The J, by the same author.
+//! Tempo, key, beats and energy of a song. The engine comes from The J, by the same author.
 
+mod energy;
 mod grid;
 mod harmony;
 mod tempo;
@@ -9,14 +10,16 @@ use std::path::Path;
 
 use rustycast_dsp::SAMPLE_RATE_HZ;
 
+pub use self::energy::Energy;
 pub use self::grid::{Anchor, Beat, Grid};
 use self::harmony::Harmony;
+use self::tempo::Onsets;
 use crate::analyze::read_all;
 use crate::resample::Resampler;
 use crate::{AnalysisError, MusicalKey};
 
 /// Increases when the results change enough to go through the library again.
-pub const RHYTHM_VERSION: i64 = 1;
+pub const RHYTHM_VERSION: i64 = 2;
 
 /// Below these confidences a value is likely to be wrong.
 pub const DOUBTFUL_BPM: f32 = 0.17;
@@ -42,6 +45,7 @@ pub struct Rhythm {
     pub grid: Grid,
     /// How clearly the first beat of a bar stands out. At 0 it is a guess.
     pub bar_confidence: f32,
+    pub energy: Option<Energy>,
 }
 
 /// Collects a song as mono audio, because the engine wants all of it at once.
@@ -106,7 +110,8 @@ fn detect(pcm: &[f32]) -> Rhythm {
     let seconds = |sample: Option<usize>| sample.unwrap_or_default() as f32 / RATE as f32;
     let (start, end) = (seconds(pcm.iter().position(loud)), seconds(pcm.iter().rposition(loud)));
     let harmony = Harmony::new(pcm);
-    let pulse = tempo::track(pcm, &harmony, start, end);
+    let onsets = Onsets::new(pcm);
+    let pulse = tempo::track(pcm, &onsets, &harmony, start, end);
     let (key, key_confidence) = harmony.key();
     // Without a pulse the engine answers 120 with no strength at all.
     let bpm = (pulse.strength > 0.0 && (20.0..=300.0).contains(&pulse.bpm))
@@ -118,6 +123,7 @@ fn detect(pcm: &[f32]) -> Rhythm {
         key_confidence,
         grid: if bpm.is_some() { pulse.grid } else { Grid::default() },
         bar_confidence: if bpm.is_some() { pulse.accent } else { 0.0 },
+        energy: Energy::new(&onsets.sound),
     }
 }
 
