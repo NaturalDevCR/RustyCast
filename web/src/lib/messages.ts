@@ -103,6 +103,8 @@ export const messages: Record<string, string> = {
   'this playlist is off or empty': 'Esta lista está desactivada o vacía',
   'choose 1 minute to 7 days': 'Elige entre 1 minuto y 7 días',
   'this request has already been dealt with': 'Esta petición ya fue atendida',
+  'a title is needed': 'Hace falta un título',
+  'this text is too long': 'Este texto es demasiado largo',
 
   // Stations and sound
   'the station is off': 'La estación está apagada',

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use rustycast_store::{Batch, DownloadView, Role, Which};
+use rustycast_store::{Batch, DownloadView, Place, Role, Which};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -31,6 +31,8 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(check_watch))
         .routes(routes!(cancel_batch))
         .routes(routes!(retry_batch))
+        .routes(routes!(move_one))
+        .routes(routes!(move_batch))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -61,11 +63,13 @@ struct Page {
     /// At most 500.
     limit: u32,
     offset: u32,
+    /// Numbers of groups, with commas between them. Their downloads that are not over are left out.
+    collapsed: String,
 }
 
 impl Default for Page {
     fn default() -> Self {
-        Self { view: DownloadView::default(), limit: 100, offset: 0 }
+        Self { view: DownloadView::default(), limit: 100, offset: 0, collapsed: String::new() }
     }
 }
 
@@ -78,8 +82,9 @@ async fn list(
     Query(page): Query<Page>,
 ) -> ApiResult<Json<DownloadList>> {
     auth.need(Role::Manager)?;
-    app.blocking(move |a| downloads::list(a, &auth, page.view, page.limit, page.offset).map(Json))
-        .await
+    let collapsed: Vec<i64> = page.collapsed.split(',').filter_map(|id| id.parse().ok()).collect();
+    let part = (page.limit, page.offset);
+    app.blocking(move |a| downloads::list(a, &auth, page.view, &collapsed, part).map(Json)).await
 }
 
 /// Download songs of a preview.
@@ -183,6 +188,35 @@ async fn retry_batch(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     change(app, auth, move |a, auth| downloads::retry(a, auth, Which::Batch(id))).await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct NewPlace {
+    to: Place,
+}
+
+/// Change when a download has its turn in its group. Only those that have not begun can be moved.
+#[utoipa::path(post, path = "/downloads/{download}/move", tag = "downloads",
+    params(("download" = i64, Path)), responses((status = NO_CONTENT)))]
+async fn move_one(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<NewPlace>,
+) -> ApiResult<StatusCode> {
+    change(app, auth, move |a, auth| downloads::reorder(a, auth, Which::One(id), body.to)).await
+}
+
+/// Change when a group has its turn. Groups that you cannot see keep their places.
+#[utoipa::path(post, path = "/downloads/batches/{batch}/move", tag = "downloads",
+    params(("batch" = i64, Path)), responses((status = NO_CONTENT)))]
+async fn move_batch(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<NewPlace>,
+) -> ApiResult<StatusCode> {
+    change(app, auth, move |a, auth| downloads::reorder(a, auth, Which::Batch(id), body.to)).await
 }
 
 /// The watched playlists with folders that you may use.

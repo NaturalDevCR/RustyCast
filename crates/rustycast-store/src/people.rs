@@ -59,6 +59,8 @@ pub enum WebhookEvent {
     TrackChanged,
     StationState,
     RequestReceived,
+    /// Somebody asks for a song that the station does not have.
+    WishReceived,
     Alert,
 }
 

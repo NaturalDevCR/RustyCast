@@ -68,6 +68,9 @@ pub struct Track {
     pub key: TrackKey,
     pub energy: TrackEnergy,
     pub moods: Vec<TrackMood>,
+    /// How many listeners and people with an account like it.
+    pub likes: i64,
+    pub dislikes: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -233,7 +236,7 @@ pub(crate) fn mix(r: &Row) -> rusqlite::Result<Mix> {
     })
 }
 
-/// Without the moods, which `add_moods` fills in.
+/// Without moods and ratings, which `add_moods` fills in.
 pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
     let analysis: String = r.get("analysis")?;
     Ok(Track {
@@ -273,6 +276,8 @@ pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
         key: musical_key(r)?,
         energy: energy(r)?,
         moods: Vec::new(),
+        likes: 0,
+        dislikes: 0,
     })
 }
 
@@ -333,6 +338,8 @@ pub enum TrackSort {
     Tempo,
     Key,
     Energy,
+    /// Likes minus dislikes.
+    Rating,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -344,6 +351,10 @@ pub enum TrackFilter {
     Unassigned,
     /// Missing files and files that cannot be played.
     Problems,
+    /// Somebody likes them.
+    Liked,
+    /// Somebody does not like them.
+    Disliked,
     Trash,
 }
 
@@ -806,6 +817,10 @@ impl Store {
             TrackFilter::Problems => {
                 conditions.push("(t.missing_since IS NOT NULL OR t.analysis = 'failed')".into())
             }
+            TrackFilter::Liked | TrackFilter::Disliked => conditions.push(format!(
+                "EXISTS (SELECT 1 FROM rating r WHERE r.track = t.id AND r.likes = {})",
+                (q.filter == TrackFilter::Liked) as u8
+            )),
             TrackFilter::All | TrackFilter::Trash => {}
         }
         if q.playlist.is_some() {
@@ -878,6 +893,11 @@ impl Store {
             TrackSort::Energy => {
                 format!("{ENERGY} IS NULL, {ENERGY} {direction}, t.title COLLATE NOCASE")
             }
+            // Among equals, those that more people rated say more.
+            TrackSort::Rating => format!(
+                "(SELECT coalesce(sum(2 * likes - 1), 0) FROM rating r WHERE r.track = t.id) {direction},
+                 (SELECT count(*) FROM rating r WHERE r.track = t.id) DESC, t.title COLLATE NOCASE"
+            ),
         };
         let conditions = conditions.join(" AND ");
         self.read(|c| {

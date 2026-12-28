@@ -156,6 +156,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/downloads/batches/{batch}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change when a group has its turn. Groups that you cannot see keep their places. */
+        post: operations["downloads_move_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/downloads/batches/{batch}/retry": {
         parameters: {
             query?: never;
@@ -313,6 +330,23 @@ export interface paths {
          *     failed.
          */
         post: operations["downloads_choose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/downloads/{download}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change when a download has its turn in its group. Only those that have not begun can be moved. */
+        post: operations["downloads_move_one"];
         delete?: never;
         options?: never;
         head?: never;
@@ -949,6 +983,41 @@ export interface paths {
         get: operations["public_search"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/{station}/vote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Like or dislike the current track, or one that played just before. */
+        put: operations["public_rate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/{station}/wishes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Songs that this device missed, and what became of them during the last month. */
+        get: operations["public_my_wishes"];
+        put?: never;
+        /** Ask for a song that the station does not have. The error code tells why it is refused. */
+        post: operations["public_make_wish"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1821,6 +1890,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stations/{station}/wishes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Songs that listeners asked for and that the station did not have. The open ones come first. */
+        get: operations["requests_wishes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/wishes/{wish}/fulfil": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Say that the library has the song now. Those who asked for it can see that on the page. */
+        post: operations["requests_fulfil"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stations/{station}/wishes/{wish}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The station does not want the song. For a month, nobody can ask for it again. */
+        post: operations["requests_decline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -2185,6 +2305,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/{track}/vote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Like or dislike a song. This only counts votes and does not change what plays. */
+        put: operations["library_rate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/{track}/waveform": {
         parameters: {
             query?: never;
@@ -2264,6 +2401,23 @@ export interface paths {
         put: operations["administration_update_user"];
         post?: never;
         delete: operations["administration_delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/votes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The songs that you like and dislike. */
+        get: operations["library_votes"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2522,6 +2676,8 @@ export interface components {
             link: string;
             options: components["schemas"]["DownloadOptions"];
             source: components["schemas"]["DownloadSource"];
+            /** Format: int64 */
+            splitting: number;
             /** @description Of the album or playlist, or what somebody was looking for. */
             title: string;
             /**
@@ -2761,7 +2917,7 @@ export interface components {
             subfolder?: boolean;
         };
         DownloadPage: {
-            /** @description Those of these downloads. */
+            /** @description Those of these downloads. For what is not over: all of them, in the order of the queue. */
             batches: components["schemas"]["Batch"][];
             /**
              * Format: int64
@@ -2776,7 +2932,7 @@ export interface components {
             queued: number;
             /**
              * Format: int64
-             * @description How many there are without a limit.
+             * @description How many there are without a limit. Those of collapsed batches do not count.
              */
             total: number;
         };
@@ -3451,6 +3607,13 @@ export interface components {
             /** @enum {string} */
             format: "flac";
         };
+        Fulfil: {
+            /**
+             * Format: int64
+             * @description The song that the listeners meant.
+             */
+            track: number;
+        };
         GeoIpInfo: {
             /**
              * Format: int64
@@ -3817,6 +3980,9 @@ export interface components {
             /** @description In the order of their numbers. */
             tracks: number[];
         };
+        NewPlace: {
+            to: components["schemas"]["Place"];
+        };
         NewPlaylist: {
             enabled?: boolean;
             name: string;
@@ -3860,6 +4026,9 @@ export interface components {
             /** @description `null` means all stations. */
             stations?: number[] | null;
         };
+        NewVote: {
+            vote?: components["schemas"]["Vote"] | null;
+        };
         NewWatchedPlaylist: {
             /** @description Download the songs that are in it now. Otherwise, only those that are added later. */
             all: boolean;
@@ -3872,6 +4041,12 @@ export interface components {
             options: components["schemas"]["DownloadOptions"];
             /** @description Of a preview of a playlist. */
             preview: string;
+        };
+        NewWish: {
+            artist?: string;
+            /** @description Anything that helps to find it. */
+            note?: string;
+            title: string;
         };
         NowPlaying: {
             album: string;
@@ -3908,6 +4083,9 @@ export interface components {
             title: string;
             /** Format: int64 */
             track: number;
+        };
+        OpenWish: components["schemas"]["Wish"] & {
+            found?: components["schemas"]["WishMatch"] | null;
         };
         /** @enum {string} */
         Order: "shuffled" | "weighted" | "sequential";
@@ -4103,6 +4281,17 @@ export interface components {
              * @default 0
              */
             port: number;
+        };
+        /** @description Where something goes in the queue. */
+        Place: "first" | "last" | {
+            /**
+             * Format: int64
+             * @description Before the one with this id.
+             */
+            before: number;
+        } | {
+            /** Format: int64 */
+            after: number;
         };
         Playlist: {
             enabled: boolean;
@@ -4306,6 +4495,8 @@ export interface components {
         PublicStation: {
             description: string;
             hls?: string | null;
+            /** @description Listeners may also ask for songs that the station does not have. */
+            missing: boolean;
             name: string;
             now?: components["schemas"]["PublicTrack"] | null;
             /**
@@ -4313,6 +4504,8 @@ export interface components {
              * @description Seconds from the beginning of the current track.
              */
             position: number;
+            /** @description Listeners may like or dislike the current track. */
+            ratings: boolean;
             recent: components["schemas"]["PublicPlay"][];
             /** @description Requests are possible in principle. */
             requests: boolean;
@@ -4321,6 +4514,7 @@ export interface components {
             /** @example playing */
             state: string;
             streams: components["schemas"]["StreamInfo"][];
+            vote?: components["schemas"]["Vote"] | null;
         };
         PublicTrack: {
             album: string;
@@ -4337,6 +4531,20 @@ export interface components {
             /** Format: int64 */
             total: number;
             tracks: components["schemas"]["PublicTrack"][];
+        };
+        PublicVote: {
+            /** Format: int64 */
+            track: number;
+            vote?: components["schemas"]["Vote"] | null;
+        };
+        PublicWish: {
+            artist: string;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            id: number;
+            status: components["schemas"]["WishStatus"];
+            title: string;
         };
         /**
          * @description Which anti-repetition rules had to be ignored to find anything at all.
@@ -4363,6 +4571,11 @@ export interface components {
              * @default 20
              */
             max_pending: number;
+            /**
+             * @description Listeners may also ask for songs that the station does not have.
+             * @default false
+             */
+            missing: boolean;
             /**
              * @description Somebody has to approve each request.
              * @default false
@@ -5010,9 +5223,15 @@ export interface components {
              */
             public_page: boolean;
             /**
+             * @description Listeners may like or dislike the song on air.
+             * @default false
+             */
+            ratings: boolean;
+            /**
              * @default {
              *       "enabled": false,
              *       "max_pending": 20,
+             *       "missing": false,
              *       "moderated": false,
              *       "per_device_hour": 3,
              *       "per_ip_hour": 30,
@@ -5205,6 +5424,8 @@ export interface components {
             artist: string;
             /** @description Cue points found by the analysis, in seconds. */
             auto: components["schemas"]["CuePoints"];
+            /** Format: int64 */
+            dislikes: number;
             /** Format: double */
             duration?: number | null;
             energy: components["schemas"]["TrackEnergy"];
@@ -5219,6 +5440,11 @@ export interface components {
             /** Format: int64 */
             id: number;
             key: components["schemas"]["TrackKey"];
+            /**
+             * Format: int64
+             * @description How many listeners and people with an account like it.
+             */
+            likes: number;
             /** Format: float */
             lufs?: number | null;
             /** @description Cue points set by hand. They take precedence. */
@@ -5267,7 +5493,7 @@ export interface components {
             value?: number | null;
         };
         /** @enum {string} */
-        TrackFilter: "all" | "unassigned" | "problems" | "trash";
+        TrackFilter: "all" | "unassigned" | "problems" | "liked" | "disliked" | "trash";
         /** @description A list of tracks to do something with. */
         TrackIds: {
             tracks: number[];
@@ -5396,7 +5622,7 @@ export interface components {
             type: "added";
         };
         /** @enum {string} */
-        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key" | "energy";
+        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key" | "energy" | "rating";
         /** @description A genre or an artist of the library. */
         TrackValue: {
             /** Format: int64 */
@@ -5488,6 +5714,13 @@ export interface components {
              */
             volume: number;
         };
+        /** @enum {string} */
+        Vote: "like" | "dislike";
+        /** @description The songs that somebody rated. */
+        Votes: {
+            dislikes: number[];
+            likes: number[];
+        };
         Wanted: {
             /** @description A link to a song, an album or a playlist, or words to look for. */
             text: string;
@@ -5562,7 +5795,7 @@ export interface components {
             url: string;
         };
         /** @enum {string} */
-        WebhookEvent: "track_changed" | "station_state" | "request_received" | "alert";
+        WebhookEvent: "track_changed" | "station_state" | "request_received" | "wish_received" | "alert";
         Weight: {
             /**
              * Format: int32
@@ -5590,6 +5823,39 @@ export interface components {
             last_date?: string | null;
             to: components["schemas"]["TimeOfDay"];
         };
+        /** @description A song that listeners asked for and that the station did not have. */
+        Wish: {
+            artist: string;
+            /** Format: int64 */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description How many listeners asked for it.
+             */
+            guests: number;
+            /** Format: int64 */
+            id: number;
+            /** @description What they wrote, the latest first. */
+            notes: string[];
+            /** Format: int64 */
+            station: number;
+            status: components["schemas"]["WishStatus"];
+            title: string;
+            /**
+             * Format: int64
+             * @description The song that fulfilled it.
+             */
+            track?: number | null;
+        };
+        /** @description A song of the library that could be the one a listener misses. */
+        WishMatch: {
+            artist: string;
+            title: string;
+            /** Format: int64 */
+            track: number;
+        };
+        /** @enum {string} */
+        WishStatus: "open" | "added" | "rejected";
         Work: {
             /**
              * Format: int64
@@ -5816,6 +6082,8 @@ export interface operations {
                 /** @description At most 500. */
                 limit?: number;
                 offset?: number;
+                /** @description Numbers of groups, with commas between them. Their downloads that are not over are left out. */
+                collapsed?: string;
             };
             header?: never;
             path?: never;
@@ -5869,6 +6137,29 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_move_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPlace"];
+            };
+        };
         responses: {
             204: {
                 headers: {
@@ -6090,6 +6381,29 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Answer"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    downloads_move_one: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                download: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPlace"];
             };
         };
         responses: {
@@ -7100,6 +7414,97 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublicTracks"];
+                };
+            };
+        };
+    };
+    public_rate: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicVote"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    public_my_wishes: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicWish"][];
+                };
+            };
+        };
+    };
+    public_make_wish: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path: {
+                station: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewWish"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicWish"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -8713,6 +9118,75 @@ export interface operations {
             };
         };
     };
+    requests_wishes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenWish"][];
+                };
+            };
+        };
+    };
+    requests_fulfil: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                wish: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Fulfil"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wish"];
+                };
+            };
+        };
+    };
+    requests_decline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+                wish: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Wish"];
+                };
+            };
+        };
+    };
     server_status: {
         parameters: {
             query?: never;
@@ -9257,6 +9731,31 @@ export interface operations {
             };
         };
     };
+    library_rate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewVote"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Track"];
+                };
+            };
+        };
+    };
     library_waveform: {
         parameters: {
             query?: never;
@@ -9450,6 +9949,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    library_votes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Votes"];
+                };
             };
         };
     };

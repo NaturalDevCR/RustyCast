@@ -12,6 +12,26 @@ The tab **Public page** of the station changes how it looks, with a preview of e
 
 The page also has the code to insert the player in another website.
 
+## Songs that are missing
+
+With **Accept songs that are missing**, under **Requests** in the settings of the station, whoever does not find a song on the page can ask for it with title, artist and a note. It is off at first and needs **Accept requests**. The limits per device and per address are the same as for requests, but both are counted separately.
+
+These wishes wait in the tab **Requests**, under **To be found**. The same song is only there once, with the number of listeners who asked for it. Operators can:
+
+- **Search in Downloads**, with the [download module](downloads.md). Artist and title are already filled in. Only managers and administrators see this button, because only they can download.
+- Choose **We have it** and say which song of the library it is. If the library has one that fits, for example because somebody has just added it, RustyCast offers it.
+- **Reject** it. Nobody can ask for the same song again for 30 days.
+
+Asking again from the same device does not count as another listener or send another notification. A changed note is saved.
+
+Listeners see on the page whether the song is being looked for, was added or was rejected. An added song can be requested like any other if it is in a playlist whose songs guests may request.
+
+## Likes and dislikes
+
+With **Let listeners rate songs** in the settings of the station, two buttons next to the play button say whether somebody likes the current song. It is off at first. Each device has one vote for a song and can change it or take it back. Listeners do not see the votes of others.
+
+The votes appear in the [music library](library.md#votes). Each listener vote is stored under a different code for each song. The device codes stored with requests and wishes cannot be used to link these votes. RustyCast forgets the IP addresses after a day.
+
 ## Your own CSS
 
 Your styles come after those of the page. These class names stay the same between versions:
@@ -24,7 +44,7 @@ Your styles come after those of the page. These class names stay the same betwee
 | `.rc-header`, `.rc-logo`, `.rc-name`, `.rc-description` | Header |
 | `.rc-now` | Group of cover, title, progress and play button |
 | `.rc-cover`, `.rc-track`, `.rc-title`, `.rc-artist`, `.rc-progress` | Current song |
-| `.rc-player`, `.rc-play`, `.rc-volume` | Player |
+| `.rc-player`, `.rc-play`, `.rc-votes`, `.rc-volume` | Player |
 | `.rc-requests`, `.rc-recent`, `.rc-text`, `.rc-links`, `.rc-apps` | The other parts |
 
 The colors are variables, for example:

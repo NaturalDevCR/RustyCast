@@ -177,6 +177,7 @@ fn permitted(app: &App, watch: &Watch) -> Result<(), Refusal> {
         role: owner.role,
         stations: owner.stations,
         user: Some(owner.id),
+        key: None,
         ip: std::net::Ipv4Addr::LOCALHOST.into(),
     };
     auth.need(Role::Manager).map_err(because(WatchPause::OwnerRole))?;

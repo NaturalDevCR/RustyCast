@@ -442,6 +442,16 @@ impl Store {
                 "UPDATE request SET ip = '', device = '' WHERE created_at < ?1",
                 [now() - 86_400],
             )?;
+            for table in ["wish_guest", "rating"] {
+                t.execute(
+                    &format!("UPDATE {table} SET ip = '' WHERE created_at < ?1 AND ip != ''"),
+                    [now() - 86_400],
+                )?;
+            }
+            t.execute(
+                "DELETE FROM wish WHERE decided_at < ?1",
+                [limit.min(now() - crate::listeners::SHOWN)],
+            )?;
             t.execute(
                 "DELETE FROM request WHERE created_at < ?1 AND status IN ('played', 'rejected')",
                 [limit],

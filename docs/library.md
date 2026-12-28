@@ -33,6 +33,12 @@ The headphones next to a song play it in the browser, and no station hears it. T
 
 Open a song to see its format, bitrate, sampling and channels, next to its length, loudness and size. They come from the file itself. **Lossless** is about the format: a file that was made from an MP3 stays as good as that MP3. Of formats that need FFmpeg, such as WMA, only the name may be known.
 
+## Votes
+
+The column **Votes** shows how many people like a song and how many do not. It needs a wide window, but is always there in the two views **Liked** and **Disliked**. Votes come from listeners, if the station [lets them rate songs](public-page.md#likes-and-dislikes), and from operators, managers and administrators, who vote with the same two buttons here or under **On air**. Everybody has one vote for a song.
+
+**Disliked** starts with the songs that have the most votes against them after subtracting those in favor. Listen to them there, choose several with the boxes, and move them to the trash if you want. RustyCast never removes a song because of its votes, nor plays it less.
+
 ## The songs of a playlist
 
 Open a playlist to work with its songs. The headphones play one, and the three dots or the right mouse button show everything else. Use the boxes to do the same with several.

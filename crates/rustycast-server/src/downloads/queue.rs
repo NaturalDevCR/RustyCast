@@ -14,8 +14,8 @@ use rustycast_downloads::link::{self, Kind, Link, Source, Target};
 use rustycast_downloads::process::Cancelled;
 use rustycast_downloads::song::Song;
 use rustycast_store::{
-    Batch, Download, DownloadOptions, DownloadPage, DownloadState, DownloadView, Next, Store,
-    StoreError, Which, now,
+    Batch, Download, DownloadOptions, DownloadPage, DownloadState, DownloadView, Next, Place,
+    Store, StoreError, Which, now,
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -604,6 +604,18 @@ pub fn retry(app: &Arc<App>, auth: &Auth, which: Which) -> ApiResult<()> {
     Ok(())
 }
 
+/// Changes when something of the queue has its turn. What has failed for now still waits.
+pub fn reorder(app: &App, auth: &Auth, which: Which, to: Place) -> ApiResult<()> {
+    check(app, auth, which)?;
+    match which {
+        Which::One(id) => app.store.move_download(id, to)?,
+        Which::Batch(id) => app.store.move_batch(id, to, auth.limit())?,
+        Which::All => {}
+    }
+    tell(app, true);
+    Ok(())
+}
+
 /// Which song it is.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -700,11 +712,11 @@ pub fn list(
     app: &App,
     auth: &Auth,
     view: DownloadView,
-    limit: u32,
-    offset: u32,
+    collapsed: &[i64],
+    (limit, offset): (u32, u32),
 ) -> ApiResult<DownloadList> {
     app.downloads.ready()?;
-    let page = app.store.downloads(view, auth.limit(), limit.min(500), offset)?;
+    let page = app.store.downloads(view, auth.limit(), collapsed, (limit.min(500), offset))?;
     let options = match auth.user {
         Some(user) => app.store.download_preference(user)?,
         None => None,

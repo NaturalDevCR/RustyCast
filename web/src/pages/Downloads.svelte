@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { Pause, Play, Search } from '@lucide/svelte'
+  import { ChevronDown, ChevronsDownUp, ChevronsUpDown, Pause, Play, Search } from '@lucide/svelte'
   import { untrack } from 'svelte'
+  import { SvelteSet } from 'svelte/reactivity'
   import { api, ok, type S } from '../lib/api'
   import { time } from '../lib/format'
   import { t, type Key } from '../lib/i18n.svelte'
@@ -9,6 +10,7 @@
   import { attempt } from '../lib/toast.svelte'
   import Empty from '../ui/Empty.svelte'
   import { ask } from '../ui/ask.svelte'
+  import Grip, { type Place } from '../ui/Grip.svelte'
   import SplitsLink from './splits/SplitsLink.svelte'
   import Found from './downloads/Found.svelte'
   import Row from './downloads/Row.svelte'
@@ -30,11 +32,29 @@
   let limit = $state(PAGE)
   let shown = $state<View | null>(null)
 
+  const KEY = 'downloads_collapsed'
+  /** Groups that only show their name. This device remembers them. */
+  const collapsed = new SvelteSet<number>(JSON.parse(localStorage.getItem(KEY) ?? '[]'))
+  function fold(ids: number[], away: boolean) {
+    for (const id of ids) {
+      collapsed.delete(id)
+      if (away) collapsed.add(id)
+    }
+    // Old ones are gone sooner or later.
+    for (const id of [...collapsed].slice(0, -200)) collapsed.delete(id)
+    localStorage.setItem(KEY, JSON.stringify([...collapsed]))
+  }
+
   async function read(tab: View, limit: number) {
     // The watched playlists are read there. Only what belongs to all tabs is needed.
     const [view, most] = tab === 'watches' ? (['queue', 1] as const) : [tab, limit]
     const part = (offset: number) => {
-      const query = { view, limit: Math.min(MOST, most - offset), offset }
+      const query = {
+        view,
+        limit: Math.min(MOST, most - offset),
+        offset,
+        collapsed: [...collapsed].join(),
+      }
       return ok(api.GET('/api/v1/downloads', { params: { query } }))
     }
     const all = await part(0)
@@ -72,7 +92,7 @@
     running = false
   }
   $effect(() => {
-    void [view, limit, live.downloadsVersion, live.connections]
+    void [view, limit, live.downloadsVersion, live.connections, [...collapsed]]
     untrack(load)
   })
   $effect(() => {
@@ -94,20 +114,28 @@
   /** The downloads of the same batch that follow each other. */
   const groups = $derived.by(() => {
     const found: { key: string; batch: S['Batch']; downloads: S['Download'][] }[] = []
+    if (shown !== 'history') {
+      for (const batch of batches.values()) {
+        const downloads = list!.downloads.filter((d) => d.batch === batch.id)
+        // What comes after has not been loaded yet.
+        if (!downloads.length && !collapsed.has(batch.id)) break
+        found.push({ key: `${batch.id}`, batch, downloads })
+      }
+      return found
+    }
     for (const d of list?.downloads ?? []) {
       const last = found.at(-1)
       if (last?.batch.id === d.batch) last.downloads.push(d)
       else if (batches.has(d.batch))
         found.push({ key: '', batch: batches.get(d.batch)!, downloads: [d] })
     }
-    // New ones come first in the history, and leave from the start of the queue. There, each batch is
-    // only in one place.
-    for (const g of found)
-      g.key = shown === 'history' ? `${g.batch.id} ${g.downloads.at(-1)!.id}` : `${g.batch.id}`
+    // New ones come first in the history, where a batch can be in several places.
+    for (const g of found) g.key = `${g.batch.id} ${g.downloads.at(-1)!.id}`
     return found
   })
 
-  let text = $state('')
+  // Another page can bring what to look for.
+  let text = $state(route.search.get('search') ?? '')
   let searching = $state(false)
   let found = $state.raw<S['Preview'] | null>(null)
   async function look(e: SubmitEvent) {
@@ -131,13 +159,21 @@
     route.go('/downloads/watches')
   }
 
+  const order = $derived(groups.map((g) => g.batch.id))
+  const folded = $derived(groups.length > 0 && order.every((id) => collapsed.has(id)))
+  const place = (batch: number, to: Place) => {
+    const params = { path: { batch } }
+    return attempt(() =>
+      ok(api.POST('/api/v1/downloads/batches/{batch}/move', { params, body: { to } })),
+    )
+  }
   const act = (path: '/api/v1/downloads/pause' | '/api/v1/downloads/resume') =>
     attempt(() => ok(api.POST(path)))
   /** Only of this tab: the others of the group are not seen here. */
   const cancel = async (batch: number) => {
     if (view === 'watches') return
     // Somebody may have worked on the parts of a recording.
-    const splitting = list?.downloads.some((d) => d.batch === batch && d.state === 'splitting')
+    const splitting = view === 'queue' && batches.get(batch)?.splitting
     if (splitting && !(await ask(t('downloads.cancel_ask'), t('downloads.cancel_all')))) return
     const params = { path: { batch }, query: { view } }
     return attempt(() => ok(api.POST('/api/v1/downloads/batches/{batch}/cancel', { params })))
@@ -236,47 +272,92 @@
 {#if view === 'watches'}
   <Watches />
 {:else if list && shown === view}
-  {#each groups as g (g.key)}
-    <section class="panel">
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
-        <div class="min-w-0 grow basis-56">
-          <h2 class="truncate">
-            {g.batch.title}
-            {#if g.batch.watch}<span class="tag">{t('watch.tag')}</span>{/if}
-          </h2>
-          <p class="hint truncate">
-            {g.batch.folder || t('library.root')} · {g.batch.created_by}{g.batch.total > 1
-              ? ` · ${t('downloads.of', { n: g.batch.finished, total: g.batch.total })}`
-              : ''}
-          </p>
+  {#if groups.length > 1}
+    <button class="btn btn-quiet justify-self-end" onclick={() => fold(order, !folded)}>
+      {#if folded}<ChevronsUpDown size={18} />{t('downloads.unfold_all')}
+      {:else}<ChevronsDownUp size={18} />{t('downloads.fold_all')}{/if}
+    </button>
+  {/if}
+  <div class="grid gap-6">
+    {#each groups as g (g.key)}
+      {const away = $derived(collapsed.has(g.batch.id))}
+      <section class="panel" data-sort={g.batch.id}>
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-3">
+          {#if view === 'queue' && groups.length > 1}
+            <span class="-ml-2">
+              <Grip
+                id={g.batch.id}
+                ids={order}
+                label={g.batch.title}
+                onmove={(to) => place(g.batch.id, to)}
+              />
+            </span>
+          {/if}
+          <div class="min-w-0 grow basis-40">
+            <h2>
+              <button
+                class="flex w-full items-center gap-2 text-left"
+                aria-expanded={!away}
+                onclick={() => fold([g.batch.id], !away)}
+              >
+                <ChevronDown
+                  size={18}
+                  class="shrink-0 text-soft transition-transform {away ? '-rotate-90' : ''}"
+                />
+                <span class="min-w-0 truncate">{g.batch.title}</span>
+                {#if g.batch.watch}<span class="tag">{t('watch.tag')}</span>{/if}
+              </button>
+            </h2>
+            <p class="hint truncate pl-6.5">
+              {g.batch.folder || t('library.root')} · {g.batch.created_by}{g.batch.total > 1
+                ? ` · ${t('downloads.of', { n: g.batch.finished, total: g.batch.total })}`
+                : ''}
+            </p>
+            {#if away && g.batch.total > 1}
+              <div
+                class="mt-1.5 ml-6.5 h-1 overflow-hidden rounded-full bg-line"
+                aria-hidden="true"
+              >
+                <div
+                  class="h-full bg-accent"
+                  style:width="{(g.batch.finished / g.batch.total) * 100}%"
+                ></div>
+              </div>
+            {/if}
+          </div>
+          {#if view !== 'history'}
+            <button
+              class="btn"
+              aria-label="{t('downloads.cancel_all')}: {g.batch.title}"
+              onclick={() => cancel(g.batch.id)}
+            >
+              {t('downloads.cancel_all')}
+            </button>
+          {:else if g.batch.failed > 1}
+            <button
+              class="btn"
+              aria-label="{t('downloads.retry_all')}: {g.batch.title}"
+              onclick={() => retry(g.batch.id)}
+            >
+              {t('downloads.retry_all')}
+            </button>
+          {/if}
         </div>
-        {#if view !== 'history'}
-          <button
-            class="btn"
-            aria-label="{t('downloads.cancel_all')}: {g.batch.title}"
-            onclick={() => cancel(g.batch.id)}
-          >
-            {t('downloads.cancel_all')}
-          </button>
-        {:else if g.batch.failed > 1}
-          <button
-            class="btn"
-            aria-label="{t('downloads.retry_all')}: {g.batch.title}"
-            onclick={() => retry(g.batch.id)}
-          >
-            {t('downloads.retry_all')}
-          </button>
+        {#if !away}
+          {const waiting = $derived(
+            g.downloads.filter((d) => d.state === 'queued').map((d) => d.id),
+          )}
+          <ul>
+            {#each g.downloads as d (d.id)}
+              <Row download={d} done={progress.get(d.id)} {waiting} />
+            {/each}
+          </ul>
         {/if}
-      </div>
-      <ul>
-        {#each g.downloads as d (d.id)}
-          <Row download={d} done={progress.get(d.id)} />
-        {/each}
-      </ul>
-    </section>
-  {:else}
-    <section class="panel"><Empty text={t(`downloads.empty.${view}`)} /></section>
-  {/each}
+      </section>
+    {:else}
+      <section class="panel"><Empty text={t(`downloads.empty.${view}`)} /></section>
+    {/each}
+  </div>
   {#if list.total > list.downloads.length}
     <button class="btn justify-self-center" onclick={() => (limit += PAGE)}>
       {t('downloads.more', { n: list.total - list.downloads.length })}

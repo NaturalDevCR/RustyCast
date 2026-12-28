@@ -15,6 +15,7 @@
     'track_changed',
     'station_state',
     'request_received',
+    'wish_received',
     'alert',
   ]
   type Draft = {

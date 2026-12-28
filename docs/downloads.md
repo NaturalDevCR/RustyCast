@@ -84,6 +84,8 @@ An album or a concert in one video can arrive as single songs. The list shows ho
 
 The queue works off one song after the other, and goes on after a restart of the server. **Pause** starts no more downloads and lets those that have begun finish. Each download can be cancelled, and tried again from the history. **Try all again** only takes those of a group that failed.
 
+Each playlist, album or search is a group. A click on its name collapses it, and this device remembers that. The handle with the six dots changes what is downloaded first: drag a whole group, or a song within its group. A click on the handle offers the same without dragging. What has already begun is not interrupted, and a song that failed still waits for its next attempt. The numbers in file names do not change. If your stations are limited, you only change the order of the groups that you see.
+
 A song counts as already in the library if it came from the same address, or if a track with the same artist and title has nearly the same duration. Live recordings, remixes and other versions count as songs of their own. If you choose such a song all the same, it is downloaded again. A song that arrives while it waits in the queue is not downloaded twice.
 
 What happens after a failure:

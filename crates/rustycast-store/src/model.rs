@@ -31,6 +31,8 @@ pub struct StationSettings {
     pub beat_match: bool,
     pub dsp_schedule: Vec<DspSlot>,
     pub requests: RequestSettings,
+    /// Listeners may like or dislike the song on air.
+    pub ratings: bool,
     /// Offer a page with a player.
     pub public_page: bool,
 }
@@ -53,6 +55,7 @@ impl Default for StationSettings {
             beat_match: false,
             dsp_schedule: Vec::new(),
             requests: RequestSettings::default(),
+            ratings: false,
             public_page: true,
         }
     }
@@ -89,6 +92,8 @@ pub struct RequestSettings {
     pub enabled: bool,
     /// Somebody has to approve each request.
     pub moderated: bool,
+    /// Listeners may also ask for songs that the station does not have.
+    pub missing: bool,
     /// When requests are accepted and played. Empty means always.
     pub windows: Vec<Window>,
     /// Songs from the program between two requests.
@@ -105,6 +110,7 @@ impl Default for RequestSettings {
         Self {
             enabled: false,
             moderated: false,
+            missing: false,
             windows: Vec::new(),
             songs_between: 1,
             max_pending: 20,

@@ -148,6 +148,31 @@ fn duplicates_are_grouped_and_can_be_dismissed() {
 }
 
 #[test]
+fn listeners_keep_their_recent_requests_after_an_upgrade() {
+    let (dir, s) = store();
+    let station = s.create_station("bar", "Bar").unwrap().id;
+    let track = s.save_file(&file("a.mp3", "A", "A")).unwrap();
+    let token = "0123456789abcdef0123456789abcdef01234567";
+    let request = s.add_request(station, track, token, "10.0.0.1", false).unwrap();
+    drop(s);
+    let path = dir.path().join("test.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+         ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
+         PRAGMA user_version = 12;",
+    )
+    .unwrap();
+    drop(old);
+
+    let s = Store::open(path).unwrap();
+    let device = guest_device(token);
+    assert_eq!(s.request_counts(station, &device, "10.0.0.1").unwrap(), (1, 1, 1));
+    assert_eq!(s.device_requests(station, &device).unwrap()[0].id, request.id);
+    assert!(s.device_requests(station, token).unwrap().is_empty());
+}
+
+#[test]
 fn queue_requests_and_history_belong_together() {
     let (_dir, s) = store();
     let st = s.create_station("bar", "Bar").unwrap().id;
@@ -392,7 +417,7 @@ mod downloads {
     }
 
     fn ids(s: &Store, view: DownloadView, limit: Option<&[i64]>) -> Vec<i64> {
-        s.downloads(view, limit, 100, 0).unwrap().downloads.iter().map(|d| d.id).collect()
+        s.downloads(view, limit, &[], (100, 0)).unwrap().downloads.iter().map(|d| d.id).collect()
     }
 
     #[test]
@@ -403,7 +428,9 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE playlist_excluded; DROP TABLE track_mood; DROP TABLE mood;
+            "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+             ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
+             DROP TABLE playlist_excluded; DROP TABLE track_mood; DROP TABLE mood;
              ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
              ALTER TABLE playlist DROP COLUMN rules;",
         )
@@ -500,7 +527,7 @@ mod downloads {
         s.finish_download(c.id, 1, false).unwrap();
         assert_eq!(s.cancel_downloads(Which::Batch(first), None).unwrap(), [b.id]);
         s.fail_download(b.id, &Failure::new(FailureKind::Cancelled, "cancelled")).unwrap();
-        let page = s.downloads(DownloadView::History, None, 2, 0).unwrap();
+        let page = s.downloads(DownloadView::History, None, &[], (2, 0)).unwrap();
         assert_eq!((page.downloads.len(), page.total, page.queued), (2, 3, 0));
         let batch = s.download_batch(first).unwrap();
         assert_eq!((batch.total, batch.finished, batch.failed), (2, 2, 1));
@@ -524,12 +551,60 @@ mod downloads {
         let candidates = [song(link::Source::Youtube, "live", "A", "1 (Live)")];
         let why = Failure::new(FailureKind::NoMatch, "nothing certain");
         s.ask_download(d.id, &candidates, &why).unwrap();
-        let page = s.downloads(DownloadView::Choice, None, 10, 0).unwrap();
+        let page = s.downloads(DownloadView::Choice, None, &[], (10, 0)).unwrap();
         assert_eq!((page.choices, &page.downloads[0].candidates[..]), (1, &candidates[..]));
         s.choose_download(d.id, &candidates[0]).unwrap();
         assert!(s.choose_download(d.id, &candidates[0]).is_err(), "it is in the queue");
         let d = next(&s, &[]).unwrap();
         assert_eq!((d.song, d.choice.as_ref()), (wanted, Some(&candidates[0])));
+    }
+
+    #[test]
+    fn the_queue_can_be_reordered() {
+        let (_dir, s) = store();
+        let of = |name: &str| {
+            let songs = ["1", "2", "3"].map(|n| {
+                song(link::Source::Youtube, &format!("{name}{n}"), "Band", &format!("{name}{n}"))
+            });
+            add(&s, "", &songs)
+        };
+        let (a, b, c) = (of("a"), of("b"), of("c"));
+        let page = |collapsed: &[i64]| {
+            let page = s.downloads(DownloadView::Queue, None, collapsed, (100, 0)).unwrap();
+            let names: Vec<_> = page.downloads.iter().map(|d| d.song.title.clone()).collect();
+            let batches: Vec<_> = page.batches.iter().map(|b| b.id).collect();
+            assert_eq!((page.total as usize, page.queued), (names.len(), 9));
+            (names.join(" "), batches)
+        };
+        s.move_batch(c, Place::First, None).unwrap();
+        s.move_batch(a, Place::After(b), None).unwrap();
+        assert_eq!(page(&[]), ("c1 c2 c3 b1 b2 b3 a1 a2 a3".into(), vec![c, b, a]));
+        let songs = ids(&s, DownloadView::Queue, None);
+        s.move_download(songs[2], Place::First).unwrap();
+        s.move_download(songs[0], Place::Last).unwrap();
+        s.move_download(songs[5], Place::Before(songs[4])).unwrap();
+        // Those of a collapsed batch take no room.
+        assert_eq!(page(&[a]), ("c3 c2 c1 b1 b3 b2".into(), vec![c, b, a]));
+        assert_eq!(page(&[c, b, a]), (String::new(), vec![c, b, a]));
+        // Not next to those of another batch.
+        assert!(s.move_download(songs[0], Place::Before(songs[4])).is_err());
+
+        // The number for the name of the file stays.
+        let first = next(&s, &[]).unwrap();
+        assert_eq!((&first.song.title[..], first.position), ("c3", 2));
+        assert!(s.move_download(first.id, Place::Last).is_err(), "it has begun");
+        // New ones wait behind all others.
+        let d = add(&s, "", &[song(link::Source::Youtube, "d1", "Band", "d1")]);
+        s.move_batch(d, Place::Before(b), None).unwrap();
+        assert_eq!(next(&s, &[]).unwrap().song.title, "c2");
+        assert_eq!(next(&s, &[]).unwrap().song.title, "c1");
+        assert_eq!(next(&s, &[]).unwrap().song.title, "d1");
+        assert_eq!(next(&s, &[]).unwrap().song.title, "b1");
+        s.set_download_state(first.id, DownloadState::Splitting).unwrap();
+        let folded = s.downloads(DownloadView::Queue, None, &[c], (100, 0)).unwrap();
+        assert!(!folded.downloads.iter().any(|d| d.batch == c));
+        assert_eq!(folded.batches.iter().find(|b| b.id == c).unwrap().splitting, 1);
+        assert_eq!(s.download_batch(c).unwrap().splitting, 1);
     }
 
     #[test]
@@ -543,7 +618,7 @@ mod downloads {
         }
         let seen = |limit: Option<&[i64]>| ids(&s, DownloadView::Queue, limit).len();
         assert_eq!((seen(None), seen(Some(&[one])), seen(Some(&[two]))), (2, 2, 1));
-        assert_eq!(s.downloads(DownloadView::Queue, Some(&[two]), 0, 0).unwrap().queued, 1);
+        assert_eq!(s.downloads(DownloadView::Queue, Some(&[two]), &[], (0, 0)).unwrap().queued, 1);
         // They follow their folder.
         s.move_folder("Rock", "Metal").unwrap();
         assert_eq!(s.download_batch(1).unwrap().folder, "Metal/New");
@@ -640,7 +715,7 @@ mod downloads {
         let read = |id, songs: &[Song], cut| s.watch_read(&s.watch(id).unwrap(), songs, cut);
         assert_eq!(read(quiet, &twice, true).unwrap(), Some(1));
         assert_eq!(read(quiet, &songs, true).unwrap(), Some(0));
-        let page = s.downloads(DownloadView::Queue, None, 10, 0).unwrap();
+        let page = s.downloads(DownloadView::Queue, None, &[], (10, 0)).unwrap();
         let batch = page.batches.last().unwrap();
         assert_eq!((batch.watch, &batch.folder[..], batch.total), (Some(quiet), "Top/New", 1));
         assert_eq!((&batch.created_by[..], &batch.title[..]), ("Bob", "Hits"));
@@ -1414,7 +1489,9 @@ fn a_database_of_version_8_gets_rules() {
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "DROP TABLE playlist_excluded; DROP TABLE track_mood;
+        "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+             ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
+             DROP TABLE playlist_excluded; DROP TABLE track_mood;
          DROP TABLE mood;
          ALTER TABLE playlist DROP COLUMN rules;
          ALTER TABLE track DROP COLUMN energy;
@@ -1614,4 +1691,60 @@ fn songs_taken_out_of_a_playlist_stay_out() {
     s.set_playlist_rules(copy, &[]).unwrap();
     s.remove_playlist_tracks(copy, &[z]).unwrap();
     assert_eq!(out(copy), [x]);
+}
+
+#[test]
+fn wishes_and_votes_forget_who_they_are_from() {
+    let (dir, s) = store();
+    let station = s.create_station("main", "Main").unwrap().id;
+    let t = s.save_file(&file("a.mp3", "Band", "Song")).unwrap();
+    let (wish, new) = s.add_wish(station, ("Hey", "Band", ""), "device", "1.2.3.4").unwrap();
+    assert!(new);
+    let (again, new) = s.add_wish(station, ("Hey", "Band", "A note"), "device", "1.2.3.4").unwrap();
+    assert!(!new);
+    assert_eq!((again.id, again.guests, again.notes), (wish.id, 1, vec!["A note".to_owned()]));
+    let (again, new) = s.add_wish(station, ("Hey", "Band", ""), "device", "1.2.3.4").unwrap();
+    assert!(!new);
+    assert!(again.notes.is_empty());
+    let (again, new) = s.add_wish(station, ("Hey", "Band", ""), "other", "1.2.3.4").unwrap();
+    assert!(new);
+    assert_eq!((again.id, again.guests), (wish.id, 2));
+    s.add_wish(station, ("Other", "Band", ""), "device", "1.2.3.4").unwrap();
+    s.rate(t, "voter", "1.2.3.4", Some(Vote::Dislike)).unwrap();
+    s.close_wish(wish.id, None).unwrap();
+    assert!(s.is_unwanted(station, "hey", "band").unwrap());
+    assert_eq!(s.votes_from("1.2.3.4").unwrap(), 1);
+    let c = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+    c.execute_batch(
+        "UPDATE wish_guest SET created_at = created_at - 90000;
+         UPDATE rating SET created_at = created_at - 90000;
+         UPDATE wish SET decided_at = decided_at - 9000000 WHERE decided_at NOT NULL;",
+    )
+    .unwrap();
+    s.prune(90).unwrap();
+    let ips = "SELECT count(*) FROM (SELECT ip FROM wish_guest UNION ALL SELECT ip FROM rating)
+               WHERE ip != ''";
+    assert_eq!(c.query_row(ips, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(s.wishes(station).unwrap().len(), 1, "open ones stay");
+    assert_eq!(s.track(t).unwrap().dislikes, 1);
+}
+
+#[test]
+fn closed_wishes_stay_for_at_least_thirty_days() {
+    let (dir, s) = store();
+    let station = s.create_station("main", "Main").unwrap().id;
+    let track = s.save_file(&file("a.mp3", "Band", "Song")).unwrap();
+    let (rejected, _) = s.add_wish(station, ("No", "Band", ""), "device", "").unwrap();
+    let (added, _) = s.add_wish(station, ("Yes", "Band", ""), "device", "").unwrap();
+    s.close_wish(rejected.id, None).unwrap();
+    s.close_wish(added.id, Some(track)).unwrap();
+    let c = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+    c.execute("UPDATE wish SET decided_at = ?1", [now() - 29 * 86_400]).unwrap();
+    s.prune(7).unwrap();
+    assert_eq!(s.device_wishes(station, "device").unwrap().len(), 2);
+    assert!(s.is_unwanted(station, "No", "Band").unwrap());
+    c.execute("UPDATE wish SET decided_at = ?1", [now() - 31 * 86_400]).unwrap();
+    s.prune(7).unwrap();
+    assert!(s.wishes(station).unwrap().is_empty());
+    assert!(!s.is_unwanted(station, "No", "Band").unwrap());
 }

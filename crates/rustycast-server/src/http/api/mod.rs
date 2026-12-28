@@ -4,6 +4,7 @@ mod admin;
 mod downloads;
 mod files;
 mod library;
+mod listeners;
 mod modules;
 mod moods;
 mod page;
@@ -37,6 +38,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .merge(rules::routes())
         .merge(page::routes())
         .merge(library::routes())
+        .merge(listeners::routes())
         .merge(moods::routes())
         .merge(files::routes())
         .merge(admin::routes())

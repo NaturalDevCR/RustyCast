@@ -499,9 +499,12 @@ fn managers_download_into_their_folders() {
         ("POST", "/1/retry"),
         ("POST", "/batches/1/cancel"),
         ("POST", "/batches/1/retry"),
+        ("POST", "/batches/1/move"),
+        ("POST", "/1/move"),
     ] {
         let body = match path {
             "/preview" => json!({ "text": "x" }),
+            _ if path.ends_with("/move") => json!({ "to": "first" }),
             "" if method == "POST" => json!({ "preview": "x", "songs": [0] }),
             _ => Value::Null,
         };
@@ -525,6 +528,18 @@ fn managers_download_into_their_folders() {
     assert_eq!((all(&list, "batch"), &list["queued"]), (vec![batch], &json!(1)));
     let cancel = s.api(&mia, "POST", &format!("{D}/batches/{hidden}/cancel"), Value::Null);
     assert_eq!(cancel.status, 404);
+    let batch = all(&s.list(&mia, "queue"), "batch")[0].clone();
+    let place = |who: &Client, batch: &Value, to: Value| {
+        s.api(who, "POST", &format!("{D}/batches/{batch}/move"), json!({ "to": to })).status
+    };
+    assert_eq!(place(&mia, &hidden, json!("first")), 404);
+    assert_eq!(place(&mia, &batch, json!({ "after": hidden })), 404);
+    assert_eq!(place(&mia, &batch, json!("last")), 204);
+    assert_eq!(all(&s.list(&admin, "queue"), "batch"), [batch.clone(), hidden.clone()]);
+    assert_eq!(place(&admin, &batch, json!({ "after": hidden })), 204);
+    assert_eq!(all(&s.list(&admin, "queue"), "batch"), [hidden.clone(), batch.clone()]);
+    let rest = s.list(&admin, &format!("queue&collapsed={hidden}"));
+    assert_eq!((all(&rest, "batch"), rest["batches"][0]["id"].clone()), (vec![batch], hidden));
     // A preview belongs to whoever asked for it.
     let preview = s.preview(&admin, &link).ok()["id"].clone();
     let body = json!({ "preview": preview, "songs": [0], "options": options("Lobby") });

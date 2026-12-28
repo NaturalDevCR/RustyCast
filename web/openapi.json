@@ -307,6 +307,15 @@
               "format": "int32",
               "minimum": 0
             }
+          },
+          {
+            "name": "collapsed",
+            "in": "query",
+            "description": "Numbers of groups, with commas between them. Their downloads that are not over are left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -382,6 +391,39 @@
             }
           }
         ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/batches/{batch}/move": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Change when a group has its turn. Groups that you cannot see keep their places.",
+        "operationId": "downloads_move_batch",
+        "parameters": [
+          {
+            "name": "batch",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPlace"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {}
         }
@@ -645,6 +687,39 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Answer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/downloads/{download}/move": {
+      "post": {
+        "tags": [
+          "downloads"
+        ],
+        "summary": "Change when a download has its turn in its group. Only those that have not begun can be moved.",
+        "operationId": "downloads_move_one",
+        "parameters": [
+          {
+            "name": "download",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPlace"
               }
             }
           },
@@ -1991,6 +2066,160 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicTracks"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/vote": {
+      "put": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Like or dislike the current track, or one that played just before.",
+        "operationId": "public_rate",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicVote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/public/{station}/wishes": {
+      "get": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Songs that this device missed, and what became of them during the last month.",
+        "operationId": "public_my_wishes",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PublicWish"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      },
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Ask for a song that the station does not have. The error code tells why it is refused.",
+        "operationId": "public_make_wish",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicWish"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4670,6 +4899,130 @@
         }
       }
     },
+    "/api/v1/stations/{station}/wishes": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Songs that listeners asked for and that the station did not have. The open ones come first.",
+        "operationId": "requests_wishes",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OpenWish"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/wishes/{wish}/fulfil": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Say that the library has the song now. Those who asked for it can see that on the page.",
+        "operationId": "requests_fulfil",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "wish",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Fulfil"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wish"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stations/{station}/wishes/{wish}/reject": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "The station does not want the song. For a month, nobody can ask for it again.",
+        "operationId": "requests_decline",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "wish",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wish"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/status": {
       "get": {
         "tags": [
@@ -5545,6 +5898,47 @@
         }
       }
     },
+    "/api/v1/tracks/{track}/vote": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Like or dislike a song. This only counts votes and does not change what plays.",
+        "operationId": "library_rate",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewVote"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/{track}/waveform": {
       "get": {
         "tags": [
@@ -5812,6 +6206,26 @@
         ],
         "responses": {
           "204": {}
+        }
+      }
+    },
+    "/api/v1/votes": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "The songs that you like and dislike.",
+        "operationId": "library_votes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Votes"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -6394,7 +6808,8 @@
           "created_at",
           "total",
           "finished",
-          "failed"
+          "failed",
+          "splitting"
         ],
         "properties": {
           "created_at": {
@@ -6428,6 +6843,10 @@
           },
           "source": {
             "$ref": "#/components/schemas/DownloadSource"
+          },
+          "splitting": {
+            "type": "integer",
+            "format": "int64"
           },
           "title": {
             "type": "string",
@@ -7142,7 +7561,7 @@
             "items": {
               "$ref": "#/components/schemas/Batch"
             },
-            "description": "Those of these downloads."
+            "description": "Those of these downloads. For what is not over: all of them, in the order of the queue."
           },
           "choices": {
             "type": "integer",
@@ -7163,7 +7582,7 @@
           "total": {
             "type": "integer",
             "format": "int64",
-            "description": "How many there are without a limit."
+            "description": "How many there are without a limit. Those of collapsed batches do not count."
           }
         }
       },
@@ -8443,6 +8862,19 @@
           }
         ]
       },
+      "Fulfil": {
+        "type": "object",
+        "required": [
+          "track"
+        ],
+        "properties": {
+          "track": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The song that the listeners meant."
+          }
+        }
+      },
       "GeoIpInfo": {
         "type": "object",
         "required": [
@@ -9330,6 +9762,17 @@
           }
         }
       },
+      "NewPlace": {
+        "type": "object",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "$ref": "#/components/schemas/Place"
+          }
+        }
+      },
       "NewPlaylist": {
         "type": "object",
         "required": [
@@ -9462,6 +9905,22 @@
           }
         }
       },
+      "NewVote": {
+        "type": "object",
+        "properties": {
+          "vote": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Vote",
+                "description": "`null` takes it back."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "NewWatchedPlaylist": {
         "type": "object",
         "required": [
@@ -9487,6 +9946,27 @@
           "preview": {
             "type": "string",
             "description": "Of a preview of a playlist."
+          }
+        }
+      },
+      "NewWish": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "note": {
+            "type": "string",
+            "description": "Anything that helps to find it.",
+            "maxLength": 500
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200
           }
         }
       },
@@ -9582,6 +10062,29 @@
             "format": "int64"
           }
         }
+      },
+      "OpenWish": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Wish"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "found": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/WishMatch",
+                    "description": "Found in the library, perhaps because somebody added it in the meantime."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        ]
       },
       "Order": {
         "type": "string",
@@ -10012,6 +10515,49 @@
           }
         },
         "additionalProperties": false
+      },
+      "Place": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "first"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "last"
+            ]
+          },
+          {
+            "type": "object",
+            "description": "Before the one with this id.",
+            "required": [
+              "before"
+            ],
+            "properties": {
+              "before": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Before the one with this id."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "after"
+            ],
+            "properties": {
+              "after": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          }
+        ],
+        "description": "Where something goes in the queue."
       },
       "Playlist": {
         "type": "object",
@@ -10588,7 +11134,9 @@
           "recent",
           "streams",
           "requests",
-          "requests_open"
+          "requests_open",
+          "missing",
+          "ratings"
         ],
         "properties": {
           "description": {
@@ -10599,6 +11147,10 @@
               "string",
               "null"
             ]
+          },
+          "missing": {
+            "type": "boolean",
+            "description": "Listeners may also ask for songs that the station does not have."
           },
           "name": {
             "type": "string"
@@ -10617,6 +11169,10 @@
             "type": "number",
             "format": "double",
             "description": "Seconds from the beginning of the current track."
+          },
+          "ratings": {
+            "type": "boolean",
+            "description": "Listeners may like or dislike the current track."
           },
           "recent": {
             "type": "array",
@@ -10641,6 +11197,17 @@
             "items": {
               "$ref": "#/components/schemas/StreamInfo"
             }
+          },
+          "vote": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Vote",
+                "description": "What this device said about the current track."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -10698,6 +11265,58 @@
             "items": {
               "$ref": "#/components/schemas/PublicTrack"
             }
+          }
+        }
+      },
+      "PublicVote": {
+        "type": "object",
+        "required": [
+          "track"
+        ],
+        "properties": {
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vote": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Vote",
+                "description": "`null` takes it back."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PublicWish": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "artist",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WishStatus"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -10761,6 +11380,11 @@
             "description": "Requests that may wait at the same time.",
             "default": 20,
             "minimum": 0
+          },
+          "missing": {
+            "type": "boolean",
+            "description": "Listeners may also ask for songs that the station does not have.",
+            "default": false
           },
           "moderated": {
             "type": "boolean",
@@ -12252,11 +12876,17 @@
             "description": "Offer a page with a player.",
             "default": true
           },
+          "ratings": {
+            "type": "boolean",
+            "description": "Listeners may like or dislike the song on air.",
+            "default": false
+          },
           "requests": {
             "$ref": "#/components/schemas/RequestSettings",
             "default": {
               "enabled": false,
               "max_pending": 20,
+              "missing": false,
               "moderated": false,
               "per_device_hour": 3,
               "per_ip_hour": 30,
@@ -12803,7 +13433,9 @@
           "tempo",
           "key",
           "energy",
-          "moods"
+          "moods",
+          "likes",
+          "dislikes"
         ],
         "properties": {
           "added_at": {
@@ -12822,6 +13454,10 @@
           "auto": {
             "$ref": "#/components/schemas/CuePoints",
             "description": "Cue points found by the analysis, in seconds."
+          },
+          "dislikes": {
+            "type": "integer",
+            "format": "int64"
           },
           "duration": {
             "type": [
@@ -12856,6 +13492,11 @@
           },
           "key": {
             "$ref": "#/components/schemas/TrackKey"
+          },
+          "likes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many listeners and people with an account like it."
           },
           "lufs": {
             "type": [
@@ -12984,6 +13625,8 @@
           "all",
           "unassigned",
           "problems",
+          "liked",
+          "disliked",
           "trash"
         ]
       },
@@ -13431,7 +14074,8 @@
           "duration",
           "tempo",
           "key",
-          "energy"
+          "energy",
+          "rating"
         ]
       },
       "TrackValue": {
@@ -13707,6 +14351,37 @@
           }
         }
       },
+      "Vote": {
+        "type": "string",
+        "enum": [
+          "like",
+          "dislike"
+        ]
+      },
+      "Votes": {
+        "type": "object",
+        "description": "The songs that somebody rated.",
+        "required": [
+          "likes",
+          "dislikes"
+        ],
+        "properties": {
+          "dislikes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "likes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
       "Wanted": {
         "type": "object",
         "required": [
@@ -13964,6 +14639,7 @@
           "track_changed",
           "station_state",
           "request_received",
+          "wish_received",
           "alert"
         ]
       },
@@ -14022,6 +14698,92 @@
             "$ref": "#/components/schemas/TimeOfDay"
           }
         }
+      },
+      "Wish": {
+        "type": "object",
+        "description": "A song that listeners asked for and that the station did not have.",
+        "required": [
+          "id",
+          "station",
+          "title",
+          "artist",
+          "status",
+          "guests",
+          "notes",
+          "created_at"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "guests": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many listeners asked for it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What they wrote, the latest first."
+          },
+          "station": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WishStatus"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The song that fulfilled it."
+          }
+        }
+      },
+      "WishMatch": {
+        "type": "object",
+        "description": "A song of the library that could be the one a listener misses.",
+        "required": [
+          "track",
+          "title",
+          "artist"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "WishStatus": {
+        "type": "string",
+        "enum": [
+          "open",
+          "added",
+          "rejected"
+        ]
       },
       "Work": {
         "type": "object",

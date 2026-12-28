@@ -14,19 +14,3 @@ export function sourceText(source: S['Source'], playlist: string): string {
   if (source.type === 'request') return t('source.request')
   return playlist || '–'
 }
-
-/** Colors for playlists. Blocks always carry a name too, so color never stands alone. */
-export const COLORS = [
-  '#3b82f6',
-  '#f97316',
-  '#14b8a6',
-  '#a855f7',
-  '#ec4899',
-  '#22c55e',
-  '#eab308',
-  '#ef4444',
-]
-
-export function colorOf(item: { id: number; settings: { color?: string } }): string {
-  return item.settings.color || COLORS[item.id % COLORS.length]!
-}
