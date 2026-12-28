@@ -1078,7 +1078,11 @@ fn only_reliable_beats_are_matched() {
     let (_dir, s) = store();
     let f = file("a.mp3", "A", "a");
     let id = s.save_file(&f).unwrap();
-    let beats = || s.beats(&s.track(id).unwrap()).unwrap();
+    let beats = || {
+        let grid = s.beats(&s.track(id).unwrap()).unwrap();
+        assert_eq!(s.facts(id).unwrap().mix.reliable_beats, grid.is_some());
+        grid
+    };
     assert_eq!(beats(), None, "not analyzed");
     let save = |rhythm| {
         s.save_analysis(id, &f.path, &AnalysisResult { rhythm, ..analysis(1) }).unwrap();

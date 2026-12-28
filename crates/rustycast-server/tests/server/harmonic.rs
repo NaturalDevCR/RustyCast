@@ -216,3 +216,42 @@ fn the_song_on_air_shows_its_values() {
     correct(json!({ "bpm": 61.8, "key": "8A", "energy": 6.5 }));
     assert_eq!(values(now())[0], 61.8, "a correction shows at once");
 }
+
+#[test]
+fn planning_settings_are_checked_saved_and_explained() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let path = format!("/stations/{id}/settings");
+    let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+    let dj = &mut station["settings"]["auto_dj"];
+    assert_eq!(dj["use_votes"], false);
+    assert_eq!(dj["lookahead"], 5);
+    let mut body = station.clone();
+    for (key, bad) in [("lookahead", 11), ("minimum_votes", 0), ("emergency_playlist", 9999)] {
+        body["settings"]["auto_dj"][key] = json!(bad);
+        assert_eq!(s.api(&admin, "PUT", &path, body).status, 422);
+        body = station.clone();
+    }
+    let playlist =
+        s.api(&admin, "GET", &format!("/stations/{id}/playlists"), Value::Null).ok()[0].clone();
+    let list_id = &playlist["id"];
+    let mut list = playlist.clone();
+    list["settings"]["kind"] = json!({"type":"manual"});
+    s.api(&admin, "PUT", &format!("/stations/{id}/playlists/{list_id}"), list).ok();
+    body["settings"]["auto_dj"] = json!({
+        "lookahead":8, "align_hour":true, "bass_swap":true,
+        "use_votes":true,"minimum_votes":4, "emergency_playlist":list_id,
+        "energy":[{"start":4.0,"end":11.0,"window":{"from":"20:00","to":"23:00","days":[]}}]
+    });
+    assert_eq!(s.api(&admin, "PUT", &path, body.clone()).status, 422);
+    body["settings"]["auto_dj"]["energy"][0]["end"] = json!(8.0);
+    s.api(&admin, "PUT", &path, body.clone()).ok();
+    assert_eq!(
+        s.api(&admin, "GET", &path, Value::Null).ok()["settings"]["auto_dj"],
+        body["settings"]["auto_dj"]
+    );
+    let q = s.api(&admin, "GET", &format!("/stations/{id}/queue?count=3"), Value::Null).ok();
+    assert_eq!(q[1]["reason"], "emergency", "{q}");
+    assert_eq!(q[1]["source"]["type"], "emergency");
+}

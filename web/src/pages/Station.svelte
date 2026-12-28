@@ -254,6 +254,7 @@
             <div class="min-w-0 grow">
               <span class="block truncate font-medium">{u.title}</span>
               <span class="hint block truncate">{u.artist || (u.jingle ? t('jingle') : '')}</span>
+              <span class="block truncate text-xs text-soft">{t(`dj.reason.${u.reason}`)}</span>
             </div>
             {#if u.relaxed !== 'nothing'}
               <span class="text-warn" title="{t('relaxed')}. {t('relaxed.help')}">

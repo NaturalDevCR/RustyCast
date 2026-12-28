@@ -26,6 +26,7 @@ pub struct StationSettings {
     pub closed: Vec<Window>,
     pub separation: Separation,
     pub harmonic: Harmonic,
+    pub auto_dj: rustycast_scheduler::AutoDj,
     /// Match the beats of two songs while one fades into the other, if they fit together.
     pub beat_match: bool,
     pub dsp_schedule: Vec<DspSlot>,
@@ -48,6 +49,7 @@ impl Default for StationSettings {
             closed: Vec::new(),
             separation: Separation::default(),
             harmonic: Harmonic::default(),
+            auto_dj: Default::default(),
             beat_match: false,
             dsp_schedule: Vec::new(),
             requests: RequestSettings::default(),

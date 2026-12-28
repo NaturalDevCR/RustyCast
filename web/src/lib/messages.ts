@@ -82,6 +82,12 @@ export const messages: Record<string, string> = {
   'analysis failed: {}': 'Falló el análisis: {}',
   cancelled: 'Cancelado',
 
+  'choose 1 to 10 songs and 1 to 10000 votes':
+    'Elige entre 1 y 10 canciones y entre 1 y 10000 votos',
+  'too many energy curves': 'Demasiadas curvas de energía',
+  'energy must be between 1 and 10': 'La energía debe estar entre 1 y 10',
+  'choose an enabled music playlist of this station':
+    'Elige una lista de música activa de esta estación',
   // Playlists, clockwheels and schedule
   'too many time windows': 'Demasiados horarios',
   'days go from 1 (Monday) to 7 (Sunday)': 'Los días van de 1 (lunes) a 7 (domingo)',

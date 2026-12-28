@@ -20,11 +20,70 @@ pub struct Rules {
     pub songs_between_requests: u32,
     /// Prefer songs that fit the one before. The tempo may differ by this share, for example 0.06.
     pub harmonic: Option<f32>,
+    pub dj: AutoDj,
+    pub crossfade: f32,
+    pub beat_match: bool,
+}
+
+/// Preferences applied only to songs the station is free to choose.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(default)]
+pub struct AutoDj {
+    /// One means only the next song.
+    #[schema(minimum = 1, maximum = 10)]
+    pub lookahead: u8,
+    pub energy: Vec<EnergyCurve>,
+    pub align_hour: bool,
+    pub bass_swap: bool,
+    pub emergency_playlist: Option<i64>,
+    pub use_votes: bool,
+    #[schema(minimum = 1, maximum = 10000)]
+    pub minimum_votes: u32,
+}
+
+impl Default for AutoDj {
+    fn default() -> Self {
+        Self {
+            lookahead: 5,
+            energy: Vec::new(),
+            align_hour: false,
+            bass_swap: false,
+            emergency_playlist: None,
+            use_votes: false,
+            minimum_votes: 5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EnergyCurve {
+    pub window: Window,
+    #[schema(minimum = 1, maximum = 10)]
+    pub start: f32,
+    #[schema(minimum = 1, maximum = 10)]
+    pub end: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tags {
+    pub album: Arc<str>,
+    pub genre: Arc<str>,
+}
+
+impl Tags {
+    pub fn new(album: &str, genre: &str) -> Self {
+        Self { album: crate::simplify(album).into(), genre: crate::simplify(genre).into() }
+    }
 }
 
 /// What decides whether two songs fit together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Mix {
+    pub reliable_beats: bool,
+    pub energy: Option<f32>,
+    /// Mix point in seconds after cue-in.
+    pub mix_at: Option<f32>,
     pub bpm: Option<f32>,
     /// From 0 (1A) and 1 (1B) to 23 (12B).
     pub key: Option<u8>,
@@ -70,16 +129,34 @@ pub struct Separation {
     pub artist_minutes: u32,
     #[schema(maximum = 10080)]
     pub title_minutes: u32,
+    #[schema(maximum = 10080)]
+    pub album_minutes: u32,
+    #[schema(maximum = 10080)]
+    pub genre_minutes: u32,
 }
 
 impl Separation {
     /// One week.
     pub const MAX_MINUTES: u32 = 7 * 24 * 60;
+
+    pub fn longest(&self) -> u32 {
+        self.track_minutes
+            .max(self.artist_minutes)
+            .max(self.title_minutes)
+            .max(self.album_minutes)
+            .max(self.genre_minutes)
+    }
 }
 
 impl Default for Separation {
     fn default() -> Self {
-        Self { track_minutes: 120, artist_minutes: 30, title_minutes: 60 }
+        Self {
+            track_minutes: 120,
+            artist_minutes: 30,
+            title_minutes: 60,
+            album_minutes: 0,
+            genre_minutes: 0,
+        }
     }
 }
 
@@ -138,6 +215,7 @@ pub fn same_mood(a: &str, b: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
+    pub tags: Tags,
     pub id: i64,
     /// See [`crate::artist_keys`]. Empty when unknown.
     pub artists: Arc<[String]>,

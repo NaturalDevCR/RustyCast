@@ -78,6 +78,7 @@ pub struct NewHistory<'a> {
 /// What a history entry adds to the anti-repetition memory of a station.
 #[derive(Clone, Debug)]
 pub struct RecentPlay {
+    pub tags: rustycast_scheduler::Tags,
     pub at: i64,
     pub track: i64,
     pub artists: Arc<[String]>,
@@ -137,6 +138,7 @@ fn pick(r: &Row) -> rusqlite::Result<Pick> {
     Ok(Pick {
         id: r.get(0)?,
         track: TrackFacts {
+            tags: crate::library::separation_tags(r)?,
             id: r.get(1)?,
             artists: artist_keys(r.get_ref(2)?.as_str()?),
             title: Arc::from(title_key(r.get_ref(3)?.as_str()?)),
@@ -155,6 +157,20 @@ fn facts() -> String {
 }
 
 impl Store {
+    /// Aggregate anonymous counts only. A database without the ratings module has no votes.
+    pub fn dj_ratings(&self, minimum: u32) -> Result<std::collections::HashMap<i64, (u32, u32)>> {
+        self.read(|c| {
+            if !c.table_exists(None, "rating")? {
+                return Ok(Default::default());
+            }
+            let mut query = c.prepare_cached(
+                "SELECT track, sum(likes), count(*) FROM rating GROUP BY track HAVING count(*) >= ?1"
+            )?;
+            let rows = query.query_map([minimum], |r| Ok((r.get(0)?, (r.get(1)?,r.get(2)?))))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn queue(&self, station: i64) -> Result<Vec<Pick>> {
         self.read(|c| {
             let mut s = c.prepare_cached(&format!(
@@ -365,11 +381,13 @@ impl Store {
     pub fn recent_plays(&self, station: i64, since: i64) -> Result<Vec<RecentPlay>> {
         self.read(|c| {
             let mut s = c.prepare_cached(
-                "SELECT started_at, track, artist, title FROM history
-                 WHERE station = ?1 AND started_at >= ?2 AND NOT jingle AND track IS NOT NULL ORDER BY id",
+                "SELECT h.started_at, h.track, h.artist, h.title, h.album, t.genre
+                 FROM history h JOIN track t ON t.id=h.track
+                 WHERE h.station = ?1 AND h.started_at >= ?2 AND NOT h.jingle ORDER BY h.id",
             )?;
             let rows = s.query_map([station, since], |r| {
                 Ok(RecentPlay {
+                    tags: crate::library::separation_tags(r)?,
                     at: r.get(0)?,
                     track: r.get(1)?,
                     artists: artist_keys(r.get_ref(2)?.as_str()?),

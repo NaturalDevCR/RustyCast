@@ -13,6 +13,7 @@ fn window(days: &[u8], from: &str, to: &str) -> Window {
 fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playlist {
     let tracks = (0..tracks as i64)
         .map(|i| Candidate {
+            tags: Tags::default(),
             id: id * 1000 + i,
             artists: artist_keys(&format!("a{}-{}", id, i % artists as i64)),
             title: format!("t{id}-{i}").into(),
@@ -47,12 +48,20 @@ fn rules(playlists: Vec<Playlist>) -> Rules {
     Rules {
         timezone: TimeZone::get("America/Costa_Rica").unwrap(),
         closed: vec![],
-        separation: Separation { track_minutes: 180, artist_minutes: 45, title_minutes: 60 },
+        separation: Separation {
+            track_minutes: 180,
+            artist_minutes: 45,
+            title_minutes: 60,
+            ..Default::default()
+        },
         playlists,
         clockwheels: vec![],
         request_windows: vec![],
         songs_between_requests: 0,
         harmonic: None,
+        dj: AutoDj::default(),
+        crossfade: 0.0,
+        beat_match: false,
     }
 }
 
@@ -235,6 +244,7 @@ fn relaxing_artist_separation_favours_the_longest_gap() {
         let r = rules(vec![p]);
         let now = r.timezone.to_timestamp(monday()).unwrap();
         let played = |artist, mins| Played {
+            tags: Tags::default(),
             at: now - SignedDuration::from_mins(mins),
             track: mins,
             artists: artist_keys(artist),
@@ -271,6 +281,7 @@ fn little_music_is_not_repeated_at_once() {
 
 fn pick(id: i64, track: i64) -> Pick {
     let facts = TrackFacts {
+        tags: Tags::default(),
         id: track,
         artists: artist_keys(&format!("r{track}")),
         title: "".into(),
@@ -442,6 +453,7 @@ fn requests_are_checked_against_repetition() {
     let c =
         sim.rules.playlists[0].tracks.iter().find(|c| c.id == sim.log[0].1.track).unwrap().clone();
     let facts = |id, artist: &str, title: &str| TrackFacts {
+        tags: Tags::default(),
         id,
         artists: artist_keys(artist),
         title: title.into(),
@@ -602,6 +614,7 @@ fn songs_fit_together_without_breaking_a_rule() {
 #[test]
 fn the_best_group_with_songs_is_used() {
     let song = |id: i64, bpm: Option<f32>, key: Option<u8>| Candidate {
+        tags: Tags::default(),
         id,
         artists: artist_keys(&id.to_string()),
         title: format!("{id}").into(),
@@ -627,6 +640,7 @@ fn the_best_group_with_songs_is_used() {
                 let mut inputs = Inputs::default();
                 let c = &songs[0];
                 let track = TrackFacts {
+                    tags: Tags::default(),
                     id: c.id,
                     artists: c.artists.clone(),
                     title: c.title.clone(),
@@ -651,6 +665,7 @@ fn the_best_group_with_songs_is_used() {
 #[test]
 fn a_step_in_energy_counts_more_than_the_tempo() {
     let song = |id: i64, bpm: f32, energy: Option<(f32, f32)>| Candidate {
+        tags: Tags::default(),
         id,
         artists: artist_keys(&id.to_string()),
         title: format!("{id}").into(),
@@ -661,6 +676,7 @@ fn a_step_in_energy_counts_more_than_the_tempo() {
             key: Some(14),
             energy_start: energy.map(|e| e.0),
             energy_end: energy.map(|e| e.1),
+            ..Default::default()
         },
     };
     let first = song(1, 101.0, Some((7.0, 8.0)));
@@ -681,6 +697,7 @@ fn a_step_in_energy_counts_more_than_the_tempo() {
             let mut inputs = Inputs::default();
             let c = first.clone();
             let track = TrackFacts {
+                tags: Tags::default(),
                 id: c.id,
                 artists: c.artists,
                 title: c.title,
@@ -721,4 +738,174 @@ fn a_state_of_an_earlier_version_is_understood() {
     let mut state = serde_json::to_value(State::new(1, now)).unwrap();
     state.as_object_mut().unwrap().remove("last_mix").unwrap();
     serde_json::from_value::<State>(state).unwrap();
+}
+
+#[test]
+fn a_sequence_saves_the_bridge_for_later() {
+    // Both ends fit the middle. Starting in the middle would force a tempo jump.
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 5, 5);
+    for (c, bpm) in
+        std::sync::Arc::make_mut(&mut p.tracks).iter_mut().zip([110., 115., 120., 125., 130.])
+    {
+        c.mix = Mix { bpm: Some(bpm), key: Some(4), ..Default::default() };
+    }
+    let mut r = rules(vec![p]);
+    r.harmonic = Some(0.05);
+    let mut sim = Sim::new(r, monday());
+    for _ in 0..5 {
+        sim.step();
+    }
+    let ids: Vec<_> = sim.log.iter().map(|(_, d)| d.track).collect();
+    assert!(ids.windows(2).all(|pair| pair[0].abs_diff(pair[1]) == 1), "{ids:?}");
+    assert_eq!(sim.log[0].1.reason, Reason::Sequence);
+}
+
+#[test]
+fn energy_moves_across_midnight_in_station_time() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
+    for (c, energy) in std::sync::Arc::make_mut(&mut p.tracks).iter_mut().zip([4., 6., 8.]) {
+        c.mix.energy = Some(energy);
+    }
+    let mut r = rules(vec![p]);
+    r.dj.energy = vec![EnergyCurve { window: window(&[1], "22:00", "02:00"), start: 4., end: 8. }];
+    for (hours, id) in [(22_i64, 1000), (24, 1001), (25, 1002)] {
+        let mut sim = Sim::new(r.clone(), monday() + hours.hours() + 15.minutes());
+        sim.step();
+        assert_eq!(sim.log[0].1.track, id);
+        assert_eq!(sim.log[0].1.reason, Reason::EnergyCurve);
+    }
+}
+
+#[test]
+fn durations_leave_room_for_an_hourly_jingle_without_cutting() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
+    for (c, secs) in std::sync::Arc::make_mut(&mut p.tracks).iter_mut().zip([180., 124., 202.]) {
+        c.seconds = secs;
+    }
+    let mut jingle = playlist(2, PlaylistKind::Hourly { minute: 0 }, 1, 1);
+    jingle.jingle = true;
+    let mut r = rules(vec![p, jingle]);
+    r.dj.align_hour = true;
+    r.crossfade = 4.;
+    let mut sim = Sim::new(r, monday() + 55.minutes());
+    let a = sim.planner.next(&sim.rules, &mut sim.inputs, sim.now).unwrap();
+    assert_eq!(a.reason, Reason::Timing);
+    let second = sim.now + SignedDuration::from_secs(a.seconds as i64 - 4);
+    let b = sim.planner.next(&sim.rules, &mut sim.inputs, second).unwrap();
+    let end = second + SignedDuration::from_secs(b.seconds as i64);
+    assert_eq!(end, sim.now + 5.minutes());
+    let f = sim.planner.next_at(&sim.rules, &mut sim.inputs, end - 4.seconds(), end).unwrap();
+    assert_eq!((f.at, f.decision.source), (end, Source::Hourly { playlist: 2 }));
+}
+
+#[test]
+fn beat_matching_prefers_reliable_tempo_within_six_percent() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
+    let mix = |bpm, reliable_beats| Mix {
+        bpm: Some(bpm),
+        key: Some(3),
+        reliable_beats,
+        ..Default::default()
+    };
+    for (c, m) in std::sync::Arc::make_mut(&mut p.tracks).iter_mut().zip([
+        mix(120., false),
+        mix(132., true),
+        mix(124., true),
+    ]) {
+        c.mix = m;
+    }
+    let mut r = rules(vec![p]);
+    r.beat_match = true;
+    r.harmonic = Some(0.12);
+    r.crossfade = 4.;
+    let mut sim = Sim::new(r, monday());
+    let mut q = pick(1, 99);
+    q.track.mix = mix(120., true);
+    sim.inputs.queue.push_back(q);
+    sim.step();
+    sim.step();
+    assert_eq!(sim.log[1].1.track, 1002);
+}
+
+#[test]
+fn a_jingle_breaks_the_beat_transition() {
+    let mut music = playlist(1, PlaylistKind::Rotation { weight: 1 }, 2, 2);
+    for c in std::sync::Arc::make_mut(&mut music.tracks) {
+        c.mix = Mix { bpm: Some(120.), key: Some(3), reliable_beats: true, ..Default::default() };
+    }
+    let mut jingle = playlist(2, PlaylistKind::EverySongs { songs: 1 }, 1, 1);
+    jingle.jingle = true;
+    let mut r = rules(vec![music, jingle]);
+    r.beat_match = true;
+    r.crossfade = 4.;
+    let mut sim = Sim::new(r, monday());
+    for _ in 0..3 {
+        sim.step();
+    }
+    assert!(sim.log[1].1.jingle);
+    assert!(!sim.log[2].1.jingle);
+    assert_ne!(sim.log[2].1.reason, Reason::Beats);
+}
+
+#[test]
+fn emergency_yields_to_the_program_and_closing_hours() {
+    let backup = playlist(9, PlaylistKind::Manual, 3, 3);
+    let mut normal = playlist(1, PlaylistKind::Rotation { weight: 1 }, 3, 3);
+    normal.windows = vec![window(&[], "10:00", "11:00")];
+    let mut r = rules(vec![normal, backup]);
+    r.closed = vec![window(&[], "11:00", "12:00")];
+    let mut sim = Sim::new(r, monday());
+    sim.step();
+    assert!(sim.log.is_empty());
+    sim.rules.dj.emergency_playlist = Some(9);
+    sim.step();
+    assert_eq!(sim.log[0].1.source, Source::Emergency { playlist: 9 });
+    sim.now += 10.hours();
+    sim.step();
+    assert_eq!(sim.log[1].1.source, Source::Rotation { playlist: 1 });
+    sim.now += 1.hour();
+    sim.step();
+    assert_eq!(sim.log.len(), 2);
+}
+
+#[test]
+fn separation_by_album_and_genre_is_optional_and_expires() {
+    let mut sim = Sim::new(rules(vec![]), monday());
+    let mut q = pick(1, 12);
+    q.track.tags = Tags::new("Original", "Latín");
+    sim.inputs.queue.push_back(q);
+    sim.step();
+    let album = TrackFacts { tags: Tags::new("original", ""), ..Default::default() };
+    let genre = TrackFacts { tags: Tags::new("", "Latin"), ..Default::default() };
+    assert_eq!(sim.planner.conflict(&sim.rules, &album, sim.now), None);
+    sim.rules.separation.album_minutes = 60;
+    sim.rules.separation.genre_minutes = 30;
+    for c in [&album, &genre] {
+        assert_eq!(sim.planner.conflict(&sim.rules, c, sim.now), Some(Relaxed::AlbumOrGenre));
+    }
+    sim.now += 30.minutes();
+    assert_eq!(sim.planner.conflict(&sim.rules, &genre, sim.now), None);
+    assert_eq!(sim.planner.conflict(&sim.rules, &album, sim.now), Some(Relaxed::AlbumOrGenre));
+}
+
+#[test]
+fn votes_only_nudge_eligible_draws_above_the_minimum() {
+    let mut r = rules(vec![playlist(1, PlaylistKind::Rotation { weight: 1 }, 2, 2)]);
+    let now = r.timezone.to_timestamp(monday()).unwrap();
+    let count = |r: &Rules, total| {
+        (0..2000)
+            .filter(|&seed| {
+                let mut plan = Planner::new(State::new(seed, now), []);
+                plan.set_ratings(HashMap::from([(1000, (total, total)), (1001, (0, total))]));
+                plan.next(r, &mut Inputs::default(), now).unwrap().track == 1000
+            })
+            .count()
+    };
+    let plain = count(&r, 100);
+    assert!((930..1070).contains(&plain));
+    r.dj.use_votes = true;
+    let low = count(&r, 4);
+    let high = count(&r, 5);
+    assert!((930..1070).contains(&low));
+    assert!((1080..1230).contains(&high), "{high}");
 }

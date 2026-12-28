@@ -11,6 +11,7 @@
   import Field from '../ui/Field.svelte'
   import Range from '../ui/Range.svelte'
   import SaveBar from '../ui/SaveBar.svelte'
+  import AutoDjSettings from './AutoDjSettings.svelte'
   import Windows from '../ui/Windows.svelte'
 
   let { id }: { id: number } = $props()
@@ -171,7 +172,29 @@
           bind:value={s.separation.artist_minutes}
         />
       </Field>
+      <Field label={t('separation.album')}>
+        <input
+          class="input"
+          type="number"
+          min="0"
+          max="10080"
+          required
+          bind:value={s.separation.album_minutes}
+        />
+      </Field>
+      <Field label={t('separation.genre')}>
+        <input
+          class="input"
+          type="number"
+          min="0"
+          max="10080"
+          required
+          bind:value={s.separation.genre_minutes}
+        />
+      </Field>
     </section>
+
+    <AutoDjSettings {id} bind:dj={s.auto_dj} />
 
     <section class="panel grid gap-4 p-4">
       <h2>{t('outputs')}</h2>

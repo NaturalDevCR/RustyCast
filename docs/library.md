@@ -124,6 +124,18 @@ If every eligible song in a playlist would repeat an artist too soon, the auto-D
 
 The auto-DJ checks the schedule for the expected start of the next track. **Up next** allows for the overlap between songs, including any mix point you set. Jingles play without overlap. The times are estimates.
 
+You can also set a separation in minutes for the same album or genre. Zero turns each rule off. Empty tags are ignored. If there is too little music, the auto-DJ relaxes album and genre first, then artist, title and finally the track itself.
+
+### Auto-DJ planning
+
+In the station settings, **Auto-DJ planning** controls how far ahead the auto-DJ looks when it has a choice. **Up next** shows the reason for each selection.
+
+- **Songs to consider** starts at 5 and goes up to 10. Set it to 1 to choose a single song. When comparing transitions, the auto-DJ looks for a sequence of compatible songs in the selected playlist. It can save a song that connects two different tempos for later in the round. For large playlists it compares a sample of possible continuations. It only commits to the next song, so the queue, requests and schedule can still change.
+- **Energy by time of day** sets a target for each song. For example, a curve from 4 at 20:00 to 8 at 23:00 aims for 6 at 21:30. The station’s time zone applies. A curve can run past midnight or descend. When two curves overlap, the first one wins.
+- **Aim for the top of the hour** prefers combinations of lengths that reach the hour with the least delay, accounting for mix points and overlaps. An hourly jingle needs the previous song to finish. Exact timing depends on the available lengths. This option never cuts a song. Existing scheduled interruptions still take precedence.
+- **Emergency playlist** is the last resort when the program has no playable songs. A manual playlist of known good files works well. It must belong to the station and be enabled. In an emergency its own schedule and mood are ignored. The station’s closing hours still apply. If the list is empty or unavailable the station can still fall silent.
+- **Use ratings in rotation** is off by default. When enabled, eligible songs with at least 5 votes by default get up to 15% more or less weight, according to the balance of votes. You can change the minimum. Votes never remove songs or override the queue, separation rules or fixed order.
+
 ### Songs that fit together
 
 Turn on **Mix by tempo, key and energy** in the settings of a station, under **Auto-DJ and playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
@@ -147,6 +159,10 @@ Within the first group that has songs, chance decides, and the weight of the son
 The song on air shows its tempo, key and energy below its title. So does **Up next** for the following songs, except on narrow screens.
 
 ### Matching beats
+
+With **Swap bass during crossfades**, the bass of the first song gives way to the second around the middle of the overlap. This is optional and works independently of beat matching. It leaves skips, jingles and fades under 0.2 seconds alone.
+
+When **Match beats** is on, the auto-DJ prefers pairs with reliable beats, compatible keys and a tempo difference within 6%, allowing half and double tempo. The mixer checks the actual beat grids before playing the pair.
 
 Turn on **Match beats** in the same place, and songs that fit together are mixed like a DJ does. The new song comes in at the speed of the one before, beat on beat. After the mix it returns to its own speed within 20 seconds. Its pitch stays the same all the time. It is off at first, and it also works without **Mix by tempo, key and energy**, for example for a playlist in a fixed order.
 

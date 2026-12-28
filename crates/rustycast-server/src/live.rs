@@ -119,6 +119,7 @@ pub struct StreamInfo {
 /// An entry of the upcoming queue.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct UpcomingTrack {
+    pub reason: rustycast_scheduler::Reason,
     /// Expected start, in seconds since 1970.
     pub at: i64,
     pub track: i64,
@@ -410,6 +411,9 @@ fn load_rules(
             .collect(),
         request_windows: settings.requests.windows.clone(),
         songs_between_requests: settings.requests.songs_between,
+        dj: settings.auto_dj.clone(),
+        crossfade: settings.crossfade_secs as f32,
+        beat_match: settings.beat_match,
         harmonic: settings.harmonic.enabled.then_some(settings.harmonic.tempo_percent / 100.0),
     };
     Ok((rules, names))
@@ -420,6 +424,7 @@ fn load_planner(store: &Store, id: i64) -> Result<Planner, StoreError> {
     let state = store.planner_state(id)?.unwrap_or_else(|| State::new(rand::random(), time));
     let week = rustycast_scheduler::Separation::MAX_MINUTES as i64 * 60;
     let recent = store.recent_plays(id, now() - week)?.into_iter().map(|p| Played {
+        tags: p.tags,
         at: Timestamp::from_second(p.at).unwrap_or(time),
         track: p.track,
         artists: p.artists,
@@ -517,6 +522,7 @@ impl Live {
             pcm: station.access.pcm.enabled,
             crossfade_secs: station.settings.crossfade_secs,
             beat_match: station.settings.beat_match,
+            bass_swap: station.settings.auto_dj.bass_swap,
             dsp: self.heard(),
             volume: station.volume,
         };
@@ -559,6 +565,7 @@ impl Live {
         if old.settings.dsp_schedule != new.settings.dsp_schedule {
             *lock(&self.slot) = None;
         }
+        let bass_swap = new.settings.auto_dj.bass_swap;
         let (crossfade, beats) = (new.settings.crossfade_secs, new.settings.beat_match);
         *self.station.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
         *self.access.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(access);
@@ -570,7 +577,7 @@ impl Live {
             self.start()?;
         } else {
             if let Some(engine) = self.engine() {
-                engine.set_mixing(crossfade, beats);
+                engine.set_mixing(crossfade, beats, bass_swap);
             }
             self.invalidate();
         }
@@ -982,6 +989,7 @@ impl Live {
             Ok((planner.clone(), p.rules.clone(), p.names.clone(), prepared))
         })?;
         let mut inputs = inputs(&app.store, self.id);
+        update_ratings(&app.store, &rules, &mut planner);
         let mut result = Vec::with_capacity(count);
         for _ in 0..count {
             let previous = at;
@@ -1025,6 +1033,7 @@ impl Live {
             delay = next.next_start(cue_in, Some(seconds), settings.crossfade_secs);
             before = settings.beat_match.then(|| (Arc::new(next), cue_in));
             result.push(UpcomingTrack {
+                reason: d.reason,
                 at: at.as_second(),
                 track: d.track,
                 title: track.title,
@@ -1291,6 +1300,7 @@ impl Live {
                 lock(&self.plays).iter().map(|(_, p)| p.decision.source).collect();
             inputs.queue.retain(|q| !used.contains(&Source::Queue { item: q.id }));
             inputs.requests.retain(|r| !used.contains(&Source::Request { request: r.id }));
+            update_ratings(&app.store, &p.rules, &mut p.planner);
             let before = p.planner.clone();
             let Some(choice) = p.planner.next_at(&p.rules, &mut inputs, mix, end) else {
                 return Ok(None);
@@ -1308,6 +1318,15 @@ impl Live {
             }
             Ok(Some((instance, play)))
         })
+    }
+}
+
+fn update_ratings(store: &Store, rules: &Rules, planner: &mut Planner) {
+    if rules.dj.use_votes {
+        planner.set_ratings(store.dj_ratings(rules.dj.minimum_votes).unwrap_or_else(|e| {
+            tracing::warn!("ignoring ratings: {e}");
+            HashMap::new()
+        }));
     }
 }
 
