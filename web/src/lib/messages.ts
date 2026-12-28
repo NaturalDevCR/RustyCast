@@ -58,6 +58,7 @@ export const messages: Record<string, string> = {
     'Los puntos deben estar en orden: inicio, mezcla, final',
   'the key must be a code from 1A to 12B': 'La tonalidad debe ser un código de 1A a 12B',
   'the tempo must be between 20 and 300': 'El tempo debe estar entre 20 y 300',
+  'the energy must be between 1 and 10': 'La energía debe estar entre 1 y 10',
   'the lowest tempo must not be above the highest':
     'El tempo mínimo no puede ser mayor que el máximo',
   'at most 100 tracks at once': 'Como máximo 100 canciones a la vez',

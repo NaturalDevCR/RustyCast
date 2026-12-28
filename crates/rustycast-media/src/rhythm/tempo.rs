@@ -8,21 +8,38 @@ use rustfft::{FftPlanner, num_complex::Complex32};
 use std::f32::consts::TAU;
 
 /// Frames per second of every envelope in this module.
-const FPS: f32 = 100.;
+pub const FPS: f32 = 100.;
 const HOP: usize = RATE / FPS as usize;
 const N: usize = 512;
 const BANDS: usize = 32;
+/// The first band of the treble, from about 2 kHz.
+const UPPER: usize = 21;
 /// Longest lag needed: two beats at 50 BPM, four for the periodicity.
 const LAGS: usize = 500;
 
 /// Attack strength over time. `flux` is compressed so quiet instruments count. The other
 /// envelopes keep the amplitude, where drums stand out: kick, everything above it, hats and all.
-struct Onsets {
+pub struct Onsets {
     flux: Vec<f32>,
     kick: Vec<f32>,
     body: Vec<f32>,
     hats: Vec<f32>,
     accent: Vec<f32>,
+    /// The same sound before quiet and loud passages are balanced.
+    pub sound: Vec<Sound>,
+}
+
+/// One frame of a recording, compared with the level of all of it.
+#[derive(Clone, Copy)]
+pub struct Sound {
+    /// Power, where 1 is the mean of the recording.
+    pub power: f32,
+    /// Highest sample, where 1 is the mean level of the recording.
+    pub peak: f32,
+    /// How much all bands grow together, on a scale that is close to loudness.
+    pub attack: f32,
+    /// Mean of the upper bands on that scale.
+    pub treble: f32,
 }
 
 // Moving average over `2r + 1` frames.
@@ -78,6 +95,9 @@ impl Onsets {
             .max(1e-6) as f32;
         let gain = 10. / (rms * N as f32 * 0.1);
         let mut flux = vec![];
+        let mut sound = vec![];
+        // The window lets through 3/8 of the power, and only half of the bins are added up.
+        let unit = (rms * rms * (N * N) as f32 * 3. / 16.).max(1e-9);
         let mut drums = [vec![], vec![], vec![], vec![]];
         // Compare with two frames back. Consecutive windows overlap too much.
         let mut bands = [[0f32; BANDS]; 2];
@@ -106,6 +126,7 @@ impl Onsets {
                 power[3] += p;
             }
             power[1] += power[2];
+            let level = power[3] / unit;
             let now_levels = power.map(f32::sqrt);
             // A maximum over neighbouring bands ignores vibrato and slides.
             let old = &bands[t % 2];
@@ -119,6 +140,12 @@ impl Onsets {
                 .sum();
             let started = t > 1;
             flux.push(if started { rise } else { 0. });
+            sound.push(Sound {
+                power: level,
+                peak: chunk[..HOP].iter().fold(0f32, |p, x| p.max(x.abs())) / rms,
+                attack: flux[t],
+                treble: now[UPPER..].iter().sum::<f32>() / (BANDS - UPPER) as f32,
+            });
             for (d, (a, b)) in drums.iter_mut().zip(now_levels.iter().zip(levels[t % 2])) {
                 d.push(if started { (a - b).max(0.) } else { 0. });
             }
@@ -131,7 +158,7 @@ impl Onsets {
         level(&mut flux);
         drums.iter_mut().for_each(|d| level(d));
         let [kick, body, hats, accent] = drums;
-        Self { flux, kick, body, hats, accent }
+        Self { flux, kick, body, hats, accent, sound }
     }
 }
 
@@ -573,10 +600,9 @@ fn segments(times: &[f32], bars: &[usize], out: &mut Vec<usize>) {
 }
 
 /// Follow the beat from the first to the last sound.
-pub fn track(pcm: &[f32], harmony: &Harmony, start: f32, end: f32) -> Pulse {
-    let onsets = Onsets::new(pcm);
+pub fn track(pcm: &[f32], onsets: &Onsets, harmony: &Harmony, start: f32, end: f32) -> Pulse {
     let quiet = Pulse { grid: Grid::steady(120., start), bpm: 120., strength: 0., accent: 0. };
-    let Some(&(tempo, _, clarity)) = candidates(&onsets).first() else {
+    let Some(&(tempo, _, clarity)) = candidates(onsets).first() else {
         return quiet;
     };
     let n = onsets.flux.len();
@@ -590,7 +616,7 @@ pub fn track(pcm: &[f32], harmony: &Harmony, start: f32, end: f32) -> Pulse {
             v(0) + 0.7 * (v(-1) + v(1)) + 0.25 * (v(-2) + v(2))
         })
         .collect();
-    let path = beats(&strength, &local_lags(&onsets, 60. * FPS / tempo));
+    let path = beats(&strength, &local_lags(onsets, 60. * FPS / tempo));
     if path.len() < 5 {
         return quiet;
     }
@@ -636,7 +662,7 @@ pub fn track(pcm: &[f32], harmony: &Harmony, start: f32, end: f32) -> Pulse {
         }
     }
     beats[0] = beats[0].max(0.);
-    let (positions, accent) = bars(&accents(pcm, &onsets, harmony, &beats));
+    let (positions, accent) = bars(&accents(pcm, onsets, harmony, &beats));
     let mut firsts: Vec<_> = (0..beats.len()).filter(|&k| positions[k] == 0).collect();
     if firsts.is_empty() {
         firsts.push(0);
@@ -796,7 +822,7 @@ mod tests {
     }
 
     fn follow(pcm: &[f32], start: f32) -> Pulse {
-        track(pcm, &Harmony::new(pcm), start, pcm.len() as f32 / RATE as f32)
+        track(pcm, &Onsets::new(pcm), &Harmony::new(pcm), start, pcm.len() as f32 / RATE as f32)
     }
 
     // Largest distance from the true beats to the grid, away from the ends.

@@ -1,5 +1,8 @@
 //! Songs that fit the one before.
 
+use rustycast_media::{Anchor, Energy, Grid, MusicalKey, Rhythm};
+use rustycast_store::{AnalysisResult, CuePoints};
+
 use super::*;
 
 #[test]
@@ -58,4 +61,87 @@ fn the_auto_dj_prefers_songs_that_fit() {
     let chosen = songs.iter().position(|x| x["source"]["type"] == "queue").expect("in the queue");
     assert_eq!(songs[chosen]["track"], track["id"]);
     assert_eq!(changes(&songs[chosen..]), 0);
+}
+
+#[test]
+fn the_queue_says_where_beats_will_match() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    // All fit together except for three: one is too fast, one has a key that clashes, and one is
+    // much calmer.
+    let songs = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    let odd = [1, 3, 4].map(|i| songs[i]["id"].clone());
+    for (i, song) in songs.as_array().unwrap().iter().enumerate() {
+        let bpm = if i == 1 { 150.0 } else { 120.0 + i as f32 * 0.5 };
+        let secs = song["duration"].as_f64().unwrap();
+        let result = AnalysisResult {
+            duration: secs,
+            lufs: Some(-14.0),
+            true_peak: -1.0,
+            cue: CuePoints { cue_in: Some(0.0), cue_out: Some(secs), mix_at: Some(secs - 0.3) },
+            waveform: vec![0; 1000],
+            fingerprint: vec![],
+            content_hash: vec![i as u8; 32],
+            rhythm: Rhythm {
+                bpm: Some(bpm as f64),
+                bpm_confidence: 0.9,
+                key: MusicalKey::parse(if i == 4 { "2B" } else { "8A" }),
+                key_confidence: 0.5,
+                grid: Grid::new(vec![Anchor { time: 0.1, bpm }]),
+                bar_confidence: 0.5,
+                energy: Some(if i == 3 {
+                    Energy { whole: 3.0, start: 2.0, end: 2.5 }
+                } else {
+                    Energy { whole: 7.5, start: 7.0, end: 8.0 }
+                }),
+            },
+            tag_bpm: None,
+            tag_key: None,
+        };
+        let path = song["path"].as_str().unwrap();
+        s.app.store.save_analysis(song["id"].as_i64().unwrap(), path, &result).unwrap();
+    }
+    let path = format!("/stations/{id}/settings");
+    let save = |on: bool, crossfade: f64| {
+        let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+        station["settings"]["beat_match"] = json!(on);
+        station["settings"]["crossfade_secs"] = json!(crossfade);
+        let saved = s.api(&admin, "PUT", &path, station).ok();
+        assert_eq!(saved["settings"]["beat_match"], on);
+    };
+    let queue = || {
+        let path = format!("/stations/{id}/queue?count=30");
+        s.api(&admin, "GET", &path, Value::Null).ok().as_array().unwrap().clone()
+    };
+    let matched = |songs: &[Value]| songs.iter().filter(|x| x["beat_match"] == true).count();
+
+    save(false, 3.0);
+    assert_eq!(matched(&queue()), 0);
+    save(true, 1.0);
+    assert_eq!(matched(&queue()), 0, "too short for a bar");
+    save(true, 3.0);
+    let songs = queue();
+    for pair in songs.windows(2) {
+        let fits =
+            !pair.iter().any(|x| odd.contains(&x["track"])) || pair[0]["track"] == pair[1]["track"];
+        assert_eq!(pair[1]["beat_match"], fits, "{pair:?}");
+    }
+    assert!(matched(&songs) > 3, "{songs:?}");
+
+    // Somebody corrects the calm one.
+    let calm = songs.iter().find(|x| x["track"] == odd[1]).expect("in the queue");
+    assert_eq!(calm["energy"], 3.0);
+    let path = format!("/tracks/{}/rhythm", odd[1]);
+    let set = |energy: Value| s.api(&admin, "PUT", &path, json!({ "energy": energy }));
+    for energy in [0.9, 10.1] {
+        assert_eq!(set(json!(energy)).status, 422);
+    }
+    let saved = set(json!(7.5)).ok()["energy"].clone();
+    let expected = json!({ "value": 7.5, "manual": 7.5, "auto": 3.0, "start": 6.5, "end": 7.0 });
+    assert_eq!(saved, expected);
+    let songs = queue();
+    let after = |x: &Value| x["track"] == odd[1];
+    let pairs: Vec<_> = songs.windows(2).filter(|w| after(&w[1])).collect();
+    assert!(pairs.iter().any(|w| w[1]["beat_match"] == true), "{pairs:?}");
 }

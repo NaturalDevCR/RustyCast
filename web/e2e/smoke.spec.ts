@@ -97,7 +97,7 @@ test('songs are found by tempo and key', async () => {
   await page.getByLabel('Search by title').fill('')
   await button(/^Tone 262/).dblclick()
   const dialog = page.getByRole('dialog')
-  const save = dialog.getByRole('button', { name: 'Save tempo and key' })
+  const save = dialog.getByRole('button', { name: 'Save values' })
   const half = dialog.getByRole('button', { name: 'Half the tempo' })
   const twice = dialog.getByRole('button', { name: 'Twice the tempo' })
   const key = dialog.getByRole('combobox', { name: 'Key' })
@@ -107,8 +107,10 @@ test('songs are found by tempo and key', async () => {
   await expect(save).toBeEnabled()
   await twice.click()
   await key.selectOption('8A')
+  await dialog.getByRole('spinbutton', { name: 'Energy' }).fill('8.4')
   await save.click()
-  await expect(dialog.getByText('Corrected by hand')).toHaveCount(2)
+  await expect(dialog.getByText('Corrected by hand')).toHaveCount(3)
+  await expect(dialog.getByText('Corrected by hand, begins with 8.4, ends with 8.4')).toBeVisible()
   await expect(save).toBeDisabled()
   for (const [there, back] of [
     [half, twice],
@@ -153,7 +155,7 @@ test('songs are found by tempo and key', async () => {
   await button(/^Tone 262/).dblclick()
   // The cue points have a button of the same name.
   await dialog
-    .getByRole('form', { name: 'Tempo and key' })
+    .getByRole('form', { name: 'Tempo, key and energy' })
     .getByRole('button', { name: 'Back to automatic' })
     .click()
   await expect(dialog.getByText('Not detected')).toHaveCount(2)
@@ -210,10 +212,10 @@ test('a tempo that nobody touched is not sent as a correction', async () => {
   const saveKey = async (key: string) => {
     await dialog.getByRole('combobox', { name: 'Key' }).selectOption(key)
     const sent = page.waitForRequest((r) => r.url().endsWith(`/tracks/${id}/rhythm`))
-    await dialog.getByRole('button', { name: 'Save tempo and key' }).click()
+    await dialog.getByRole('button', { name: 'Save values' }).click()
     return (await sent).postDataJSON()
   }
-  expect(await saveKey('5A')).toEqual({ bpm: null, key: '5A' })
+  expect(await saveKey('5A')).toEqual({ bpm: null, key: '5A', energy: null })
 
   // The song changes meanwhile, and another part of the dialog brings the news.
   await page.request.put(`/api/v1/tracks/${id}/rhythm`, {
@@ -223,11 +225,11 @@ test('a tempo that nobody touched is not sent as a correction', async () => {
   await dialog.getByRole('slider', { name: 'Start' }).press('Shift+ArrowRight')
   await dialog.getByRole('button', { name: 'Save cue points' }).click()
   await expect(dialog.getByLabel('BPM')).toHaveValue('117.35')
-  expect(await saveKey('6A')).toEqual({ bpm: 117.35, key: '6A' })
+  expect(await saveKey('6A')).toEqual({ bpm: 117.35, key: '6A', energy: null })
 
   // The cue points have a button of the same name.
   await dialog
-    .getByRole('form', { name: 'Tempo and key' })
+    .getByRole('form', { name: 'Tempo, key and energy' })
     .getByRole('button', { name: 'Back to automatic' })
     .click()
   await expect(dialog.getByText('Not detected')).toHaveCount(2)
@@ -484,32 +486,60 @@ test('bands of the equalizer can be dynamic, and a playlist has its own sound', 
 
 test('the auto-DJ mixes by tempo and key', async () => {
   await go('Settings')
-  const mix = page.getByRole('checkbox', { name: /^Mix by tempo and key/ })
+  const mix = page.getByRole('checkbox', { name: /^Mix by tempo, key and energy/ })
   const tempo = page.getByRole('slider', { name: /^Tempo difference/ })
   await expect(mix).not.toBeChecked()
   await expect(tempo).toHaveCount(0)
   await mix.check()
   await tempo.fill('8')
+  const beats = page.getByRole('checkbox', { name: /^Match beats/ })
+  await expect(beats).not.toBeChecked()
+  await beats.check()
+  await expect(page.getByText('hardly time to match')).toHaveCount(0)
+  await page.getByRole('slider', { name: /^Crossfade/ }).fill('2')
+  await expect(page.getByText('hardly time to match')).toBeVisible()
+  await page.getByRole('slider', { name: /^Crossfade/ }).fill('4')
   await expect(page.getByText('Tempo difference: 8 %')).toBeVisible()
   await button('Save').click()
   await expect(button('Save')).toHaveCount(0)
   await page.reload()
   await expect(mix).toBeChecked()
   await expect(tempo).toHaveValue('8')
+  await expect(beats).toBeChecked()
 
   // Up next says what fits together.
   const { tracks } = await (await page.request.get('/api/v1/tracks?search=concert')).json()
   expect(tracks[0].title).toBe('Concert pitch')
-  const correct = async (data: { bpm?: number; key?: string }) => {
+  const correct = async (data: { bpm?: number; key?: string; energy?: number }) => {
     const path = `/api/v1/tracks/${tracks[0].id}/rhythm`
     const answer = await page.request.put(path, { headers: { 'X-RustyCast': '1' }, data })
     expect(answer.ok()).toBe(true)
   }
-  await correct({ bpm: 123.6, key: '8A' })
+  await correct({ bpm: 123.6, key: '8A', energy: 6.8 })
   await go('On air')
   const song = page.locator('ol > li', { hasText: 'Concert pitch' }).first()
   await expect(song.getByTitle('BPM')).toHaveText('124')
   await expect(song.getByTitle('A minor')).toHaveText('8A')
+  await expect(song.getByTitle('Energy')).toHaveText('E7')
+  // The songs of this test have no beats, so the answer is changed.
+  await page.route('**/api/v1/stations/*/queue*', async (route) => {
+    const answer = await route.fetch()
+    const songs = await answer.json()
+    await route.fulfill({
+      response: answer,
+      json: songs.map((x: object, i: number) => ({ ...x, beat_match: i === 1 })),
+    })
+  })
+  await page.reload()
+  const signs = page.locator('ol > li').getByTitle('Comes in with matched beats')
+  await expect(signs).toHaveCount(1)
+  await expect(
+    page
+      .locator('ol > li')
+      .nth(1)
+      .getByTitle(/matched beats/),
+  ).toBeVisible()
+  await page.unroute('**/api/v1/stations/*/queue*')
   await correct({})
 })
 

@@ -1,4 +1,4 @@
-use rustycast_media::{Anchor, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};
+use rustycast_media::{Anchor, Energy, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};
 use rustycast_scheduler::{Mix, Relaxed, Source};
 use rustycast_store::*;
 
@@ -409,6 +409,10 @@ mod downloads {
             "bpm_confidence",
             "key_confidence",
             "rhythm",
+            "energy",
+            "auto_energy",
+            "auto_energy_start",
+            "auto_energy_end",
         ] {
             old.execute(&format!("ALTER TABLE track DROP COLUMN {column}"), []).unwrap();
         }
@@ -724,6 +728,7 @@ fn rhythm(bpm: f64, code: &str) -> Rhythm {
         key_confidence: 0.01,
         grid: Grid::new(vec![Anchor { time: 0.5, bpm: bpm as f32 }]),
         bar_confidence: 0.9,
+        energy: None,
     }
 }
 
@@ -752,7 +757,7 @@ fn corrections_win_over_tags_and_tags_over_the_analysis() {
     assert!(!s.track(id).unwrap().key.doubtful, "only what was detected can be doubtful");
 
     // Each value on its own
-    s.set_rhythm(id, Some(62.0), None).unwrap();
+    s.set_rhythm(id, Some(62.0), None, None).unwrap();
     let manual = Some(ValueSource::Manual);
     assert_eq!(values(), (Some(62.0), manual, key("9A"), tag));
 
@@ -763,7 +768,7 @@ fn corrections_win_over_tags_and_tags_over_the_analysis() {
     s.save_file(&f).unwrap();
     s.move_track(id, "b.mp3").unwrap();
     assert_eq!(values().0, Some(62.0));
-    s.set_rhythm(id, None, None).unwrap();
+    s.set_rhythm(id, None, None, None).unwrap();
     assert_eq!(values(), (Some(123.97), found, key("9A"), tag));
 }
 
@@ -853,7 +858,7 @@ fn a_database_of_version_5_keeps_its_songs() {
     let (id, _) = s.next_without_rhythm(&[]).unwrap().unwrap();
     let t = s.track(id).unwrap();
     assert_eq!((t.manual.cue_in, t.tempo.value, t.key.value), (Some(3.0), None, None));
-    assert_eq!(RHYTHM_VERSION, 1);
+    assert_eq!((RHYTHM_VERSION, t.energy), (2, TrackEnergy::default()));
 }
 
 #[test]
@@ -1055,15 +1060,103 @@ fn the_auto_dj_learns_tempo_and_key() {
     let found = AnalysisResult { rhythm: rhythm(124.0, "8A"), ..analysis(1) };
     s.save_analysis(id, &f.path, &found).unwrap();
     assert_eq!(mix(), (Some(124.0), key("8A").map(MusicalKey::index)));
-    s.set_rhythm(id, Some(62.0), key("9B")).unwrap();
+    s.set_rhythm(id, Some(62.0), key("9B"), None).unwrap();
     assert_eq!(mix(), (Some(62.0), key("9B").map(MusicalKey::index)));
+}
+
+#[test]
+fn only_reliable_beats_are_matched() {
+    let (_dir, s) = store();
+    let f = file("a.mp3", "A", "a");
+    let id = s.save_file(&f).unwrap();
+    let beats = || s.beats(&s.track(id).unwrap()).unwrap();
+    assert_eq!(beats(), None, "not analyzed");
+    let save = |rhythm| {
+        s.save_analysis(id, &f.path, &AnalysisResult { rhythm, ..analysis(1) }).unwrap();
+    };
+    let found = rhythm(124.0, "8A");
+    save(found.clone());
+    assert_eq!(beats(), Some(TrackBeats { grid: found.grid.clone(), bars: true }));
+    save(Rhythm { bar_confidence: 0.0, ..found.clone() });
+    assert!(!beats().unwrap().bars);
+
+    // Somebody says the tempo is another one, or half of what was found.
+    s.set_rhythm(id, Some(100.0), None, None).unwrap();
+    assert_eq!(beats(), None);
+    s.set_rhythm(id, Some(62.0), None, None).unwrap();
+    assert!(beats().is_some());
+    // The confirmation counts more than the doubt.
+    save(Rhythm { bpm_confidence: 0.1, ..found.clone() });
+    assert!(beats().is_some());
+    s.set_rhythm(id, None, None, None).unwrap();
+    assert_eq!(beats(), None);
+    save(Rhythm { grid: Grid::default(), ..found });
+    assert_eq!(beats(), None);
+}
+
+#[test]
+fn a_corrected_energy_moves_both_ends() {
+    let (_dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "P", &PlaylistSettings::default()).unwrap().id;
+    let ids = ["a", "b", "c"].map(|n| s.save_file(&file(&format!("{n}.mp3"), "A", n)).unwrap());
+    let found = |whole, start, end| Rhythm {
+        energy: Some(Energy { whole, start, end }),
+        ..Rhythm::default()
+    };
+    let save = |id: i64, name: &str, rhythm| {
+        s.save_analysis(id, name, &AnalysisResult { rhythm, ..analysis(id as u8) }).unwrap();
+    };
+    save(ids[0], "a.mp3", found(6.0, 2.5, 7.2));
+    save(ids[1], "b.mp3", found(8.0, 8.0, 8.0));
+    save(ids[2], "c.mp3", Rhythm::default());
+    s.add_playlist_tracks(p, &ids).unwrap();
+    let energy = |id| {
+        let e = s.track(id).unwrap().energy;
+        let mix = s.facts(id).unwrap().mix;
+        assert_eq!((e.start, e.end), (mix.energy_start, mix.energy_end));
+        let all = s.candidates(p).unwrap();
+        assert_eq!(all.iter().find(|c| c.id == id).unwrap().mix, mix);
+        (e.value, e.start, e.end)
+    };
+    assert_eq!(energy(ids[0]), (Some(6.0), Some(2.5), Some(7.2)));
+    assert_eq!(energy(ids[2]), (None, None, None));
+
+    s.set_rhythm(ids[0], None, None, Some(4.0)).unwrap();
+    assert_eq!(energy(ids[0]), (Some(4.0), Some(1.0), Some(5.2)));
+    // A later analysis does not touch it.
+    save(ids[0], "a.mp3", found(5.0, 3.0, 5.0));
+    assert_eq!(energy(ids[0]), (Some(4.0), Some(2.0), Some(4.0)));
+    s.set_rhythm(ids[2], None, None, Some(9.0)).unwrap();
+    assert_eq!(energy(ids[2]), (Some(9.0), Some(9.0), Some(9.0)));
+
+    let sorted = |descending| {
+        let q = TrackQuery { sort: TrackSort::Energy, descending, ..Default::default() };
+        s.tracks(&q).unwrap().0.iter().map(|t| t.id).collect::<Vec<_>>()
+    };
+    s.set_rhythm(ids[2], None, None, None).unwrap();
+    assert_eq!(sorted(false), [ids[0], ids[1], ids[2]]);
+    assert_eq!(sorted(true), [ids[1], ids[0], ids[2]], "unknown ones come last");
+}
+
+#[test]
+fn the_auto_dj_and_the_mixer_agree_about_energy() {
+    for (a, b) in (10..=100i32).flat_map(|a| (10..=100).map(move |b| (a, b))) {
+        let (end, start) = (a as f32 / 10.0, b as f32 / 10.0);
+        let before = Mix { energy_end: Some(end), ..Mix::default() };
+        let next = Mix { energy_start: Some(start), ..Mix::default() };
+        let edges = |start, end| Energy { whole: 5.0, start, end };
+        let fits = (a - b).abs() <= 20;
+        assert_eq!(before.energy_fits(&next), fits, "{end} {start}");
+        assert_eq!(edges(start, 1.0).follows(&edges(1.0, end)), fits, "{end} {start}");
+    }
 }
 
 #[test]
 fn the_auto_dj_and_the_library_agree_about_keys() {
     let all = || (0..24).map(|i| MusicalKey::from_index(i).unwrap());
     for (a, b) in all().flat_map(|a| all().map(move |b| (a, b))) {
-        let mix = |k: MusicalKey| Mix { bpm: None, key: Some(k.index()) };
+        let mix = |k: MusicalKey| Mix { key: Some(k.index()), ..Mix::default() };
         assert_eq!(mix(a).key_fits(&mix(b)), a.compatible().contains(&b), "{a:?} {b:?}");
     }
 }
@@ -1072,6 +1165,7 @@ fn the_auto_dj_and_the_library_agree_about_keys() {
 fn stations_from_before_do_not_care_about_the_tempo() {
     let settings: StationSettings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.harmonic, Harmonic { enabled: false, tempo_percent: 6.0 });
+    assert!(!settings.beat_match);
 }
 
 fn rules(json: &str) -> Vec<TrackRule> {
@@ -1144,9 +1238,9 @@ fn rules_follow_corrections_and_know_what_is_not_analyzed() {
     s.set_playlist_rules(p, &fast).unwrap();
     assert!(ids(&s, p).is_empty());
     assert_eq!(s.preview_rules(p, &fast).unwrap().waiting, 1);
-    s.set_rhythm(a, Some(124.0), key("9A")).unwrap();
+    s.set_rhythm(a, Some(124.0), key("9A"), None).unwrap();
     assert_eq!(ids(&s, p), [a]);
-    s.set_rhythm(a, Some(130.0), key("9A")).unwrap();
+    s.set_rhythm(a, Some(130.0), key("9A"), None).unwrap();
     assert!(ids(&s, p).is_empty());
 }
 
@@ -1276,7 +1370,7 @@ fn rules_stay_fast_in_large_libraries() {
         };
         let id = s.save_file(&f).unwrap();
         if i % 100 == 0 {
-            s.set_rhythm(id, Some(124.0), key("8A")).unwrap();
+            s.set_rhythm(id, Some(124.0), key("8A"), None).unwrap();
         }
     }
     s.set_playlist_rules(
@@ -1308,6 +1402,10 @@ fn a_database_of_version_8_gets_rules() {
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
         "ALTER TABLE playlist DROP COLUMN rules;
+         ALTER TABLE track DROP COLUMN energy;
+         ALTER TABLE track DROP COLUMN auto_energy;
+         ALTER TABLE track DROP COLUMN auto_energy_start;
+         ALTER TABLE track DROP COLUMN auto_energy_end;
          INSERT INTO station (slug, name, settings, dsp, access, created_at)
          VALUES ('a', 'A', '{}', '{}', '{}', 0);
          INSERT INTO playlist (station, name, settings) VALUES (1, 'P', '{}');

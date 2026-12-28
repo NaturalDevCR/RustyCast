@@ -18,7 +18,7 @@ pub use fingerprint::{FingerprintIndex, similarity};
 pub use key::MusicalKey;
 pub use levels::{Levels, measure};
 pub use rhythm::{
-    Anchor, Beat, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, RHYTHM_VERSION, Rhythm, detect_rhythm,
+    Anchor, Beat, DOUBTFUL_BPM, DOUBTFUL_KEY, Energy, Grid, RHYTHM_VERSION, Rhythm, detect_rhythm,
 };
 pub use sound::SoundInfo;
 pub use tags::{Artwork, TagEdit, TagError, Tags};

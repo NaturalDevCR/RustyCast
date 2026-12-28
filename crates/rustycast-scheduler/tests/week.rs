@@ -467,7 +467,10 @@ fn clockwheels_follow_the_mood() {
 fn analyzed(mut p: Playlist) -> Playlist {
     let tracks = p.tracks.iter().enumerate().map(|(i, c)| {
         let bpm = 80.0 + (i * 29 % 81) as f32;
-        Candidate { mix: Mix { bpm: Some(bpm), key: Some((i * 7 % 24) as u8) }, ..c.clone() }
+        Candidate {
+            mix: Mix { bpm: Some(bpm), key: Some((i * 7 % 24) as u8), ..Mix::default() },
+            ..c.clone()
+        }
     });
     p.tracks = tracks.collect();
     p
@@ -525,7 +528,7 @@ fn the_best_group_with_songs_is_used() {
         title: format!("{id}").into(),
         weight: 1,
         seconds: 200.0,
-        mix: Mix { bpm, key },
+        mix: Mix { bpm, key, ..Mix::default() },
     };
     // Key 14 is 8A. After that song, the others follow from the best to the worst.
     let songs = [
@@ -567,8 +570,58 @@ fn the_best_group_with_songs_is_used() {
 }
 
 #[test]
+fn a_step_in_energy_counts_more_than_the_tempo() {
+    let song = |id: i64, bpm: f32, energy: Option<(f32, f32)>| Candidate {
+        id,
+        artist: format!("{id}").into(),
+        title: format!("{id}").into(),
+        weight: 1,
+        seconds: 200.0,
+        mix: Mix {
+            bpm: Some(bpm),
+            key: Some(14),
+            energy_start: energy.map(|e| e.0),
+            energy_end: energy.map(|e| e.1),
+        },
+    };
+    let first = song(1, 101.0, Some((7.0, 8.0)));
+    let ballad = song(2, 103.0, Some((3.0, 8.0)));
+    let dance = song(3, 130.0, Some((8.0, 3.0)));
+    let unknown = song(4, 101.0, None);
+    let cases = [
+        (vec![ballad.clone(), dance.clone()], 3),
+        // Without data nothing speaks against it.
+        (vec![ballad.clone(), unknown], 4),
+        // If all of them are a step, the tempo decides again.
+        (vec![ballad, song(5, 130.0, Some((2.0, 2.0)))], 2),
+    ];
+    for (tracks, expected) in cases {
+        for seed in 0..20 {
+            let mut list = playlist(9, PlaylistKind::Rotation { weight: 1 }, 0, 1);
+            list.tracks = tracks.clone().into();
+            let mut inputs = Inputs::default();
+            let c = first.clone();
+            let track = TrackFacts {
+                id: c.id,
+                artist: c.artist,
+                title: c.title,
+                seconds: c.seconds,
+                mix: c.mix,
+            };
+            inputs.requests.push_back(Pick { id: 1, track });
+            let r = Rules { harmonic: Some(0.06), ..rules(vec![list]) };
+            let now = r.timezone.to_timestamp(monday()).unwrap();
+            let mut planner = Planner::new(State::new(seed, now), []);
+            planner.next(&r, &mut inputs, now).unwrap();
+            let next = planner.next(&r, &mut inputs, now + 200.seconds()).unwrap();
+            assert_eq!(next.track, expected);
+        }
+    }
+}
+
+#[test]
 fn tempo_and_key_fit() {
-    let mix = |bpm, key| Mix { bpm, key };
+    let mix = |bpm, key| Mix { bpm, key, ..Mix::default() };
     for (a, b, fits) in [
         (100.0, 106.0, true),
         (106.0, 100.0, true),

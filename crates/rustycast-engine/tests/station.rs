@@ -33,6 +33,7 @@ fn config() -> StationConfig {
         hls: true,
         pcm: true,
         crossfade_secs: 2.0,
+        beat_match: false,
         dsp: DspSettings::default(),
         volume: 1.0,
     }

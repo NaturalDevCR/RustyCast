@@ -10,7 +10,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, Transaction, params};
-use rustycast_media::{MusicalKey, RHYTHM_VERSION};
+use rustycast_media::MusicalKey;
 use rustycast_scheduler::{artist_key, simplify};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -306,9 +306,9 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
             let waiting = c
                 .prepare_cached(&format!(
-                    "SELECT count(*) {from} AND (t.analysis = 'pending' OR t.rhythm < ?2)"
+                    "SELECT count(*) {from} AND (t.analysis = 'pending' OR t.rhythm = 0)"
                 ))?
-                .query_row(params![playlist, RHYTHM_VERSION], |r| r.get(0))?;
+                .query_row([playlist], |r| r.get(0))?;
             Ok(RulePreview { total, seconds, first, waiting })
         })
     }

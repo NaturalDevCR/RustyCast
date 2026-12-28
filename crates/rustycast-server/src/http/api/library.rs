@@ -238,11 +238,14 @@ struct RhythmEdit {
     bpm: Option<f64>,
     /// Camelot code, for example `8A`. `null` returns to the value of the file or the analysis.
     key: Option<String>,
+    /// From 1 (very calm) to 10. `null` returns to the value of the analysis.
+    #[schema(minimum = 1, maximum = 10)]
+    energy: Option<f32>,
 }
 
-/// Correct tempo and key by hand. The file stays as it is.
+/// Correct tempo, key and energy by hand. The file stays as it is.
 ///
-/// Both values are replaced: a field that is missing means the same as `null`.
+/// All values are replaced: a field that is missing means the same as `null`.
 #[utoipa::path(put, path = "/tracks/{track}/rhythm", tag = "library", params(("track" = i64, Path)),
     responses((status = OK, body = Track)))]
 async fn set_rhythm(
@@ -257,7 +260,11 @@ async fn set_rhythm(
         }
         let bpm = body.bpm.map(|bpm| (bpm * 100.0).round() / 100.0);
         let key = body.key.as_deref().map(parse_key).transpose()?;
-        a.store.set_rhythm(id, bpm, key)?;
+        if body.energy.is_some_and(|energy| !(1.0..=10.0).contains(&energy)) {
+            return Err(ApiError::invalid("the energy must be between 1 and 10"));
+        }
+        let energy = body.energy.map(|energy| (energy * 10.0).round() / 10.0);
+        a.store.set_rhythm(id, bpm, key, energy)?;
         Ok(Json(a.store.track(id)?))
     })
     .await

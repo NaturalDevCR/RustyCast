@@ -261,3 +261,48 @@ fn recordings_are_measured_over_time() {
     let silent = write(dir.path(), "b.wav", &silence(3.0));
     assert_eq!(measure(&silent, || false, |_| {}).unwrap().lufs, None);
 }
+
+/// Kick, snare and hats over chords at 120 BPM.
+fn band(secs: f32) -> Vec<f32> {
+    let mut seed = 77u32;
+    let chords = chords(&[[0, 3, 7], [5, 8, 12]], secs);
+    let play = |(i, chord): (usize, f32)| {
+        let t = i as f32 / RATE as f32;
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = seed as i32 as f32 / i32::MAX as f32;
+        let kick = 0.4 * (-12.0 * (t % 0.5)).exp() * (2.0 * PI * 60.0 * t).sin();
+        let snare = 0.25 * (-15.0 * ((t + 0.5) % 1.0)).exp() * noise;
+        let hats = 0.12 * (-25.0 * (t % 0.125)).exp() * noise;
+        chord * 0.5 + kick + snare + hats
+    };
+    chords.into_iter().enumerate().map(play).collect()
+}
+
+#[test]
+fn a_band_has_more_energy_than_long_chords() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = chords(&[[0, 3, 7], [5, 8, 12]], 40.0);
+    let quiet: Vec<f32> = calm.iter().map(|x| x * 0.3).collect();
+    let beat = band(40.0);
+    let energy = |name: &str, audio: &[f32]| rhythm(&write(dir.path(), name, audio)).energy;
+
+    let (soft, hard) = (energy("a.wav", &calm).unwrap(), energy("b.wav", &beat).unwrap());
+    assert!(hard.whole > soft.whole + 2.5, "{soft:?} {hard:?}");
+    for e in [soft, hard] {
+        let all = [e.whole, e.start, e.end];
+        assert!(all.iter().all(|v| (1.0..=10.0).contains(v) && (v - e.whole).abs() < 0.5), "{e:?}");
+    }
+
+    // The station plays every song at the same loudness.
+    let turned_down: Vec<f32> = beat.iter().map(|x| x * 0.2).collect();
+    let same = energy("c.wav", &turned_down).unwrap();
+    assert!((same.whole - hard.whole).abs() < 0.3, "{same:?} {hard:?}");
+
+    // Silence around the song and a soft beginning.
+    let grows = [silence(5.0), quiet, beat, silence(5.0)].concat();
+    let e = energy("d.wav", &grows).unwrap();
+    assert!(e.start < e.end - 2.5, "{e:?}");
+    assert!(e.start <= e.whole && e.whole <= e.end, "{e:?}");
+    assert_eq!(energy("e.wav", &silence(40.0)), None);
+    assert_eq!(energy("f.wav", &drums(120.0, 0.0, 20.0)), None);
+}

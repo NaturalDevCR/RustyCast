@@ -1992,8 +1992,8 @@ export interface paths {
         };
         get?: never;
         /**
-         * Correct tempo and key by hand. The file stays as it is.
-         * @description Both values are replaced: a field that is missing means the same as `null`.
+         * Correct tempo, key and energy by hand. The file stays as it is.
+         * @description All values are replaced: a field that is missing means the same as `null`.
          */
         put: operations["library_set_rhythm"];
         post?: never;
@@ -4138,6 +4138,11 @@ export interface components {
              * @description Beats per minute. `null` returns to the value of the file or the analysis.
              */
             bpm?: number | null;
+            /**
+             * Format: float
+             * @description From 1 (very calm) to 10. `null` returns to the value of the analysis.
+             */
+            energy?: number | null;
             /** @description Camelot code, for example `8A`. `null` returns to the value of the file or the analysis. */
             key?: string | null;
         };
@@ -4671,6 +4676,11 @@ export interface components {
         /** @description Settings of a station that a manager may change. */
         StationSettings: {
             /**
+             * @description Match the beats of two songs while one fades into the other, if they fit together.
+             * @default false
+             */
+            beat_match: boolean;
+            /**
              * @description Silent hours.
              * @default []
              */
@@ -4907,6 +4917,7 @@ export interface components {
             auto: components["schemas"]["CuePoints"];
             /** Format: double */
             duration?: number | null;
+            energy: components["schemas"]["TrackEnergy"];
             error?: string | null;
             /**
              * Format: float
@@ -4936,6 +4947,28 @@ export interface components {
             true_peak?: number | null;
             /** Format: int32 */
             year?: number | null;
+        };
+        /** @description How energetic a song is, from 1 (very calm) to 10. */
+        TrackEnergy: {
+            /** Format: float */
+            auto?: number | null;
+            /**
+             * Format: float
+             * @description The last 20 seconds before the song dies away.
+             */
+            end?: number | null;
+            /** Format: float */
+            manual?: number | null;
+            /**
+             * Format: float
+             * @description The first 20 seconds. A correction by hand moves both ends as well.
+             */
+            start?: number | null;
+            /**
+             * Format: float
+             * @description The one that counts: `manual`, else `auto`.
+             */
+            value?: number | null;
         };
         /** @enum {string} */
         TrackFilter: "all" | "unassigned" | "problems" | "trash";
@@ -5019,7 +5052,7 @@ export interface components {
             type: "added";
         };
         /** @enum {string} */
-        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key";
+        TrackSort: "title" | "artist" | "album" | "path" | "added" | "duration" | "tempo" | "key" | "energy";
         /** @description A genre or an artist of the library. */
         TrackValue: {
             /** Format: int64 */
@@ -5039,8 +5072,15 @@ export interface components {
              * @description Expected start, in seconds since 1970.
              */
             at: number;
+            /** @description Its beats are going to match those of the song before. */
+            beat_match: boolean;
             /** Format: double */
             bpm?: number | null;
+            /**
+             * Format: float
+             * @description From 1 (very calm) to 10.
+             */
+            energy?: number | null;
             jingle: boolean;
             /** @description For example `8A`. */
             key?: string | null;

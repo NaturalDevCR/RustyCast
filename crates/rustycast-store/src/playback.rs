@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Row, params};
-use rustycast_scheduler::{Mix, Pick, Relaxed, Source, TrackFacts, artist_key, title_key};
+use rustycast_scheduler::{Pick, Relaxed, Source, TrackFacts, artist_key, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::db::{Json, Result, found};
-use crate::library::{BPM, KEY, PLAYABLE};
+use crate::library::{PLAYABLE, mix, mix_columns};
 use crate::{Store, StoreError, now};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -141,7 +141,7 @@ fn pick(r: &Row) -> rusqlite::Result<Pick> {
             artist: Arc::from(artist_key(r.get_ref(2)?.as_str()?)),
             title: Arc::from(title_key(r.get_ref(3)?.as_str()?)),
             seconds: r.get(4)?,
-            mix: Mix { bpm: r.get(5)?, key: r.get(6)? },
+            mix: mix(r)?,
         },
     })
 }
@@ -149,7 +149,8 @@ fn pick(r: &Row) -> rusqlite::Result<Pick> {
 fn facts() -> String {
     format!(
         "t.id, t.artist, t.title, coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0)
-             - coalesce(t.cue_in, t.auto_cue_in, 0.0), {BPM}, {KEY}"
+             - coalesce(t.cue_in, t.auto_cue_in, 0.0), {}",
+        mix_columns()
     )
 }
 

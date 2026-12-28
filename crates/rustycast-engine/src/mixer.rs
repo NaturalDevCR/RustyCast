@@ -1,14 +1,17 @@
 //! Joins tracks: preloads the next one, crossfades, skips and recovers from bad files.
 
 use std::f32::consts::FRAC_PI_2;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crate::beats::{beat_match, earliest};
 use crate::deck::Deck;
-use crate::{BLOCK_SAMPLES, TrackRequest, TrackSource, frames_to_secs, lock, secs_to_frames};
+use crate::{
+    BLOCK_SAMPLES, BeatMatch, TrackRequest, TrackSource, frames_to_secs, lock, secs_to_frames,
+};
 
 /// Audio kept in memory on top of the crossfade.
 const LOOKAHEAD_SECS: f64 = 4.0;
@@ -91,8 +94,28 @@ struct Leaving {
     reason: EndReason,
 }
 
+/// How songs follow each other. The panel can change it at any time.
+#[derive(Debug, Default)]
+pub(crate) struct Mixing {
+    /// Length of the crossfade in frames.
+    pub crossfade: AtomicU64,
+    /// Whether to match beats.
+    pub beats: AtomicBool,
+}
+
+impl Mixing {
+    fn crossfade(&self) -> u64 {
+        self.crossfade.load(Ordering::Relaxed)
+    }
+
+    fn beats(&self) -> bool {
+        self.beats.load(Ordering::Relaxed)
+    }
+}
+
 enum LoaderRequest {
-    Next,
+    /// Choose and open a track. It follows this one, whose speed is steady from a position on.
+    Next(Option<(Arc<TrackRequest>, f64)>),
     Dropped(TrackRequest),
     Failed(TrackRequest, String),
 }
@@ -101,7 +124,7 @@ pub(crate) struct Mixer {
     current: Option<Playing>,
     next: Option<Deck>,
     leaving: Vec<Leaving>,
-    crossfade: Arc<AtomicU64>,
+    mixing: Arc<Mixing>,
     /// True while the loader works on a request.
     loading: bool,
     /// Drop whatever the loader delivers for an outdated request.
@@ -117,10 +140,10 @@ pub(crate) struct Mixer {
 }
 
 impl Mixer {
-    pub fn new(source: Arc<Mutex<Box<dyn TrackSource>>>, crossfade: Arc<AtomicU64>) -> Self {
+    pub fn new(source: Arc<Mutex<Box<dyn TrackSource>>>, mixing: Arc<Mixing>) -> Self {
         let (to_loader, requests) = channel();
         let (sender, from_loader) = channel();
-        let shared = crossfade.clone();
+        let shared = mixing.clone();
         thread::Builder::new()
             .name("rc-loader".into())
             .spawn(move || load_tracks(&source, &shared, &requests, &sender))
@@ -129,7 +152,7 @@ impl Mixer {
             current: None,
             next: None,
             leaving: Vec::new(),
-            crossfade,
+            mixing,
             loading: false,
             discard: false,
             skip: false,
@@ -211,9 +234,20 @@ impl Mixer {
             return false;
         }
         let Some(playing) = &self.current else { return true };
-        let mix_soon =
-            playing.track.mix_at.is_some_and(|at| playing.deck.position() >= at - PRELOAD_SECS);
+        let matched = || earliest(&playing.track, frames_to_secs(self.mixing.crossfade()));
+        let mix_at = playing.track.mix_at;
+        let mix_at = if self.mixing.beats() { matched().or(mix_at) } else { mix_at };
+        let mix_soon = mix_at.is_some_and(|at| playing.deck.position() >= at - PRELOAD_SECS);
         self.skip || mix_soon || playing.deck.remaining().is_some()
+    }
+
+    /// Frames until the prepared track starts with matched beats, and how long both overlap.
+    /// `None` if it does not, or if it is too late.
+    fn match_in(&self) -> Option<(u64, u64)> {
+        let m = self.next.as_ref()?.beat_match?;
+        let wait = m.start - self.current.as_ref()?.deck.position();
+        // Half a frame is a matter of rounding.
+        (wait > -1e-5).then(|| (secs_to_frames(wait), secs_to_frames(m.secs)))
     }
 
     /// Decides whether the prepared track starts now, and how long the overlap lasts.
@@ -228,9 +262,13 @@ impl Mixer {
         if remaining == Some(0) {
             return Some((0, quick, EndReason::Finished));
         }
-        let crossfade = self.crossfade.load(Ordering::Relaxed);
+        let crossfade = self.mixing.crossfade();
         if crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
             return None;
+        }
+        // Too late for a match, the usual crossfade is left.
+        if let Some((wait, fade)) = self.match_in() {
+            return (wait == 0).then_some((fade, fade, EndReason::Finished));
         }
         if let Some(at) = playing.track.mix_at {
             let fade = crossfade.min(remaining.unwrap_or(u64::MAX));
@@ -250,8 +288,35 @@ impl Mixer {
         out.fill(0.0);
         self.receive();
         if self.wants_next() {
-            self.loading = self.to_loader.send(LoaderRequest::Next).is_ok();
+            let playing = self.current.as_ref();
+            let before = playing.map(|p| (p.track.clone(), p.deck.steady_from()));
+            self.loading = self.to_loader.send(LoaderRequest::Next(before)).is_ok();
         }
+        // Beats have to meet exactly, also in the middle of a block.
+        let wait = self.match_in().map_or(0, |(wait, _)| wait as usize * 2);
+        if !self.skip && (1..out.len()).contains(&wait) {
+            let (before, after) = out.split_at_mut(wait);
+            self.mix(before, events);
+            self.advance(events);
+            self.mix(after, events);
+        } else {
+            self.advance(events);
+            self.mix(out, events);
+        }
+
+        let over = self.current.as_ref().is_some_and(|p| p.deck.is_over());
+        if over && self.next.is_none() {
+            // Report the end right away instead of when something else is found.
+            self.leave(0, EndReason::Finished, events);
+        }
+        if self.current.is_none() && self.leaving.is_empty() && !self.silent {
+            self.silent = true;
+            events.push(MixerEvent::Silence);
+        }
+    }
+
+    /// Starts the prepared track if it is time.
+    fn advance(&mut self, events: &mut Vec<MixerEvent>) {
         if !self.paused
             && let Some((fade_out, fade_in, reason)) = self.transition()
         {
@@ -262,7 +327,10 @@ impl Mixer {
             self.current = Some(Playing { deck, track, fade_in: Fade::new(fade_in) });
             self.silent = false;
         }
+    }
 
+    /// Adds everything that is playing to `out`.
+    fn mix(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>) {
         for leaving in &mut self.leaving {
             let n = leaving.playing.deck.read(&mut self.scratch[..out.len()]);
             for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
@@ -303,23 +371,13 @@ impl Mixer {
             }
             self.leave(0, EndReason::Broken, events);
         }
-
-        let over = self.current.as_ref().is_some_and(|p| p.deck.is_over());
-        if over && self.next.is_none() {
-            // Report the end right away instead of when something else is found.
-            self.leave(0, EndReason::Finished, events);
-        }
-        if self.current.is_none() && self.leaving.is_empty() && !self.silent {
-            self.silent = true;
-            events.push(MixerEvent::Silence);
-        }
     }
 }
 
 /// Runs next to the audio thread, because choosing and opening a track can be slow.
 fn load_tracks(
     source: &Mutex<Box<dyn TrackSource>>,
-    crossfade: &AtomicU64,
+    mixing: &Mixing,
     requests: &Receiver<LoaderRequest>,
     decks: &Sender<Deck>,
 ) {
@@ -328,7 +386,7 @@ fn load_tracks(
         match request {
             LoaderRequest::Dropped(track) => lock(source).track_dropped(&track),
             LoaderRequest::Failed(track, reason) => lock(source).track_failed(&track, &reason),
-            LoaderRequest::Next => loop {
+            LoaderRequest::Next(before) => loop {
                 // Notices about dropped tracks come first: they influence the decision.
                 while let Ok(other) = requests.try_recv() {
                     match other {
@@ -336,7 +394,7 @@ fn load_tracks(
                         LoaderRequest::Failed(track, why) => {
                             lock(source).track_failed(&track, &why)
                         }
-                        LoaderRequest::Next => {}
+                        LoaderRequest::Next(_) => {}
                     }
                 }
                 let Some(track) = lock(source).next_track() else {
@@ -345,8 +403,12 @@ fn load_tracks(
                         false => return,
                     }
                 };
-                let overlap = frames_to_secs(crossfade.load(Ordering::Relaxed));
-                match open(track, overlap + LOOKAHEAD_SECS) {
+                let overlap = frames_to_secs(mixing.crossfade());
+                let matched =
+                    before.as_ref().filter(|_| mixing.beats()).and_then(|(before, steady)| {
+                        beat_match(before, &track, overlap).filter(|m| m.start >= *steady)
+                    });
+                match open(track, matched, overlap + LOOKAHEAD_SECS) {
                     Ok(deck) => {
                         failures = 0;
                         if decks.send(deck).is_err() {
@@ -382,14 +444,18 @@ fn wait(
     match requests.recv_timeout(time) {
         Ok(LoaderRequest::Dropped(track)) => lock(source).track_dropped(&track),
         Ok(LoaderRequest::Failed(track, reason)) => lock(source).track_failed(&track, &reason),
-        Ok(LoaderRequest::Next) | Err(RecvTimeoutError::Timeout) => {}
+        Ok(LoaderRequest::Next(_)) | Err(RecvTimeoutError::Timeout) => {}
         Err(RecvTimeoutError::Disconnected) => return false,
     }
     true
 }
 
-fn open(track: TrackRequest, lookahead_secs: f64) -> Result<Deck, Box<(TrackRequest, String)>> {
-    let deck = Deck::open(track, lookahead_secs);
+fn open(
+    track: TrackRequest,
+    beat_match: Option<BeatMatch>,
+    lookahead_secs: f64,
+) -> Result<Deck, Box<(TrackRequest, String)>> {
+    let deck = Deck::open(track, beat_match, lookahead_secs);
     let started = std::time::Instant::now();
     loop {
         if deck.is_ready() {
@@ -413,7 +479,10 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
+    use rustycast_media::{Grid, MusicalKey};
+
     use super::*;
+    use crate::Beats;
 
     /// A 48 kHz stereo WAV with a constant level, which makes gains directly visible.
     fn constant(dir: &Path, name: &str, level: f32, secs: f32) -> PathBuf {
@@ -465,8 +534,11 @@ mod tests {
         fn new(tracks: Vec<TrackRequest>, crossfade: f64) -> Self {
             let log = Arc::new(Mutex::default());
             let source: Box<dyn TrackSource> = Box::new(List(tracks, log.clone()));
-            let crossfade = Arc::new(AtomicU64::new(secs_to_frames(crossfade)));
-            let mixer = Mixer::new(Arc::new(Mutex::new(source)), crossfade);
+            let mixing = Arc::new(Mixing {
+                crossfade: AtomicU64::new(secs_to_frames(crossfade)),
+                beats: AtomicBool::new(true),
+            });
+            let mixer = Mixer::new(Arc::new(Mutex::new(source)), mixing);
             Self { mixer, audio: Vec::new(), events: Vec::new(), log }
         }
 
@@ -483,8 +555,7 @@ mod tests {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(5) {
                     self.mixer.receive();
-                    let full = self.mixer.crossfade.load(Ordering::Relaxed)
-                        + secs_to_frames(LOOKAHEAD_SECS);
+                    let full = self.mixer.mixing.crossfade() + secs_to_frames(LOOKAHEAD_SECS);
                     let filling =
                         |p: &Playing| p.deck.buffered() < full && p.deck.remaining().is_none();
                     let loading = self.mixer.loading && !lock(&self.log).exhausted;
@@ -652,6 +723,193 @@ mod tests {
         rig.mixer.resume();
         rig.run(1.0);
         assert!(rig.level(5.9) > 0.29);
+    }
+
+    /// A click on every beat. `level` tells songs apart.
+    fn clicks(dir: &Path, name: &str, bpm: f64, level: f32, secs: f64) -> TrackRequest {
+        let path = constant(dir, name, 0.0, secs as f32);
+        let mut wav = std::fs::read(&path).unwrap();
+        let mut beat = 0.25;
+        while beat < secs - 0.01 {
+            let at = 44 + (beat * 48_000.0f64).round() as usize * 4;
+            wav[at..at + 48 * 4].fill(0);
+            for sample in wav[at..at + 48 * 4].chunks_exact_mut(2) {
+                sample.copy_from_slice(&((level * 32768.0) as i16).to_le_bytes());
+            }
+            beat += 60.0 / bpm;
+        }
+        std::fs::write(&path, wav).unwrap();
+        TrackRequest {
+            cue_out: Some(secs),
+            mix_at: Some(secs - 0.3),
+            beats: Some(Beats {
+                grid: Grid::steady(bpm as f32, 0.25),
+                bars: true,
+                key: MusicalKey::parse("8A").unwrap(),
+                energy: None,
+                mix_at: None,
+            }),
+            ..track(0, path)
+        }
+    }
+
+    impl Rig {
+        /// Times when a click begins.
+        fn clicks(&self) -> Vec<f64> {
+            let left: Vec<f32> = self.audio.iter().step_by(2).copied().collect();
+            let mut found: Vec<f64> = Vec::new();
+            for (i, _) in left.windows(2).enumerate().filter(|(_, w)| w[1] - w[0] > 0.02) {
+                let at = (i + 1) as f64 / 48_000.0;
+                if found.last().is_none_or(|last| at - last > 0.0015) {
+                    found.push(at);
+                }
+            }
+            found
+        }
+    }
+
+    #[test]
+    fn beats_meet_during_the_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        for bpm in [116.0, 123.0, 126.5] {
+            let mut a = clicks(dir.path(), "a.wav", 120.0, 0.5, 30.1);
+            let mut b = clicks(dir.path(), "b.wav", bpm, 0.4, 60.0);
+            (a.id, b.id) = (1, 2);
+            let mut rig = Rig::new(vec![a, b], 8.0);
+            rig.run(58.0);
+            let t0 = rig.onset();
+            let start = rig.started()[1].1 - t0;
+            assert!((start - 21.8).abs() < 1.1, "{bpm}: {start}");
+            // During the mix every click is on a beat of the first song.
+            let mix = |t: &f64| (start + 0.3..start + 7.5).contains(&(t - t0));
+            let clicks = rig.clicks();
+            let errors: Vec<f64> = clicks
+                .iter()
+                .filter(|t| mix(t))
+                .map(|t| ((t - t0 - 0.25) / 0.5 - ((t - t0 - 0.25) / 0.5).round()).abs() * 0.5)
+                .collect();
+            let worst = errors.iter().copied().fold(0.0, f64::max);
+            println!("{bpm}: {:.1} ms at worst, {} clicks", worst * 1000.0, errors.len());
+            assert!(errors.len() >= 14 && worst < 0.010, "{bpm}: {worst}");
+            // Afterwards the second song has its own tempo again.
+            let end: Vec<f64> = clicks.into_iter().filter(|t| t - t0 > start + 29.0).collect();
+            let period = (end[end.len() - 1] - end[0]) / (end.len() - 1) as f64;
+            assert!((period - 60.0 / bpm).abs() < 1e-4, "{bpm}: {period}");
+            // The position is the one in the file, not the time since the start.
+            let (_, position) = rig.mixer.current().unwrap();
+            let last = end[end.len() - 1];
+            let beat = (position - (rig.secs() - last) - 0.25) * bpm / 60.0;
+            assert!((beat - beat.round()).abs() < 0.03, "{bpm}: {beat}");
+        }
+    }
+
+    /// Drums and a bass that begin after `lead` seconds, as a file of 45 seconds.
+    fn band(dir: &Path, name: &str, bpm: f64, lead: f64) -> TrackRequest {
+        const TAU: f64 = std::f64::consts::TAU;
+        let path = constant(dir, name, 0.0, 45.0);
+        let mut wav = std::fs::read(&path).unwrap();
+        let beat = 60.0 / bpm;
+        let mut noise = 1u32;
+        for (i, frame) in wav[44..].chunks_exact_mut(4).enumerate() {
+            let t = i as f64 / 48_000.0 - lead;
+            if t < 0.0 {
+                continue;
+            }
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = noise as f64 / u32::MAX as f64 - 0.5;
+            let (number, since) = ((t / beat) as usize % 4, t % beat);
+            let half = t % (beat / 2.0);
+            let kick = if number.is_multiple_of(2) {
+                (TAU * (50.0 * since + 4.0 * (1.0 - (-since * 40.0).exp()))).sin()
+                    * (-since * 14.0).exp()
+            } else {
+                hiss * 1.2 * (-since * 20.0).exp()
+            };
+            let root = [55.0, 55.0, 43.65, 49.0][(t / beat / 4.0) as usize % 4];
+            let bass = (TAU * root * 2.0 * t).sin() * (-half * 5.0).exp() * 0.3;
+            let x = kick * 0.6 + bass + hiss * 0.3 * (-half * 90.0).exp();
+            let sample = ((x * 20_000.0) as i16).to_le_bytes();
+            frame.copy_from_slice(&[sample[0], sample[1], sample[0], sample[1]]);
+        }
+        std::fs::write(&path, wav).unwrap();
+        let found = rustycast_media::analyze(&path, || false).unwrap();
+        assert!((found.rhythm.bpm.unwrap() / bpm - 1.0).abs() < 0.01, "{:?}", found.rhythm.bpm);
+        TrackRequest {
+            cue_in: found.cue_in,
+            cue_out: Some(found.cue_out),
+            mix_at: Some(found.mix_at),
+            beats: Some(Beats {
+                grid: found.rhythm.grid,
+                bars: found.rhythm.bar_confidence > 0.0,
+                key: MusicalKey::parse("8A").unwrap(),
+                energy: None,
+                mix_at: None,
+            }),
+            ..track(0, path)
+        }
+    }
+
+    #[test]
+    fn detected_beats_are_exact_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        for (old, new) in [(120.0, 124.0), (98.0, 95.0), (128.0, 127.0)] {
+            let a = band(dir.path(), "a.wav", old, 0.7);
+            let b = band(dir.path(), "b.wav", new, 0.31);
+            let m = beat_match(&a, &b, 8.0).expect("they fit");
+            // Kicks of both songs, on the clock of the first.
+            let first = m.start + (0.31 - b.cue_in) / m.speed;
+            let error = |k: usize| {
+                let beat = (first + k as f64 * 60.0 / new / m.speed - 0.7) * old / 60.0;
+                (beat - beat.round()) * 60_000.0 / old
+            };
+            println!("{old} and {new}: {:.1} ms, {:.1} ms at the end", error(0), error(12));
+            assert!(error(0).abs() < 10.0 && error(12).abs() < 10.0);
+        }
+    }
+
+    #[test]
+    fn without_the_option_nothing_is_matched() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = clicks(dir.path(), "a.wav", 120.0, 0.5, 14.0);
+        let b = clicks(dir.path(), "b.wav", 123.0, 0.4, 20.0);
+        let mut rig = Rig::new(vec![a, b], 8.0);
+        rig.mixer.mixing.beats.store(false, Ordering::Relaxed);
+        rig.run(20.0);
+        let t0 = rig.onset();
+        assert!((rig.started()[1].1 - t0 - 13.7).abs() < 0.03, "{:?}", rig.started());
+        assert!(rig.mixer.current.as_ref().unwrap().deck.beat_match.is_none());
+    }
+
+    #[test]
+    fn a_song_that_comes_too_late_is_mixed_as_usual() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = clicks(dir.path(), "a.wav", 120.0, 0.5, 30.0);
+        let (b, c) = (
+            clicks(dir.path(), "b.wav", 122.0, 0.4, 30.0),
+            clicks(dir.path(), "c.wav", 122.0, 0.4, 30.0),
+        );
+        a.id = 1;
+        let mut rig = Rig::new(vec![a, b, c], 8.0);
+        rig.run(21.0);
+        let position = rig.mixer.current().unwrap().1;
+        let next = rig.mixer.next.as_ref().unwrap().beat_match.unwrap();
+        assert!(next.start > position && next.start < position + 2.0, "{next:?} {position}");
+        // Somebody changes the program just before, and the new choice misses its beat.
+        rig.mixer.next.as_mut().unwrap().beat_match = Some(BeatMatch { start: 1.0, ..next });
+        rig.run(12.0);
+        assert!((rig.started()[1].1 - rig.onset() - 29.7).abs() < 0.03, "{:?}", rig.started());
+    }
+
+    #[test]
+    fn skipping_does_not_wait_for_a_beat() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = clicks(dir.path(), "a.wav", 120.0, 0.5, 30.0);
+        let b = clicks(dir.path(), "b.wav", 122.0, 0.4, 30.0);
+        let mut rig = Rig::new(vec![a, b], 8.0);
+        rig.run(18.0);
+        rig.mixer.skip(false);
+        rig.run(0.5);
+        assert_eq!(rig.started().len(), 2);
     }
 
     #[test]

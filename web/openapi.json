@@ -5072,8 +5072,8 @@
         "tags": [
           "library"
         ],
-        "summary": "Correct tempo and key by hand. The file stays as it is.",
-        "description": "Both values are replaced: a field that is missing means the same as `null`.",
+        "summary": "Correct tempo, key and energy by hand. The file stays as it is.",
+        "description": "All values are replaced: a field that is missing means the same as `null`.",
         "operationId": "library_set_rhythm",
         "parameters": [
           {
@@ -10191,6 +10191,16 @@
             "maximum": 300,
             "minimum": 20
           },
+          "energy": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "From 1 (very calm) to 10. `null` returns to the value of the analysis.",
+            "maximum": 10,
+            "minimum": 1
+          },
           "key": {
             "type": [
               "string",
@@ -11505,6 +11515,11 @@
         "type": "object",
         "description": "Settings of a station that a manager may change.",
         "properties": {
+          "beat_match": {
+            "type": "boolean",
+            "description": "Match the beats of two songs while one fades into the other, if they fit together.",
+            "default": false
+          },
           "closed": {
             "type": "array",
             "items": {
@@ -12110,7 +12125,8 @@
           "manual",
           "gain_db",
           "tempo",
-          "key"
+          "key",
+          "energy"
         ],
         "properties": {
           "added_at": {
@@ -12136,6 +12152,9 @@
               "null"
             ],
             "format": "double"
+          },
+          "energy": {
+            "$ref": "#/components/schemas/TrackEnergy"
           },
           "error": {
             "type": [
@@ -12210,6 +12229,50 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "TrackEnergy": {
+        "type": "object",
+        "description": "How energetic a song is, from 1 (very calm) to 10.",
+        "properties": {
+          "auto": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "end": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "The last 20 seconds before the song dies away."
+          },
+          "manual": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "start": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "The first 20 seconds. A correction by hand moves both ends as well."
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "The one that counts: `manual`, else `auto`."
           }
         }
       },
@@ -12518,7 +12581,8 @@
           "added",
           "duration",
           "tempo",
-          "key"
+          "key",
+          "energy"
         ]
       },
       "TrackValue": {
@@ -12562,6 +12626,7 @@
           "title",
           "artist",
           "seconds",
+          "beat_match",
           "source",
           "playlist",
           "jingle",
@@ -12582,12 +12647,24 @@
             "format": "int64",
             "description": "Expected start, in seconds since 1970."
           },
+          "beat_match": {
+            "type": "boolean",
+            "description": "Its beats are going to match those of the song before."
+          },
           "bpm": {
             "type": [
               "number",
               "null"
             ],
             "format": "double"
+          },
+          "energy": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "From 1 (very calm) to 10."
           },
           "jingle": {
             "type": "boolean"
