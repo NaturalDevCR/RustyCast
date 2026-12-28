@@ -1,5 +1,5 @@
 use rustycast_media::{Anchor, Grid, MusicalKey, RHYTHM_VERSION, Rhythm};
-use rustycast_scheduler::{Relaxed, Source};
+use rustycast_scheduler::{Mix, Relaxed, Source};
 use rustycast_store::*;
 
 fn store() -> (tempfile::TempDir, Store) {
@@ -1027,6 +1027,51 @@ mod splits {
         s.replace_in_playlists(album, &[one, two, three]).unwrap();
         assert_eq!(order(first), [a, one, two, three, b]);
     }
+}
+
+#[test]
+fn the_auto_dj_learns_tempo_and_key() {
+    let (_dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "All", &PlaylistSettings::default()).unwrap().id;
+    let f = file("a.mp3", "A", "a");
+    let id = s.save_file(&f).unwrap();
+    s.add_playlist_tracks(p, &[id]).unwrap();
+    s.enqueue(st, id, false, "ana").unwrap();
+    let request = s.add_request(st, id, "device", "10.0.0.1", false).unwrap();
+    s.set_request_status(request.id, RequestStatus::Approved).unwrap();
+    let mix = || {
+        let all = [
+            s.candidates(p).unwrap()[0].mix,
+            s.queue(st).unwrap()[0].track.mix,
+            s.approved_requests(st).unwrap()[0].track.mix,
+            s.facts(id).unwrap().mix,
+        ];
+        assert!(all.iter().all(|m| *m == all[0]), "{all:?}");
+        (all[0].bpm, all[0].key)
+    };
+    s.save_analysis(id, &f.path, &analysis(1)).unwrap();
+    assert_eq!(mix(), (None, None));
+    let found = AnalysisResult { rhythm: rhythm(124.0, "8A"), ..analysis(1) };
+    s.save_analysis(id, &f.path, &found).unwrap();
+    assert_eq!(mix(), (Some(124.0), key("8A").map(MusicalKey::index)));
+    s.set_rhythm(id, Some(62.0), key("9B")).unwrap();
+    assert_eq!(mix(), (Some(62.0), key("9B").map(MusicalKey::index)));
+}
+
+#[test]
+fn the_auto_dj_and_the_library_agree_about_keys() {
+    let all = || (0..24).map(|i| MusicalKey::from_index(i).unwrap());
+    for (a, b) in all().flat_map(|a| all().map(move |b| (a, b))) {
+        let mix = |k: MusicalKey| Mix { bpm: None, key: Some(k.index()) };
+        assert_eq!(mix(a).key_fits(&mix(b)), a.compatible().contains(&b), "{a:?} {b:?}");
+    }
+}
+
+#[test]
+fn stations_from_before_do_not_care_about_the_tempo() {
+    let settings: StationSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(settings.harmonic, Harmonic { enabled: false, tempo_percent: 6.0 });
 }
 
 fn rules(json: &str) -> Vec<TrackRule> {

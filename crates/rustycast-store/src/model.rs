@@ -25,6 +25,7 @@ pub struct StationSettings {
     /// Silent hours.
     pub closed: Vec<Window>,
     pub separation: Separation,
+    pub harmonic: Harmonic,
     pub dsp_schedule: Vec<DspSlot>,
     pub requests: RequestSettings,
     /// Offer a page with a player.
@@ -44,10 +45,28 @@ impl Default for StationSettings {
             target_lufs: -16.0,
             closed: Vec::new(),
             separation: Separation::default(),
+            harmonic: Harmonic::default(),
             dsp_schedule: Vec::new(),
             requests: RequestSettings::default(),
             public_page: true,
         }
+    }
+}
+
+/// Prefer songs with a tempo and a key that fit the song before. Anti-repetition, hours and weights
+/// count more.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Harmonic {
+    pub enabled: bool,
+    /// How much the tempo may differ. Double and half the tempo fit as well.
+    #[schema(minimum = 2, maximum = 12)]
+    pub tempo_percent: f32,
+}
+
+impl Default for Harmonic {
+    fn default() -> Self {
+        Self { enabled: false, tempo_percent: 6.0 }
     }
 }
 
