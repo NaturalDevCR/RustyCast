@@ -66,7 +66,7 @@ If silence finds too many cuts, ask for a longer silence or a longer song. If it
 
 ## Analysis
 
-Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo and key. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.6 that only need tempo and key can be played meanwhile. Closing the page does not stop the analysis, and it goes on after a restart.
+Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, the library shows how many songs are ready, roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
 
 It uses a quarter of the processor cores, so that the stations are not disturbed. `RUSTYCAST_ANALYSIS_THREADS` sets another number, which helps with a large library.
 
@@ -81,9 +81,15 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 - Detection makes mistakes. Uncertain values have a question mark. The most common mistake is half or twice the tempo: open the song and use **÷2** or **×2**.
 - Corrections stay in RustyCast, and no new analysis replaces them. Your files are not changed. **Back to automatic** removes them.
 
+### Energy
+
+The same songs get a number for their energy, from 1 for very calm to 10. It comes from how many attacks a song has and how strong they are, from its treble, and from its level, with all songs at the same loudness. There is also a value for the first 20 seconds and one for the last 20, because a ballad may begin softly and end with the whole band. Open a song to see them.
+
+If you correct the energy of a song, its beginning and its end change by the same amount. The number is a help to compare songs and not an exact measure.
+
 ### Songs that fit together
 
-Turn on **Mix by tempo and key** in the settings of a station, under **Playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
+Turn on **Mix by tempo, key and energy** in the settings of a station, under **Playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
 
 Playlists, hours, clockwheels, moods and the rules against repetitions decide first which songs may play. Among those, the auto-DJ looks for songs in this order:
 
@@ -92,6 +98,8 @@ Playlists, hours, clockwheels, moods and the rules against repetitions decide fi
 3. with a key that mixes well
 4. any other song
 
+Songs that begin about as energetic as the last one ends come first, and among them this order counts. Up to 2.5 points of difference are fine. Only if there is no such song, the others are considered in the same order. A song without a value for its energy counts as one that fits.
+
 Within the first group that has songs, chance decides, and the weight of the songs in weighted playlists.
 
 - **Tempo difference** says what counts as similar, from 2 to 12 %. Half and twice the tempo fit, too: 70 goes with 140.
@@ -99,16 +107,17 @@ Within the first group that has songs, chance decides, and the weight of the son
 - Playlists in a fixed order, jingles, requests and songs from the queue play as before. The song after a request adapts to the request.
 - The more songs a playlist has, the better they fit. In a shuffled playlist every song still plays once before any is repeated, so the last ones of a round may not fit.
 
-**Up next** shows the tempo and key of the songs, except on narrow screens.
+**Up next** shows the tempo, key and energy of the songs, except on narrow screens.
 
 ### Matching beats
 
-Turn on **Match beats** in the same place, and songs that fit together are mixed like a DJ does. The new song comes in at the speed of the one before, beat on beat. After the mix it returns to its own speed within 20 seconds. Its pitch stays the same all the time. It is off at first, and it also works without **Mix by tempo and key**, for example for a playlist in a fixed order.
+Turn on **Match beats** in the same place, and songs that fit together are mixed like a DJ does. The new song comes in at the speed of the one before, beat on beat. After the mix it returns to its own speed within 20 seconds. Its pitch stays the same all the time. It is off at first, and it also works without **Mix by tempo, key and energy**, for example for a playlist in a fixed order.
 
 Beats are matched if all of this is true:
 
 - Both songs have a tempo without a question mark. If you corrected it, or the file has one in its tags, it must agree with the beats that were found, or be half or twice as fast.
 - Their keys mix well.
+- The new song begins about as energetic as the other one ends, with up to 2.5 points of difference.
 - The new song changes its speed by 6 % at most. Half and twice the tempo fit, too.
 - The tempo of both is steady during the mix.
 - The crossfade lasts at least one bar, about 2 seconds. 8 seconds or more sound best.
@@ -117,7 +126,7 @@ Otherwise the usual crossfade is used, as well as after a jingle or when you ski
 
 - The mix lasts as long as the crossfade, rounded to whole beats. If the bars of both songs are clear, they begin together.
 - It *ends* near the automatic mix point, so that both songs are still at full level. If you set a mix point by hand, the mix *begins* near it.
-- **Up next** has a sign next to songs that are going to come in with matched beats. Nearly identical numbers do not say that two songs have the same energy: a ballad can fit a dance song by tempo.
+- **Up next** has a sign next to songs that are going to come in with matched beats.
 
 ## Folders for single stations
 

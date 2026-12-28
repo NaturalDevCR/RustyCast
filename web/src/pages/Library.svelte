@@ -870,6 +870,7 @@
               {@render head('duration', t('duration'), 'text-right! max-sm:hidden')}
               {@render head('tempo', t('track.bpm'), 'text-right! max-md:hidden')}
               {@render head('key', t('track.key'), 'max-md:hidden')}
+              {@render head('energy', t('track.energy'), 'text-right! max-lg:hidden')}
               <th class="text-right! max-md:hidden">LUFS</th>
               {@render head('added', t('track.added'), 'max-2xl:hidden')}
               <th class="w-0"></th>
@@ -981,6 +982,9 @@
                   title={track.key.value ? keyName(track.key.value, lang.code) : undefined}
                 >
                   {@render detected(track.key.value ?? '–', track.key.doubtful)}
+                </td>
+                <td class="num text-right max-lg:hidden">
+                  {track.energy.value == null ? '–' : Math.round(track.energy.value)}
                 </td>
                 <td class="num text-right text-soft max-md:hidden">
                   {track.lufs?.toFixed(1) ?? '–'}

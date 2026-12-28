@@ -253,11 +253,15 @@
                 <span class="sr-only">{t('beat_match.next')}</span>
               </span>
             {/if}
-            {#if u.bpm != null || u.key}
+            {#if u.bpm != null || u.key || u.energy != null}
               <span class="num hint whitespace-nowrap max-sm:hidden">
                 {#if u.bpm != null}<span title={t('track.bpm')}>{Math.round(u.bpm)}</span>{/if}
                 {#if u.bpm != null && u.key}·{/if}
                 {#if u.key}<span title={keyName(u.key, lang.code)}>{u.key}</span>{/if}
+                {#if u.energy != null}
+                  {#if u.bpm != null || u.key}·{/if}
+                  <span title={t('track.energy')}>E{Math.round(u.energy)}</span>
+                {/if}
               </span>
             {/if}
             <span class="tag max-w-32 truncate max-sm:hidden">
