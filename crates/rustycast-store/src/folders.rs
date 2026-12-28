@@ -6,6 +6,7 @@ use rusqlite::params;
 
 use crate::Store;
 use crate::db::Result;
+use crate::library::{BPM, KEY};
 
 /// SQL that is true if track `t` belongs to a folder that `a` limits.
 const LIMITED: &str =
@@ -20,13 +21,16 @@ pub(crate) fn usable(stations: &str) -> String {
     )
 }
 
-/// SQL that is true if track `t` belongs to playlist `p`, listed or because of its folder.
+/// SQL that is true if track `t` belongs to playlist `p`: listed, or because of its folder or the
+/// rules.
 pub(crate) fn belongs() -> String {
     format!(
         "EXISTS (SELECT 1 FROM playlist o WHERE o.id = coalesce(p.source, p.id) AND (
             EXISTS (SELECT 1 FROM playlist_track l WHERE l.playlist = o.id AND l.track = t.id)
-            OR EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER}))
+            OR EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
+            OR {})
          AND {})",
+        accepted("o.rules"),
         usable("= o.station")
     )
 }
@@ -35,10 +39,19 @@ pub(crate) fn belongs() -> String {
 const IN_FOLDER: &str = "(f.folder = '' OR t.folder = f.folder
      OR substr(t.folder, 1, length(f.folder) + 1) = f.folder || '/')";
 
+/// SQL that is true if track `t` fulfils rules, given as an expression.
+pub(crate) fn accepted(rules: &str) -> String {
+    format!(
+        "({rules} != '[]' AND song_matches({rules}, {BPM}, {KEY}, t.genre, t.artist, t.year,
+            t.folder, t.added_at))"
+    )
+}
+
 /// Tracks of playlist `?1` with their position and weight.
 pub(crate) fn members() -> String {
     const OWNER: &str = "(SELECT coalesce(source, id) FROM playlist WHERE id = ?1)";
     let usable = usable("= o.station");
+    let accepted = accepted("o.rules");
     format!(
         "SELECT t.id, l.position, l.weight FROM playlist o
          JOIN playlist_track l ON l.playlist = o.id JOIN track t ON t.id = l.track
@@ -46,7 +59,8 @@ pub(crate) fn members() -> String {
          UNION ALL
          SELECT t.id, 1 << 40, 5 FROM playlist o JOIN track t
          WHERE o.id = {OWNER} AND {usable}
-         AND EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
+         AND (EXISTS (SELECT 1 FROM playlist_folder f WHERE f.playlist = o.id AND {IN_FOLDER})
+            OR {accepted})
          AND t.id NOT IN (SELECT track FROM playlist_track WHERE playlist = {OWNER})"
     )
 }

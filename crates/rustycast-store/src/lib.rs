@@ -21,6 +21,6 @@ pub use model::*;
 pub use page::*;
 pub use people::*;
 pub use playback::*;
-pub use rules::TrackRule;
+pub use rules::{RulePreview, TrackRule, TrackValue, ValueField};
 pub use splits::*;
 pub use watches::*;

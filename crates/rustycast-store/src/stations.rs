@@ -4,7 +4,7 @@ use rustycast_scheduler::{State, same_mood};
 
 use crate::db::{Json, Result, found, unique};
 use crate::folders::members;
-use crate::library::PLAYABLE;
+use crate::library::{PLAYABLE, SECONDS};
 use crate::*;
 
 fn station(r: &Row) -> rusqlite::Result<Station> {
@@ -44,7 +44,13 @@ fn release(t: &Transaction, which: &str, id: i64) -> Result<()> {
         ),
         [id],
     )?;
-    t.execute(&format!("UPDATE playlist SET source = NULL WHERE {which}"), [id])?;
+    t.execute(
+        &format!(
+            "UPDATE playlist SET rules = (SELECT o.rules FROM playlist o WHERE o.id = playlist.source),
+             source = NULL WHERE {which} AND source IS NOT NULL"
+        ),
+        [id],
+    )?;
     Ok(())
 }
 
@@ -57,12 +63,14 @@ fn playlist(c: &Connection, r: &Row) -> Result<Playlist> {
         .collect::<rusqlite::Result<_>>()?;
     let (tracks, seconds) = c
         .prepare_cached(&format!(
-            "SELECT count(*), coalesce(sum(coalesce(t.cue_out, t.auto_cue_out, t.duration)
-             - coalesce(t.cue_in, t.auto_cue_in, 0)), 0.0)
+            "SELECT count(*), coalesce(sum({SECONDS}), 0.0)
              FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}",
             members()
         ))?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rules: String = c
+        .prepare_cached("SELECT rules FROM playlist WHERE id = ?1")?
+        .query_row([source.unwrap_or(id)], |r| r.get(0))?;
     let source = c
         .prepare_cached("SELECT id, station, name FROM playlist WHERE id = ?1")?
         .query_row([source], link)
@@ -78,6 +86,8 @@ fn playlist(c: &Connection, r: &Row) -> Result<Playlist> {
         enabled: r.get("enabled")?,
         settings: r.get::<_, Json<_>>("settings")?.0,
         folders,
+        // Without readable rules, no track belongs to it because of them.
+        rules: serde_json::from_str(&rules).unwrap_or_default(),
         tracks,
         seconds,
         source,

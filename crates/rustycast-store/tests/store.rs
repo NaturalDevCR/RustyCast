@@ -395,7 +395,8 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;",
+            "ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
+             ALTER TABLE playlist DROP COLUMN rules;",
         )
         .unwrap();
         for column in [
@@ -1026,4 +1027,249 @@ mod splits {
         s.replace_in_playlists(album, &[one, two, three]).unwrap();
         assert_eq!(order(first), [a, one, two, three, b]);
     }
+}
+
+fn rules(json: &str) -> Vec<TrackRule> {
+    serde_json::from_str(json).unwrap()
+}
+
+/// A song that can play.
+fn song(s: &Store, f: FileInfo) -> i64 {
+    let id = s.save_file(&f).unwrap();
+    s.save_analysis(id, &f.path, &analysis(id as u8)).unwrap();
+    id
+}
+
+fn ids(s: &Store, playlist: i64) -> Vec<i64> {
+    let q = TrackQuery { playlist: Some(playlist), ..Default::default() };
+    let listed: Vec<i64> = s.tracks(&q).unwrap().0.iter().map(|t| t.id).collect();
+    let playing: Vec<i64> = s.candidates(playlist).unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(listed, playing);
+    assert_eq!(s.playlist(playlist).unwrap().tracks, playing.len() as i64);
+    listed
+}
+
+#[test]
+fn rules_feed_playlists() {
+    let (_dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "House", &PlaylistSettings::default()).unwrap().id;
+    let genre = |path: &str, genre: &str| FileInfo { genre: genre.into(), ..file(path, "X", path) };
+    let a = song(&s, genre("a.mp3", "House"));
+    let b = song(&s, genre("b.mp3", "House; Techno"));
+    let c = song(&s, genre("c.mp3", "Pop"));
+    assert!(ids(&s, p).is_empty(), "without rules there is nothing");
+
+    let house = rules(r#"[{"type": "genre", "values": ["house"]}]"#);
+    let preview = s.preview_rules(p, &house).unwrap();
+    assert_eq!((preview.total, preview.first.len(), preview.waiting), (2, 2, 0));
+    assert!(ids(&s, p).is_empty(), "a preview changes nothing");
+
+    s.set_playlist_rules(p, &house).unwrap();
+    assert_eq!(s.playlist(p).unwrap().rules, house);
+    assert_eq!(ids(&s, p), [a, b]);
+    assert!((s.playlist(p).unwrap().seconds - preview.seconds).abs() < 0.01);
+    let unassigned = TrackQuery { filter: TrackFilter::Unassigned, ..Default::default() };
+    assert_eq!(s.tracks(&unassigned).unwrap().0.iter().map(|t| t.id).collect::<Vec<_>>(), [c]);
+    assert!(s.is_requestable(st, a).unwrap() && !s.is_requestable(st, c).unwrap());
+    assert_eq!(s.requestable(st, "", 10, 0).unwrap().1, 2);
+
+    // Chosen by hand as well: once, with its own place and weight.
+    s.add_playlist_tracks(p, &[c, b]).unwrap();
+    s.set_playlist_track_weight(p, b, 9).unwrap();
+    assert_eq!(ids(&s, p), [c, b, a]);
+    assert_eq!(s.candidates(p).unwrap().iter().map(|c| c.weight).collect::<Vec<_>>(), [5, 9, 5]);
+
+    s.set_playlist_rules(p, &[]).unwrap();
+    assert_eq!(ids(&s, p), [c, b]);
+    assert!(matches!(s.set_playlist_rules(999, &[]), Err(StoreError::NotFound)));
+}
+
+#[test]
+fn rules_follow_corrections_and_know_what_is_not_analyzed() {
+    let (_dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "Fast", &PlaylistSettings::default()).unwrap().id;
+    let a = song(&s, file("a.mp3", "X", "A"));
+    s.save_file(&file("b.mp3", "X", "B")).unwrap();
+    let fast = rules(
+        r#"[{"type": "tempo", "min": 120, "max": 126},
+            {"type": "key", "keys": ["8A"], "compatible": true}]"#,
+    );
+    s.set_playlist_rules(p, &fast).unwrap();
+    assert!(ids(&s, p).is_empty());
+    assert_eq!(s.preview_rules(p, &fast).unwrap().waiting, 1);
+    s.set_rhythm(a, Some(124.0), key("9A")).unwrap();
+    assert_eq!(ids(&s, p), [a]);
+    s.set_rhythm(a, Some(130.0), key("9A")).unwrap();
+    assert!(ids(&s, p).is_empty());
+}
+
+#[test]
+fn rules_respect_folders_and_follow_their_names() {
+    let (_dir, s) = store();
+    let (one, two) =
+        (s.create_station("a", "A").unwrap().id, s.create_station("b", "B").unwrap().id);
+    let open = song(&s, file("Party/a.mp3", "X", "A"));
+    let limited = song(&s, file("Party/Mine/b.mp3", "X", "B"));
+    s.set_folder_stations("Party/Mine", Some(&[one])).unwrap();
+    let list = |station| {
+        let p = s.create_playlist(station, "Party", &PlaylistSettings::default()).unwrap().id;
+        s.set_playlist_rules(p, &rules(r#"[{"type": "folder", "values": ["Party"]}]"#)).unwrap();
+        p
+    };
+    let (mine, theirs) = (list(one), list(two));
+    assert_eq!((ids(&s, mine), ids(&s, theirs)), (vec![limited, open], vec![open]));
+    assert_eq!(s.preview_rules(theirs, &s.playlist(theirs).unwrap().rules).unwrap().total, 1);
+
+    s.move_folder("Party", "Fiesta").unwrap();
+    assert_eq!(
+        s.playlist(mine).unwrap().rules,
+        rules(r#"[{"type": "folder", "values": ["Fiesta"]}]"#)
+    );
+    assert_eq!(ids(&s, mine).len(), 2);
+}
+
+#[test]
+fn shared_playlists_use_the_rules_of_the_original() {
+    let (_dir, s) = store();
+    let (one, two) =
+        (s.create_station("a", "A").unwrap().id, s.create_station("b", "B").unwrap().id);
+    let a = song(&s, file("a.mp3", "Shakira", "A"));
+    let artist = rules(r#"[{"type": "artist", "values": ["Shakira"]}]"#);
+    let settings = PlaylistSettings::default();
+    let original = s.create_playlist(one, "O", &settings).unwrap().id;
+    let copies: Vec<i64> = (0..2)
+        .map(|_| {
+            let id = s.create_playlist(two, "C", &settings).unwrap().id;
+            s.link_playlist(id, original).unwrap();
+            id
+        })
+        .collect();
+    s.set_playlist_rules(original, &artist).unwrap();
+    assert_eq!((ids(&s, copies[0]), &s.playlist(copies[0]).unwrap().rules), (vec![a], &artist));
+
+    s.unlink_playlist(copies[0]).unwrap();
+    s.set_playlist_rules(original, &[]).unwrap();
+    assert_eq!((ids(&s, copies[0]), ids(&s, copies[1])), (vec![a], vec![]));
+    s.set_playlist_rules(original, &artist).unwrap();
+    s.delete_playlist(original).unwrap();
+    assert_eq!((ids(&s, copies[1]), &s.playlist(copies[1]).unwrap().rules), (vec![a], &artist));
+}
+
+#[test]
+fn only_rules_about_the_last_days_change_with_time() {
+    let (_dir, s) = store();
+    let (one, two) =
+        (s.create_station("a", "A").unwrap().id, s.create_station("b", "B").unwrap().id);
+    let p = s.create_playlist(one, "New", &PlaylistSettings::default()).unwrap().id;
+    s.set_playlist_rules(p, &rules(r#"[{"type": "added", "from": "2026-01-01"}]"#)).unwrap();
+    assert!(!s.has_moving_rules(one).unwrap());
+    s.set_playlist_rules(p, &rules(r#"[{"type": "added", "days": 30}]"#)).unwrap();
+    assert!(s.has_moving_rules(one).unwrap() && !s.has_moving_rules(two).unwrap());
+    let shared = s.create_playlist(two, "New", &PlaylistSettings::default()).unwrap().id;
+    s.link_playlist(shared, p).unwrap();
+    assert!(s.has_moving_rules(two).unwrap());
+}
+
+#[test]
+fn damaged_rules_leave_a_playlist_empty_but_working() {
+    let (dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "P", &PlaylistSettings::default()).unwrap().id;
+    let a = song(&s, file("a.mp3", "X", "A"));
+    s.add_playlist_tracks(p, &[a]).unwrap();
+    let c = rusqlite::Connection::open(dir.path().join("test.db")).unwrap();
+    for broken in ["[{", r#"[{"type": "mood"}]"#] {
+        c.execute("UPDATE playlist SET rules = ?1", [broken]).unwrap();
+        assert_eq!((ids(&s, p), s.playlist(p).unwrap().rules), (vec![a], vec![]));
+        assert!(!s.has_moving_rules(st).unwrap());
+        s.move_folder("x", "y").unwrap();
+    }
+}
+
+#[test]
+fn genres_and_artists_can_be_suggested() {
+    let (_dir, s) = store();
+    let one = s.create_station("a", "A").unwrap().id;
+    let two = s.create_station("b", "B").unwrap().id;
+    for (path, artist, genre) in [
+        ("a.mp3", "Shakira", "Pop; Latina"),
+        ("b.mp3", "Shakira feat. Rihanna", "pop"),
+        ("c.mp3", "Beyoncé", "Pop"),
+        ("Mine/d.mp3", "Secret", "Hidden"),
+        ("e.mp3", "", ""),
+    ] {
+        song(&s, FileInfo { genre: genre.into(), ..file(path, artist, path) });
+    }
+    s.set_folder_stations("Mine", Some(&[one])).unwrap();
+    let values = |field, search: &str, stations: Option<&[i64]>| -> Vec<(String, i64)> {
+        let found = s.track_values(field, search, stations).unwrap();
+        found.into_iter().map(|v| (v.value, v.tracks)).collect()
+    };
+    let pair = |v: &str, n| (v.to_owned(), n);
+    assert_eq!(
+        values(ValueField::Genre, "", Some(&[two])),
+        [pair("Pop", 3), pair("Latina", 1)],
+        "the most frequent spelling, and nothing from folders of others"
+    );
+    assert_eq!(values(ValueField::Genre, "hid", None), [pair("Hidden", 1)]);
+    assert_eq!(values(ValueField::Artist, "beyonce", None), [pair("Beyoncé", 1)]);
+    assert_eq!(values(ValueField::Artist, "shak", None), [pair("Shakira", 2)]);
+}
+
+#[test]
+fn rules_stay_fast_in_large_libraries() {
+    let (_dir, s) = store();
+    let st = s.create_station("a", "A").unwrap().id;
+    let p = s.create_playlist(st, "All", &PlaylistSettings::default()).unwrap().id;
+    for i in 0..20_000 {
+        let f = FileInfo {
+            genre: "Deep House; Techno".into(),
+            year: Some(1990 + i % 30),
+            ..file(&format!("f{}/{i}.mp3", i % 200), &format!("Artist {}", i % 700), "Song")
+        };
+        let id = s.save_file(&f).unwrap();
+        if i % 100 == 0 {
+            s.set_rhythm(id, Some(124.0), key("8A")).unwrap();
+        }
+    }
+    s.set_playlist_rules(
+        p,
+        &rules(
+            r#"[{"type": "genre", "values": ["Techno"]},
+                {"type": "artist", "values": ["Nobody"], "not": true},
+                {"type": "year", "min": 1980},
+                {"type": "folder", "values": [""]},
+                {"type": "added", "days": 30},
+                {"type": "key", "keys": ["8A"], "compatible": true},
+                {"type": "tempo", "min": 120, "max": 126}]"#,
+        ),
+    )
+    .unwrap();
+    let time = std::time::Instant::now();
+    assert_eq!(s.candidates(p).unwrap().len(), 200);
+    let took = time.elapsed().as_millis();
+    println!("{took} ms");
+    let limit = if cfg!(debug_assertions) { 2000 } else { 200 };
+    assert!(took < limit, "{took} ms");
+}
+
+#[test]
+fn a_database_of_version_8_gets_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    drop(Store::open(&path).unwrap());
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "ALTER TABLE playlist DROP COLUMN rules;
+         INSERT INTO station (slug, name, settings, dsp, access, created_at)
+         VALUES ('a', 'A', '{}', '{}', '{}', 0);
+         INSERT INTO playlist (station, name, settings) VALUES (1, 'P', '{}');
+         PRAGMA user_version = 8;",
+    )
+    .unwrap();
+    drop(c);
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.playlist(1).unwrap().rules, []);
 }

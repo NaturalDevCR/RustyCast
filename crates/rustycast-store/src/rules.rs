@@ -8,12 +8,17 @@ use std::sync::{Arc, Mutex};
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
-use rustycast_media::MusicalKey;
+use rusqlite::{Connection, Transaction, params};
+use rustycast_media::{MusicalKey, RHYTHM_VERSION};
 use rustycast_scheduler::{artist_key, simplify};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+use crate::db::{Json, Result, found};
+use crate::folders::{accepted, usable};
+use crate::library::{PLAYABLE, SECONDS, track};
+use crate::{Store, Track};
 
 /// One condition. A song must fulfil all rules of a playlist, and one value of each rule is
 /// enough. Songs without the information do not fulfil a rule, unless it says `not`.
@@ -222,6 +227,158 @@ pub(crate) fn register(c: &Connection) -> rusqlite::Result<()> {
         };
         Ok(matcher.accepts(&song, crate::now()))
     })
+}
+
+/// Changes the folders in rules when a folder gets another name.
+pub(crate) fn move_folder(t: &Transaction, from: &str, to: &str) -> Result<()> {
+    let all: Vec<(i64, String)> = t
+        .prepare("SELECT id, rules FROM playlist WHERE rules != '[]'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, json) in all {
+        let Ok(mut rules) = serde_json::from_str::<Vec<TrackRule>>(&json) else { continue };
+        for rule in &mut rules {
+            let TrackRule::Folder { values, .. } = rule else { continue };
+            for folder in values.iter_mut().filter(|f| inside(f, from)) {
+                *folder = format!("{to}{}", &folder[from.len()..]);
+            }
+        }
+        t.execute("UPDATE playlist SET rules = ?2 WHERE id = ?1", params![id, Json(&rules)])?;
+    }
+    Ok(())
+}
+
+/// What a playlist would take because of some rules.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct RulePreview {
+    /// Playable tracks.
+    pub total: i64,
+    pub seconds: f64,
+    /// The first of them.
+    pub first: Vec<Track>,
+    /// Tracks of the library whose tempo and key are not known yet, because their analysis has not
+    /// finished.
+    pub waiting: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueField {
+    Genre,
+    Artist,
+}
+
+/// A genre or an artist of the library.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct TrackValue {
+    pub value: String,
+    pub tracks: i64,
+}
+
+impl Store {
+    pub fn set_playlist_rules(&self, id: i64, rules: &[TrackRule]) -> Result<()> {
+        self.write(|t| {
+            found(t.execute(
+                "UPDATE playlist SET rules = ?2 WHERE id = ?1",
+                params![id, Json(rules)],
+            )?)
+        })
+    }
+
+    pub fn preview_rules(&self, playlist: i64, rules: &[TrackRule]) -> Result<RulePreview> {
+        let from = format!(
+            "FROM playlist o JOIN track t WHERE o.id = ?1 AND {PLAYABLE} AND {}",
+            usable("= o.station")
+        );
+        let accepted = accepted("?2");
+        let rules = serde_json::to_string(rules)?;
+        self.read(|c| {
+            let (total, seconds) = c
+                .prepare_cached(&format!(
+                    "SELECT count(*), coalesce(sum({SECONDS}), 0.0) {from} AND {accepted}"
+                ))?
+                .query_row(params![playlist, rules], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let first = c
+                .prepare_cached(&format!(
+                    "SELECT t.* {from} AND {accepted} ORDER BY t.path LIMIT 5"
+                ))?
+                .query_map(params![playlist, rules], track)?
+                .collect::<rusqlite::Result<_>>()?;
+            let waiting = c
+                .prepare_cached(&format!(
+                    "SELECT count(*) {from} AND (t.analysis = 'pending' OR t.rhythm < ?2)"
+                ))?
+                .query_row(params![playlist, RHYTHM_VERSION], |r| r.get(0))?;
+            Ok(RulePreview { total, seconds, first, waiting })
+        })
+    }
+
+    /// Whether a playlist of a station changes just because time passes.
+    pub fn has_moving_rules(&self, station: i64) -> Result<bool> {
+        self.read(|c| {
+            let mut s = c.prepare_cached(
+                "SELECT o.rules FROM playlist p JOIN playlist o ON o.id = coalesce(p.source, p.id)
+                 WHERE p.station = ?1 AND o.rules != '[]'",
+            )?;
+            let all: Vec<String> =
+                s.query_map([station], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            Ok(all
+                .iter()
+                .filter_map(|json| serde_json::from_str::<Vec<TrackRule>>(json).ok())
+                .flatten()
+                .any(|rule| matches!(rule, TrackRule::Added { days: Some(_), .. })))
+        })
+    }
+
+    /// Genres or artists that contain a text, the most frequent ones first. `visible_to`: only from
+    /// folders that one of these stations may use.
+    pub fn track_values(
+        &self,
+        field: ValueField,
+        search: &str,
+        visible_to: Option<&[i64]>,
+    ) -> Result<Vec<TrackValue>> {
+        let column = match field {
+            ValueField::Genre => "genre",
+            ValueField::Artist => "artist",
+        };
+        let usable = usable("IN (SELECT value FROM json_each(?1))");
+        let stations = visible_to.map(serde_json::to_string).transpose()?;
+        let rows: Vec<(String, i64)> = self.read(|c| {
+            let mut s = c.prepare_cached(&format!(
+                "SELECT t.{column}, count(*) FROM track t
+                 WHERE t.trashed_at IS NULL AND t.{column} != '' AND (?1 IS NULL OR {usable})
+                 GROUP BY t.{column} ORDER BY count(*) DESC, t.{column}"
+            ))?;
+            let rows = s.query_map([stations], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        // By what is compared, with the most frequent way to write it.
+        let mut merged: HashMap<String, TrackValue> = HashMap::new();
+        for (text, tracks) in &rows {
+            let parts: Vec<(String, &str)> = match field {
+                ValueField::Genre => {
+                    text.split([';', ',', '/']).map(|g| (simplify(g), g.trim())).collect()
+                }
+                ValueField::Artist => vec![(artist_key(text), text.trim())],
+            };
+            for (key, value) in parts.into_iter().filter(|(key, _)| !key.is_empty()) {
+                merged
+                    .entry(key)
+                    .or_insert_with(|| TrackValue { value: value.to_owned(), tracks: 0 })
+                    .tracks += tracks;
+            }
+        }
+        let search = simplify(search);
+        let mut values: Vec<TrackValue> = merged
+            .into_iter()
+            .filter(|(key, _)| key.contains(search.trim()))
+            .map(|(_, value)| value)
+            .collect();
+        values.sort_by(|a, b| b.tracks.cmp(&a.tracks).then_with(|| a.value.cmp(&b.value)));
+        values.truncate(50);
+        Ok(values)
+    }
 }
 
 #[cfg(test)]

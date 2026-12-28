@@ -16,9 +16,13 @@ use crate::{Store, StoreError, now};
 pub(crate) const PLAYABLE: &str =
     "t.missing_since IS NULL AND t.trashed_at IS NULL AND t.analysis != 'failed'";
 
+/// How long track `t` plays.
+pub(crate) const SECONDS: &str = "(coalesce(t.cue_out, t.auto_cue_out, t.duration)
+     - coalesce(t.cue_in, t.auto_cue_in, 0))";
+
 /// The values that count.
-const BPM: &str = "coalesce(t.bpm, t.tag_bpm, t.auto_bpm)";
-const KEY: &str = "coalesce(t.music_key, t.tag_key, t.auto_key)";
+pub(crate) const BPM: &str = "coalesce(t.bpm, t.tag_bpm, t.auto_bpm)";
+pub(crate) const KEY: &str = "coalesce(t.music_key, t.tag_key, t.auto_key)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -151,7 +155,7 @@ fn musical_key(r: &Row) -> rusqlite::Result<TrackKey> {
     Ok(TrackKey { value, source, manual, tag, auto, doubtful })
 }
 
-fn track(r: &Row) -> rusqlite::Result<Track> {
+pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
     let analysis: String = r.get("analysis")?;
     Ok(Track {
         id: r.get("id")?,
@@ -504,7 +508,7 @@ impl Store {
                 )
                 .map_err(unique("this folder"))?;
             }
-            Ok(())
+            crate::rules::move_folder(t, from, to)
         })
     }
 
