@@ -456,6 +456,12 @@ async fn request(
                 return Err(refuse("already_waiting", "this track is already waiting"));
             }
             match live.conflict(&a.store.facts(track)?)? {
+                Some(Relaxed::AlbumOrGenre) => {
+                    return Err(refuse(
+                        "album_or_genre_played",
+                        "this album or genre was played recently",
+                    ));
+                }
                 Some(Relaxed::Artist) => {
                     return Err(refuse("artist_played", "this artist was played recently"));
                 }

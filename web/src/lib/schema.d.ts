@@ -2313,7 +2313,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Like or dislike a song. This only counts votes and does not change what plays. */
+        /** Like or dislike a song. Votes only affect rotation when enabled in Auto-DJ planning. */
         put: operations["library_rate"];
         post?: never;
         delete?: never;
@@ -2627,6 +2627,33 @@ export interface components {
             id: number;
             ip: string;
         };
+        /** @description Preferences applied only to songs the station is free to choose. */
+        AutoDj: {
+            /** @default false */
+            align_hour: boolean;
+            /** @default false */
+            bass_swap: boolean;
+            /**
+             * Format: int64
+             * @default null
+             */
+            emergency_playlist: number | null;
+            /** @default [] */
+            energy: components["schemas"]["EnergyCurve"][];
+            /**
+             * Format: int32
+             * @description One means only the next song.
+             * @default 5
+             */
+            lookahead: number;
+            /**
+             * Format: int32
+             * @default 5
+             */
+            minimum_votes: number;
+            /** @default false */
+            use_votes: boolean;
+        };
         BackupInfo: {
             /** Format: int64 */
             created_at: number;
@@ -2681,6 +2708,8 @@ export interface components {
         };
         /** @enum {string} */
         Channel: "stable" | "nightly";
+        /** @enum {string} */
+        ChoiceReason: "rotation" | "order" | "queue" | "request" | "tempo_energy" | "harmony" | "beats" | "energy_curve" | "timing" | "sequence" | "emergency";
         Clockwheel: {
             enabled: boolean;
             /** Format: int64 */
@@ -3204,6 +3233,13 @@ export interface components {
         };
         Enabled: {
             enabled: boolean;
+        };
+        EnergyCurve: {
+            /** Format: float */
+            end: number;
+            /** Format: float */
+            start: number;
+            window: components["schemas"]["Window"];
         };
         Enqueue: {
             /** @description Play it next instead of after the other queued tracks. */
@@ -4514,7 +4550,7 @@ export interface components {
          * @description Which anti-repetition rules had to be ignored to find anything at all.
          * @enum {string}
          */
-        Relaxed: "nothing" | "artist" | "artist_and_title" | "everything";
+        Relaxed: "nothing" | "album_or_genre" | "artist" | "artist_and_title" | "everything";
         RenameFolder: {
             from: string;
             to: string;
@@ -4615,9 +4651,19 @@ export interface components {
         Separation: {
             /**
              * Format: int32
+             * @default 0
+             */
+            album_minutes: number;
+            /**
+             * Format: int32
              * @default 30
              */
             artist_minutes: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            genre_minutes: number;
             /**
              * Format: int32
              * @default 60
@@ -4792,6 +4838,11 @@ export interface components {
             request: number;
             /** @enum {string} */
             type: "request";
+        } | {
+            /** Format: int64 */
+            playlist: number;
+            /** @enum {string} */
+            type: "emergency";
         } | {
             /** Format: int64 */
             playlist: number;
@@ -5114,6 +5165,18 @@ export interface components {
         /** @description Settings of a station that a manager may change. */
         StationSettings: {
             /**
+             * @default {
+             *       "align_hour": false,
+             *       "bass_swap": false,
+             *       "emergency_playlist": null,
+             *       "energy": [],
+             *       "lookahead": 5,
+             *       "minimum_votes": 5,
+             *       "use_votes": false
+             *     }
+             */
+            auto_dj: components["schemas"]["AutoDj"];
+            /**
              * @description Match the beats of two songs while one fades into the other, if they fit together.
              * @default false
              */
@@ -5179,7 +5242,9 @@ export interface components {
             requests: components["schemas"]["RequestSettings"];
             /**
              * @default {
+             *       "album_minutes": 0,
              *       "artist_minutes": 30,
+             *       "genre_minutes": 0,
              *       "title_minutes": 60,
              *       "track_minutes": 120
              *     }
@@ -5590,6 +5655,7 @@ export interface components {
             /** @description For example `8A`. */
             key?: string | null;
             playlist: string;
+            reason: components["schemas"]["ChoiceReason"];
             relaxed: components["schemas"]["Relaxed"];
             /** Format: double */
             seconds: number;

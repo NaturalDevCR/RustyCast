@@ -68,9 +68,13 @@ impl Window {
             && self.last_date.is_none_or(|d| date <= d)
     }
 
+    pub(crate) fn duration_minutes(&self) -> u16 {
+        (self.to.0 + 1440 - self.from.0 - 1) % 1440 + 1
+    }
+
     /// When the period containing `now` began, in local time.
     pub(crate) fn active_since(&self, now: DateTime) -> Option<DateTime> {
-        let minutes = (self.to.0 + 1440 - self.from.0 - 1) % 1440 + 1;
+        let minutes = self.duration_minutes();
         // Today's period, or yesterday's if it lasts past midnight.
         [Some(now.date()), now.date().yesterday().ok()].into_iter().flatten().find_map(|date| {
             let start = date.to_datetime(self.from.time());

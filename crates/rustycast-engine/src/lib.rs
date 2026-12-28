@@ -15,7 +15,7 @@ pub use beats::{BeatMatch, Beats, beat_match};
 pub use hls::HlsSegmenter;
 pub use hub::{Hub, Packet, Subscription};
 pub use mixer::{EndReason, MixerEvent};
-pub use source::{FolderSource, TrackRequest, TrackSource};
+pub use source::{FolderSource, StartDelay, TrackRequest, TrackSource};
 pub use station::{
     Format, NowPlaying, OutputConfig, Station, StationConfig, StationEvent, StationState,
 };

@@ -22,16 +22,43 @@ pub fn simplify(text: &str) -> String {
     out
 }
 
-/// The main artist: "Shakira feat. Rihanna" and "Shakira" are the same for anti-repetition.
+fn guest_marker(word: &str) -> bool {
+    matches!(word, "feat" | "ft" | "featuring" | "con" | "with")
+}
+
+/// The main artist for library filters and request grouping.
 pub fn artist_key(artist: &str) -> String {
     let simple = simplify(artist);
     let words: Vec<&str> = simple.split(' ').collect();
-    let guest = words
-        .iter()
-        .position(|w| matches!(*w, "feat" | "ft" | "featuring" | "con" | "with"))
-        .filter(|i| *i > 0);
+    let guest = words.iter().position(|w| guest_marker(w)).filter(|i| *i > 0);
     let key = words[..guest.unwrap_or(words.len())].join(" ");
     key.strip_prefix("the ").map(str::to_owned).unwrap_or(key)
+}
+
+/// All credited artists for anti-repetition. Split punctuation before simplifying it away.
+pub fn artist_keys(credit: &str) -> std::sync::Arc<[String]> {
+    let mut keys = Vec::new();
+    for part in credit.split([',', '&', ';']) {
+        let simple = simplify(part);
+        let mut name = String::new();
+        for word in simple.split_whitespace() {
+            if !name.is_empty() && guest_marker(word) {
+                keys.push(std::mem::take(&mut name));
+                continue;
+            }
+            if name == "the" {
+                name.clear();
+            }
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.push_str(word);
+        }
+        if !name.is_empty() {
+            keys.push(name);
+        }
+    }
+    keys.into()
 }
 
 /// The song: "Hallelujah (Live)" and "Hallelujah - Remastered 2011" are the same title.
@@ -53,6 +80,18 @@ pub fn title_key(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credits_keep_each_artist() {
+        for sep in [", ", " & ", ";", " feat. ", " FT ", " featuring ", " con ", " with "] {
+            assert_eq!(&*artist_keys(&format!("Karol G{sep}Shakira")), ["karol g", "shakira"]);
+        }
+        assert_eq!(
+            &*artist_keys("Con Funk Shun, Maná (feat. The Beatles) & X"),
+            ["con funk shun", "mana", "beatles", "x"]
+        );
+        assert!(artist_keys(" , & ").is_empty());
+    }
 
     #[test]
     fn variants_share_a_key() {

@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::beats::{beat_match, earliest};
 use crate::deck::Deck;
 use crate::{
-    BLOCK_SAMPLES, BeatMatch, TrackRequest, TrackSource, frames_to_secs, lock, secs_to_frames,
+    BLOCK_SAMPLES, BeatMatch, StartDelay, TrackRequest, TrackSource, frames_to_secs, lock,
+    secs_to_frames,
 };
 
 /// Audio kept in memory on top of the crossfade.
@@ -50,6 +51,42 @@ struct Playing {
     deck: Deck,
     track: Arc<TrackRequest>,
     fade_in: Fade,
+    bass: Bass,
+}
+
+/// One low-pass per channel. The high band is the exact remainder, so outside
+/// the handoff the original audio passes unchanged.
+#[derive(Default)]
+struct Bass {
+    low: [f32; 2],
+    position: u64,
+    length: u64,
+    outgoing: bool,
+}
+
+impl Bass {
+    fn swap(&mut self, length: u64, outgoing: bool) {
+        self.length = length;
+        self.position = 0;
+        self.outgoing = outgoing;
+    }
+
+    fn add(&mut self, out: &mut [f32], input: &[f32], gain: f32) {
+        let cut = if self.position < self.length {
+            self.position += 1;
+            let x = (self.position as f32 / self.length as f32 * 5.0 - 2.0).clamp(0.0, 1.0);
+            let smooth = x * x * (3.0 - 2.0 * x);
+            if self.outgoing { smooth } else { 1.0 - smooth }
+        } else {
+            0.0
+        };
+        // 140 Hz at the engine's 48 kHz sample rate.
+        const ALPHA: f32 = 0.01816;
+        for ch in 0..2 {
+            self.low[ch] += ALPHA * (input[ch] - self.low[ch]);
+            out[ch] += gain * (input[ch] - cut * self.low[ch]);
+        }
+    }
 }
 
 /// A quarter of a sine wave, so that two overlapping fades keep the power constant.
@@ -101,6 +138,7 @@ pub(crate) struct Mixing {
     pub crossfade: AtomicU64,
     /// Whether to match beats.
     pub beats: AtomicBool,
+    pub bass_swap: AtomicBool,
 }
 
 impl Mixing {
@@ -115,7 +153,7 @@ impl Mixing {
 
 enum LoaderRequest {
     /// Choose and open a track. It follows this one, whose speed is steady from a position on.
-    Next(Option<(Arc<TrackRequest>, f64)>),
+    Next(Option<(Arc<TrackRequest>, f64)>, Instant, StartDelay),
     Dropped(TrackRequest),
     Failed(TrackRequest, String),
 }
@@ -290,7 +328,15 @@ impl Mixer {
         if self.wants_next() {
             let playing = self.current.as_ref();
             let before = playing.map(|p| (p.track.clone(), p.deck.steady_from()));
-            self.loading = self.to_loader.send(LoaderRequest::Next(before)).is_ok();
+            let delay = playing.filter(|_| !self.skip).map_or_else(StartDelay::default, |p| {
+                p.track.next_start(
+                    p.deck.position(),
+                    p.deck.remaining().map(frames_to_secs),
+                    frames_to_secs(self.mixing.crossfade()),
+                )
+            });
+            let request = LoaderRequest::Next(before, Instant::now(), delay);
+            self.loading = self.to_loader.send(request).is_ok();
         }
         // Beats have to meet exactly, also in the middle of a block.
         let wait = self.match_in().map_or(0, |(wait, _)| wait as usize * 2);
@@ -320,11 +366,20 @@ impl Mixer {
         if !self.paused
             && let Some((fade_out, fade_in, reason)) = self.transition()
         {
+            let mut bass = Bass::default();
+            if reason == EndReason::Finished
+                && fade_out >= secs_to_frames(0.2)
+                && self.mixing.bass_swap.load(Ordering::Relaxed)
+                && let Some(current) = &mut self.current
+            {
+                current.bass.swap(fade_out, true);
+                bass.swap(fade_out, false);
+            }
             self.leave(fade_out, reason, events);
             let deck = self.next.take().expect("transition requires a prepared track");
             let track = Arc::new(deck.track.clone());
             events.push(MixerEvent::Started { track: track.clone() });
-            self.current = Some(Playing { deck, track, fade_in: Fade::new(fade_in) });
+            self.current = Some(Playing { deck, track, fade_in: Fade::new(fade_in), bass });
             self.silent = false;
         }
     }
@@ -336,8 +391,7 @@ impl Mixer {
             for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
                 // A track that is skipped during its own fade-in must not jump in level.
                 let gain = leaving.fade.next_down() * leaving.playing.fade_in.next();
-                o[0] += s[0] * gain;
-                o[1] += s[1] * gain;
+                leaving.playing.bass.add(o, s, gain);
             }
         }
         self.leaving.retain(|l| {
@@ -351,8 +405,7 @@ impl Mixer {
             let n = playing.deck.read(&mut self.scratch[..out.len()]);
             for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
                 let gain = playing.fade_in.next();
-                o[0] += s[0] * gain;
-                o[1] += s[1] * gain;
+                playing.bass.add(o, s, gain);
             }
             if n == out.len() || playing.deck.is_over() {
                 self.starved = 0;
@@ -386,7 +439,7 @@ fn load_tracks(
         match request {
             LoaderRequest::Dropped(track) => lock(source).track_dropped(&track),
             LoaderRequest::Failed(track, reason) => lock(source).track_failed(&track, &reason),
-            LoaderRequest::Next(before) => loop {
+            LoaderRequest::Next(before, requested, delay) => loop {
                 // Notices about dropped tracks come first: they influence the decision.
                 while let Ok(other) = requests.try_recv() {
                     match other {
@@ -394,10 +447,16 @@ fn load_tracks(
                         LoaderRequest::Failed(track, why) => {
                             lock(source).track_failed(&track, &why)
                         }
-                        LoaderRequest::Next(_) => {}
+                        LoaderRequest::Next(..) => {}
                     }
                 }
-                let Some(track) = lock(source).next_track() else {
+                // Retrying an empty source or a failed file must not push the start into the future.
+                let elapsed = requested.elapsed();
+                let left = StartDelay {
+                    mix: delay.mix.saturating_sub(elapsed),
+                    end: delay.end.saturating_sub(elapsed),
+                };
+                let Some(track) = lock(source).next_track_in(left) else {
                     match wait(requests, source, Duration::from_millis(500)) {
                         true => continue,
                         false => return,
@@ -444,7 +503,7 @@ fn wait(
     match requests.recv_timeout(time) {
         Ok(LoaderRequest::Dropped(track)) => lock(source).track_dropped(&track),
         Ok(LoaderRequest::Failed(track, reason)) => lock(source).track_failed(&track, &reason),
-        Ok(LoaderRequest::Next(_)) | Err(RecvTimeoutError::Timeout) => {}
+        Ok(LoaderRequest::Next(..)) | Err(RecvTimeoutError::Timeout) => {}
         Err(RecvTimeoutError::Disconnected) => return false,
     }
     true
@@ -506,11 +565,16 @@ mod tests {
         failed: Vec<(i64, String)>,
         dropped: Vec<i64>,
         exhausted: bool,
+        delays: Vec<StartDelay>,
     }
 
     struct List(Vec<TrackRequest>, Arc<Mutex<Log>>);
 
     impl TrackSource for List {
+        fn next_track_in(&mut self, delay: StartDelay) -> Option<TrackRequest> {
+            lock(&self.1).delays.push(delay);
+            self.next_track()
+        }
         fn next_track(&mut self) -> Option<TrackRequest> {
             lock(&self.1).exhausted = self.0.is_empty();
             (!self.0.is_empty()).then(|| self.0.remove(0))
@@ -537,6 +601,7 @@ mod tests {
             let mixing = Arc::new(Mixing {
                 crossfade: AtomicU64::new(secs_to_frames(crossfade)),
                 beats: AtomicBool::new(true),
+                bass_swap: AtomicBool::new(false),
             });
             let mixer = Mixer::new(Arc::new(Mutex::new(source)), mixing);
             Self { mixer, audio: Vec::new(), events: Vec::new(), log }
@@ -601,6 +666,9 @@ mod tests {
         let b = track(2, constant(dir.path(), "b.wav", 0.5, 10.0));
         let mut rig = Rig::new(vec![a, b], 4.0);
         rig.run(18.0);
+        let delay = lock(&rig.log).delays[1];
+        assert!(delay.mix.as_secs_f64() > 3.0);
+        assert_eq!(delay.end - delay.mix, Duration::from_secs(4));
         let t0 = rig.onset();
         assert!((rig.started()[1].1 - t0 - 6.0).abs() < 0.03, "{:?}", rig.started());
         // Equal power: the middle of the fade has both at 0.707.
@@ -609,6 +677,49 @@ mod tests {
         let quietest =
             (50..1_580).map(|i| rig.level(t0 + i as f64 / 100.0)).fold(f32::MAX, f32::min);
         assert!(quietest > 0.49, "there is a gap down to {quietest}");
+    }
+
+    #[test]
+    fn the_bass_changes_hands_without_muting_the_high_band() {
+        // A 40 Hz signal on the left, 3 kHz on the right.
+        let mut old = Bass::default();
+        let mut new = Bass::default();
+        old.swap(48_000, true);
+        new.swap(48_000, false);
+        let mut power = [[0.0_f32; 4]; 2];
+        for n in 0..48_000 {
+            let t = n as f32 / 48_000.0;
+            let input = [
+                (t * std::f32::consts::TAU * 40.0).sin(),
+                (t * std::f32::consts::TAU * 3000.0).sin(),
+            ];
+            let (mut a, mut b) = ([0.0; 2], [0.0; 2]);
+            old.add(&mut a, &input, 1.0);
+            new.add(&mut b, &input, 1.0);
+            if (0.1..0.4).contains(&t) || (0.6..0.9).contains(&t) {
+                for (v, x) in power[usize::from(t > 0.5)].iter_mut().zip([a[0], b[0], a[1], b[1]]) {
+                    *v += x * x;
+                }
+            }
+        }
+        assert!(power[0][0] > power[0][1] * 10.0 && power[1][1] > power[1][0] * 10.0);
+        for band in power {
+            assert!((0.95..1.05).contains(&(band[2] / band[3])));
+        }
+    }
+
+    #[test]
+    fn bass_swap_reaches_the_mixer_only_during_a_crossfade() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = track(1, constant(dir.path(), "a.wav", 0.5, 6.0));
+        let b = track(2, constant(dir.path(), "b.wav", 0.5, 6.0));
+        let mut rig = Rig::new(vec![a, b], 2.0);
+        rig.mixer.mixing.bass_swap.store(true, Ordering::Relaxed);
+        rig.run(8.0);
+        let t = rig.onset();
+        assert!((rig.level(t + 3.0) - 0.5).abs() < 0.01);
+        assert!((rig.level(t + 5.0) - 0.354).abs() < 0.02);
+        assert!((rig.level(t + 7.0) - 0.5).abs() < 0.01);
     }
 
     #[test]

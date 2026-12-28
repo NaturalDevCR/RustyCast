@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.13.0"
+    "version": "0.14.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -5903,7 +5903,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Like or dislike a song. This only counts votes and does not change what plays.",
+        "summary": "Like or dislike a song. Votes only affect rotation when enabled in Auto-DJ planning.",
         "operationId": "library_rate",
         "parameters": [
           {
@@ -6725,6 +6725,54 @@
           }
         }
       },
+      "AutoDj": {
+        "type": "object",
+        "description": "Preferences applied only to songs the station is free to choose.",
+        "properties": {
+          "align_hour": {
+            "type": "boolean",
+            "default": false
+          },
+          "bass_swap": {
+            "type": "boolean",
+            "default": false
+          },
+          "emergency_playlist": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "energy": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnergyCurve"
+            },
+            "default": []
+          },
+          "lookahead": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One means only the next song.",
+            "default": 5,
+            "maximum": 10,
+            "minimum": 1
+          },
+          "minimum_votes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 5,
+            "maximum": 10000,
+            "minimum": 1
+          },
+          "use_votes": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
       "BackupInfo": {
         "type": "object",
         "required": [
@@ -6880,6 +6928,22 @@
         "enum": [
           "stable",
           "nightly"
+        ]
+      },
+      "ChoiceReason": {
+        "type": "string",
+        "enum": [
+          "rotation",
+          "order",
+          "queue",
+          "request",
+          "tempo_energy",
+          "harmony",
+          "beats",
+          "energy_curve",
+          "timing",
+          "sequence",
+          "emergency"
         ]
       },
       "Clockwheel": {
@@ -7896,6 +7960,31 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "EnergyCurve": {
+        "type": "object",
+        "required": [
+          "window",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "type": "number",
+            "format": "float",
+            "maximum": 10,
+            "minimum": 1
+          },
+          "start": {
+            "type": "number",
+            "format": "float",
+            "maximum": 10,
+            "minimum": 1
+          },
+          "window": {
+            "$ref": "#/components/schemas/Window"
           }
         }
       },
@@ -11236,6 +11325,7 @@
         "description": "Which anti-repetition rules had to be ignored to find anything at all.",
         "enum": [
           "nothing",
+          "album_or_genre",
           "artist",
           "artist_and_title",
           "everything"
@@ -11436,10 +11526,24 @@
         "type": "object",
         "description": "Minutes that must pass before something is heard again.",
         "properties": {
+          "album_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 0,
+            "maximum": 10080,
+            "minimum": 0
+          },
           "artist_minutes": {
             "type": "integer",
             "format": "int32",
             "default": 30,
+            "maximum": 10080,
+            "minimum": 0
+          },
+          "genre_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "default": 0,
             "maximum": 10080,
             "minimum": 0
           },
@@ -11847,6 +11951,25 @@
                 "type": "string",
                 "enum": [
                   "request"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "playlist",
+              "type"
+            ],
+            "properties": {
+              "playlist": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "emergency"
                 ]
               }
             }
@@ -12678,6 +12801,18 @@
         "type": "object",
         "description": "Settings of a station that a manager may change.",
         "properties": {
+          "auto_dj": {
+            "$ref": "#/components/schemas/AutoDj",
+            "default": {
+              "align_hour": false,
+              "bass_swap": false,
+              "emergency_playlist": null,
+              "energy": [],
+              "lookahead": 5,
+              "minimum_votes": 5,
+              "use_votes": false
+            }
+          },
           "beat_match": {
             "type": "boolean",
             "description": "Match the beats of two songs while one fades into the other, if they fit together.",
@@ -12762,7 +12897,9 @@
           "separation": {
             "$ref": "#/components/schemas/Separation",
             "default": {
+              "album_minutes": 0,
               "artist_minutes": 30,
+              "genre_minutes": 0,
               "title_minutes": 60,
               "track_minutes": 120
             }
@@ -13977,6 +14114,7 @@
         "type": "object",
         "description": "An entry of the upcoming queue.",
         "required": [
+          "reason",
           "at",
           "track",
           "title",
@@ -14034,6 +14172,9 @@
           },
           "playlist": {
             "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ChoiceReason"
           },
           "relaxed": {
             "$ref": "#/components/schemas/Relaxed"
