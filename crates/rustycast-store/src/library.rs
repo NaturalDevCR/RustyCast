@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 use rustycast_media::{
     Anchor, DOUBTFUL_BPM, DOUBTFUL_KEY, Grid, MusicalKey, RHYTHM_VERSION, Rhythm,
 };
-use rustycast_scheduler::{Candidate, Mix, artist_key, title_key};
+use rustycast_scheduler::{Candidate, Mix, artist_keys, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -200,17 +200,40 @@ fn energy(r: &Row) -> rusqlite::Result<TrackEnergy> {
     })
 }
 
+fn reliable_tempo(tempo: &Tempo) -> bool {
+    !tempo.doubtful
+        && tempo.value.zip(tempo.auto).is_some_and(|(value, found)| {
+            [0.5, 1.0, 2.0].iter().any(|octave| (value / (found * octave) - 1.0).abs() < 0.01)
+        })
+}
+
+pub(crate) fn separation_tags(r: &Row) -> rusqlite::Result<rustycast_scheduler::Tags> {
+    Ok(rustycast_scheduler::Tags::new(r.get_ref("album")?.as_str()?, r.get_ref("genre")?.as_str()?))
+}
+
 /// What `mix` needs.
 pub(crate) fn mix_columns() -> String {
     format!(
         "{BPM} AS mix_bpm, {KEY} AS mix_key,
-         t.energy, t.auto_energy, t.auto_energy_start, t.auto_energy_end"
+         t.energy, t.auto_energy, t.auto_energy_start, t.auto_energy_end,
+         t.album, t.genre, t.bpm, t.tag_bpm, t.auto_bpm, t.bpm_confidence,
+         coalesce(t.mix_at,t.auto_mix_at) - coalesce(t.cue_in,t.auto_cue_in,0.0) AS mix_point,
+         EXISTS(SELECT 1 FROM track_rhythm WHERE track=t.id AND length(grid) >= 8) AS has_grid"
     )
 }
 
 pub(crate) fn mix(r: &Row) -> rusqlite::Result<Mix> {
-    let TrackEnergy { start, end, .. } = energy(r)?;
-    Ok(Mix { bpm: r.get("mix_bpm")?, key: r.get("mix_key")?, energy_start: start, energy_end: end })
+    let TrackEnergy { start, end, value, .. } = energy(r)?;
+    let tempo = tempo(r)?;
+    Ok(Mix {
+        reliable_beats: reliable_tempo(&tempo) && r.get("has_grid")?,
+        energy: value,
+        mix_at: r.get("mix_point")?,
+        bpm: r.get("mix_bpm")?,
+        key: r.get("mix_key")?,
+        energy_start: start,
+        energy_end: end,
+    })
 }
 
 /// Without moods and ratings, which `add_moods` fills in.
@@ -1106,11 +1129,7 @@ impl Store {
 
     /// The beats of a song, if they can be relied on.
     pub fn beats(&self, track: &Track) -> Result<Option<TrackBeats>> {
-        let Some((value, found)) = track.tempo.value.zip(track.tempo.auto) else { return Ok(None) };
-        // A tempo from somebody else confirms what was detected, or shows that it is wrong.
-        let agrees =
-            [0.5, 1.0, 2.0].iter().any(|octave| (value / (found * octave) - 1.0).abs() < 0.01);
-        if track.tempo.doubtful || !agrees {
+        if !reliable_tempo(&track.tempo) {
             return Ok(None);
         }
         self.read(|c| {
@@ -1145,8 +1164,9 @@ impl Store {
             ))?;
             let rows = s.query_map([playlist], |r| {
                 Ok(Candidate {
+                    tags: separation_tags(r)?,
                     id: r.get(0)?,
-                    artist: Arc::from(artist_key(r.get_ref(1)?.as_str()?)),
+                    artists: artist_keys(r.get_ref(1)?.as_str()?),
                     title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
                     weight: r.get(3)?,
                     seconds: r.get(4)?,

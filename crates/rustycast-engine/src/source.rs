@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustycast_media::{Support, Tags, support};
 
@@ -26,10 +26,42 @@ pub struct TrackRequest {
     pub beats: Option<Beats>,
 }
 
+/// Time left until the next song can mix in, or until a jingle can start.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StartDelay {
+    pub mix: Duration,
+    pub end: Duration,
+}
+
+impl TrackRequest {
+    /// Mirror the ordinary transition in the mixer. A beat match needs both tracks and
+    /// can still move this estimate by a few beats.
+    pub fn next_start(&self, position: f64, remaining: Option<f64>, crossfade: f64) -> StartDelay {
+        let left = remaining
+            .or_else(|| self.cue_out.map(|end| end - position))
+            .or_else(|| self.mix_at.map(|at| at - position))
+            .unwrap_or_default()
+            .clamp(0.0, 36_000.0);
+        let mix = if !self.crossfade || crossfade <= 0.0 {
+            left
+        } else if let Some(at) = self.mix_at {
+            (at - position).clamp(0.0, left)
+        } else {
+            let length = (position - self.cue_in).max(0.0) + left;
+            (left - crossfade.min(length / 2.0)).max(0.0)
+        };
+        StartDelay { mix: Duration::from_secs_f64(mix), end: Duration::from_secs_f64(left) }
+    }
+}
+
 /// Decides what a station plays. Called from a helper thread, so it may take its time.
 pub trait TrackSource: Send {
     /// The next track, or `None` when there is nothing to play at the moment.
     fn next_track(&mut self) -> Option<TrackRequest>;
+    /// Called while the outgoing track may still be playing.
+    fn next_track_in(&mut self, _delay: StartDelay) -> Option<TrackRequest> {
+        self.next_track()
+    }
     /// The track could not be played.
     fn track_failed(&mut self, _track: &TrackRequest, _reason: &str) {}
     /// The track was prepared but something else took its place before it started.
@@ -112,5 +144,28 @@ impl TrackSource for FolderSource {
 
     fn track_failed(&mut self, track: &TrackRequest, reason: &str) {
         tracing::warn!(file = %track.path.display(), reason, "track skipped");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expected_start_uses_the_mix_point_or_a_bounded_overlap() {
+        let mut song = TrackRequest {
+            cue_in: 5.0,
+            cue_out: Some(15.0),
+            crossfade: true,
+            ..Default::default()
+        };
+        let start = |song: &TrackRequest, fade| song.next_start(7.0, None, fade).mix.as_secs_f64();
+        assert_eq!(start(&song, 4.0), 4.0);
+        assert_eq!(start(&song, 12.0), 3.0);
+        song.mix_at = Some(12.0);
+        assert_eq!(start(&song, 4.0), 5.0);
+        assert_eq!(start(&song, 0.0), 8.0);
+        song.crossfade = false;
+        assert_eq!(start(&song, 4.0), 8.0);
     }
 }

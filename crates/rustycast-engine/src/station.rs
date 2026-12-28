@@ -70,6 +70,7 @@ pub struct StationConfig {
     pub crossfade_secs: f64,
     /// Match the beats of songs that fit together.
     pub beat_match: bool,
+    pub bass_swap: bool,
     pub dsp: DspSettings,
     /// Volume after all processing, from 0 to 1.
     pub volume: f32,
@@ -190,6 +191,7 @@ impl Station {
             mixing: Arc::new(Mixing {
                 crossfade: AtomicU64::new(crossfade_frames(config.crossfade_secs)),
                 beats: AtomicBool::new(config.beat_match),
+                bass_swap: AtomicBool::new(config.bass_swap),
             }),
             dsp: Mutex::new((config.dsp, None)),
             volume: AtomicU32::new(config.volume.clamp(0.0, 1.0).to_bits()),
@@ -285,9 +287,10 @@ impl Station {
     }
 
     /// How the next songs follow each other.
-    pub fn set_mixing(&self, crossfade_secs: f64, beat_match: bool) {
+    pub fn set_mixing(&self, crossfade_secs: f64, beat_match: bool, bass_swap: bool) {
         self.mixing.crossfade.store(crossfade_frames(crossfade_secs), Ordering::Relaxed);
         self.mixing.beats.store(beat_match, Ordering::Relaxed);
+        self.mixing.bass_swap.store(bass_swap, Ordering::Relaxed);
     }
 
     /// Fades out and stays silent; listeners remain connected.

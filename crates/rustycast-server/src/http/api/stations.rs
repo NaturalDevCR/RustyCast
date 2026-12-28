@@ -180,7 +180,7 @@ struct StationUpdate {
     settings: StationSettings,
 }
 
-fn check_settings(app: &App, s: &StationSettings) -> ApiResult<()> {
+fn check_settings(app: &App, id: i64, s: &StationSettings) -> ApiResult<()> {
     let bad = |text: &str| Err(ApiError::invalid(text));
     timezone(&s.timezone).map_err(ApiError::invalid)?;
     if s.outputs.is_empty() || s.outputs.len() > 8 {
@@ -212,8 +212,29 @@ fn check_settings(app: &App, s: &StationSettings) -> ApiResult<()> {
     if !(-30.0..=-8.0).contains(&s.target_lufs) {
         return bad("the loudness must be between -30 and -8 LUFS");
     }
-    let sep = &s.separation;
-    if sep.track_minutes.max(sep.artist_minutes).max(sep.title_minutes) > Separation::MAX_MINUTES {
+    let dj = &s.auto_dj;
+    if !(1..=10).contains(&dj.lookahead) || !(1..=10000).contains(&dj.minimum_votes) {
+        return bad("choose 1 to 10 songs and 1 to 10000 votes");
+    }
+    if dj.energy.len() > 50 {
+        return bad("too many energy curves");
+    }
+    for curve in &dj.energy {
+        check_windows(std::slice::from_ref(&curve.window))?;
+        if !(1.0..=10.0).contains(&curve.start) || !(1.0..=10.0).contains(&curve.end) {
+            return bad("energy must be between 1 and 10");
+        }
+    }
+    if let Some(playlist) = dj.emergency_playlist
+        && !app
+            .store
+            .playlists(id)?
+            .iter()
+            .any(|p| p.id == playlist && p.enabled && !p.settings.jingle)
+    {
+        return bad("choose an enabled music playlist of this station");
+    }
+    if s.separation.longest() > Separation::MAX_MINUTES {
         return bad("anti-repetition covers one week at most");
     }
     if s.dsp_schedule.len() > 50 {
@@ -249,7 +270,7 @@ async fn update(
     }
     let station = app
         .blocking(move |a| -> ApiResult<_> {
-            check_settings(a, &body.settings)?;
+            check_settings(a, id, &body.settings)?;
             let mut station = a.store.station(id)?;
             station.name = name;
             station.slug = body.slug;

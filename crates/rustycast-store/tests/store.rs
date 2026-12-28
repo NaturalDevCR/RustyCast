@@ -176,8 +176,14 @@ fn listeners_keep_their_recent_requests_after_an_upgrade() {
 fn queue_requests_and_history_belong_together() {
     let (_dir, s) = store();
     let st = s.create_station("bar", "Bar").unwrap().id;
-    let t: Vec<i64> =
-        (0..3).map(|i| s.save_file(&file(&format!("{i}.mp3"), "Feat. X", "T")).unwrap()).collect();
+    let t: Vec<i64> = (0..3)
+        .map(|i| s.save_file(&file(&format!("{i}.mp3"), "Karol G & Shakira", "T")).unwrap())
+        .collect();
+    let artists = ["karol g", "shakira"];
+    let p = s.create_playlist(st, "Pop", &PlaylistSettings::default()).unwrap();
+    s.add_playlist_tracks(p.id, &t).unwrap();
+    assert_eq!(&*s.candidates(p.id).unwrap()[0].artists, artists);
+    assert_eq!(&*s.facts(t[0]).unwrap().artists, artists);
     let last = s.enqueue(st, t[0], false, "ana").unwrap();
     s.enqueue(st, t[1], true, "ana").unwrap();
     let queue: Vec<i64> = s.queue(st).unwrap().iter().map(|p| p.track.id).collect();
@@ -211,7 +217,9 @@ fn queue_requests_and_history_belong_together() {
     assert_eq!(s.request(r.id).unwrap().status, RequestStatus::Played);
     let history = s.history(st, 0, i64::MAX, None, 10).unwrap();
     assert_eq!((history.len(), history[1].seconds, history[1].listeners), (3, Some(12.5), 4));
-    assert_eq!(s.recent_plays(st, 0).unwrap().len(), 3);
+    let recent = s.recent_plays(st, 0).unwrap();
+    assert_eq!(recent.len(), 3);
+    assert!(recent.iter().all(|p| *p.artists == artists));
 
     s.forget_track(t[2]).unwrap();
     assert_eq!(
@@ -1145,7 +1153,11 @@ fn only_reliable_beats_are_matched() {
     let (_dir, s) = store();
     let f = file("a.mp3", "A", "a");
     let id = s.save_file(&f).unwrap();
-    let beats = || s.beats(&s.track(id).unwrap()).unwrap();
+    let beats = || {
+        let grid = s.beats(&s.track(id).unwrap()).unwrap();
+        assert_eq!(s.facts(id).unwrap().mix.reliable_beats, grid.is_some());
+        grid
+    };
     assert_eq!(beats(), None, "not analyzed");
     let save = |rhythm| {
         s.save_analysis(id, &f.path, &AnalysisResult { rhythm, ..analysis(1) }).unwrap();
@@ -1735,4 +1747,18 @@ fn closed_wishes_stay_for_at_least_thirty_days() {
     s.prune(7).unwrap();
     assert!(s.wishes(station).unwrap().is_empty());
     assert!(!s.is_unwanted(station, "No", "Band").unwrap());
+}
+
+#[test]
+fn withdrawn_votes_stop_counting_toward_the_rotation_minimum() {
+    let (_dir, s) = store();
+    let id = s.save_file(&file("vote.wav", "Test", "Vote")).unwrap();
+    for n in 0..5 {
+        let vote = if n == 4 { Vote::Dislike } else { Vote::Like };
+        s.rate(id, &format!("test-{n}"), "", Some(vote)).unwrap();
+    }
+    assert!(s.dj_ratings(6).unwrap().is_empty());
+    assert_eq!(s.dj_ratings(5).unwrap()[&id], (4, 5));
+    s.rate(id, "test-1", "", None).unwrap();
+    assert!(s.dj_ratings(5).unwrap().is_empty());
 }

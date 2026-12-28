@@ -7,14 +7,15 @@
 mod keys;
 mod planner;
 mod rules;
+mod sequence;
 mod time;
 
-pub use keys::{artist_key, simplify, title_key};
+pub use keys::{artist_key, artist_keys, simplify, title_key};
 pub use planner::{
-    Decision, Forecast, Inputs, Pick, Planner, Played, Relaxed, Source, State, TrackFacts,
+    Decision, Forecast, Inputs, Pick, Planner, Played, Reason, Relaxed, Source, State, TrackFacts,
 };
 pub use rules::{
-    Candidate, Clockwheel, ClockwheelStep, Mix, Order, Playlist, PlaylistKind, Rules, Separation,
-    StepContent, same_mood,
+    AutoDj, Candidate, Clockwheel, ClockwheelStep, EnergyCurve, Mix, Order, Playlist, PlaylistKind,
+    Rules, Separation, StepContent, Tags, same_mood,
 };
 pub use time::{TimeOfDay, Window, is_active};

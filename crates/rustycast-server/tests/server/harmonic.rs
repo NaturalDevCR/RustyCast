@@ -64,6 +64,35 @@ fn the_auto_dj_prefers_songs_that_fit() {
 }
 
 #[test]
+fn upcoming_times_include_each_overlap_but_keep_the_song_length() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let songs = s.api(&admin, "GET", "/tracks", Value::Null).ok();
+    for song in songs["tracks"].as_array().unwrap() {
+        let path = format!("/tracks/{}/cue", song["id"]);
+        let cue = json!({ "cue_in": 1.0, "cue_out": 7.0, "mix_at": 5.0 });
+        s.api(&admin, "PUT", &path, cue).ok();
+    }
+    let path = format!("/stations/{id}/settings");
+    for (fade, step) in [(2.0, 4), (0.0, 6)] {
+        let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+        station["settings"]["beat_match"] = json!(false);
+        station["settings"]["crossfade_secs"] = json!(fade);
+        s.api(&admin, "PUT", &path, station).ok();
+        let queue = format!("/stations/{id}/queue?count=16");
+        let items = s.api(&admin, "GET", &queue, Value::Null).ok();
+        let tracks = items.as_array().unwrap();
+        assert_eq!(tracks.len(), 16);
+        assert!(tracks.iter().all(|t| t["seconds"] == 6.0));
+        assert_eq!(
+            tracks[15]["at"].as_i64().unwrap() - tracks[0]["at"].as_i64().unwrap(),
+            15 * step
+        );
+    }
+}
+
+#[test]
 fn the_queue_says_where_beats_will_match() {
     let s = Server::new();
     let admin = s.admin();
@@ -186,4 +215,43 @@ fn the_song_on_air_shows_its_values() {
     assert_eq!(values(now()), [json!(123.6), json!("8A"), json!(6.5)]);
     correct(json!({ "bpm": 61.8, "key": "8A", "energy": 6.5 }));
     assert_eq!(values(now())[0], 61.8, "a correction shows at once");
+}
+
+#[test]
+fn planning_settings_are_checked_saved_and_explained() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let path = format!("/stations/{id}/settings");
+    let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+    let dj = &mut station["settings"]["auto_dj"];
+    assert_eq!(dj["use_votes"], false);
+    assert_eq!(dj["lookahead"], 5);
+    let mut body = station.clone();
+    for (key, bad) in [("lookahead", 11), ("minimum_votes", 0), ("emergency_playlist", 9999)] {
+        body["settings"]["auto_dj"][key] = json!(bad);
+        assert_eq!(s.api(&admin, "PUT", &path, body).status, 422);
+        body = station.clone();
+    }
+    let playlist =
+        s.api(&admin, "GET", &format!("/stations/{id}/playlists"), Value::Null).ok()[0].clone();
+    let list_id = &playlist["id"];
+    let mut list = playlist.clone();
+    list["settings"]["kind"] = json!({"type":"manual"});
+    s.api(&admin, "PUT", &format!("/stations/{id}/playlists/{list_id}"), list).ok();
+    body["settings"]["auto_dj"] = json!({
+        "lookahead":8, "align_hour":true, "bass_swap":true,
+        "use_votes":true,"minimum_votes":4, "emergency_playlist":list_id,
+        "energy":[{"start":4.0,"end":11.0,"window":{"from":"20:00","to":"23:00","days":[]}}]
+    });
+    assert_eq!(s.api(&admin, "PUT", &path, body.clone()).status, 422);
+    body["settings"]["auto_dj"]["energy"][0]["end"] = json!(8.0);
+    s.api(&admin, "PUT", &path, body.clone()).ok();
+    assert_eq!(
+        s.api(&admin, "GET", &path, Value::Null).ok()["settings"]["auto_dj"],
+        body["settings"]["auto_dj"]
+    );
+    let q = s.api(&admin, "GET", &format!("/stations/{id}/queue?count=3"), Value::Null).ok();
+    assert_eq!(q[1]["reason"], "emergency", "{q}");
+    assert_eq!(q[1]["source"]["type"], "emergency");
 }
