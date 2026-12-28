@@ -4,6 +4,7 @@
     bpm_max?: number
     key?: string
     compatible?: boolean
+    mood?: number
   }
 
   /**
@@ -19,11 +20,23 @@
 </script>
 
 <script lang="ts">
+  import type { S } from '../lib/api'
   import { lang, t } from '../lib/i18n.svelte'
   import { KEYS, keyName } from '../lib/keys'
+  import { live } from '../lib/live.svelte'
+  import { loadMoods } from '../lib/moods'
   import Field from '../ui/Field.svelte'
 
   let { filters = $bindable() }: { filters: Filters } = $props()
+
+  let moods = $state.raw<S['LibraryMood'][]>([])
+  $effect(() => {
+    void live.libraryVersion
+    loadMoods().then(
+      (all) => (moods = all),
+      () => {},
+    )
+  })
 
   // An empty number field is null, which the address must not contain.
   const number = (e: Event) => {
@@ -78,5 +91,18 @@
     />
     {t('library.compatible')}
   </label>
+  {#if moods.length}
+    <Field label={t('mood')} class="w-44">
+      <select
+        class="input"
+        value={filters.mood ?? ''}
+        onchange={(e) =>
+          (filters = { ...filters, mood: Number(e.currentTarget.value) || undefined })}
+      >
+        <option value="">{t('library.key_any')}</option>
+        {#each moods as mood (mood.id)}<option value={mood.id}>{mood.name}</option>{/each}
+      </select>
+    </Field>
+  {/if}
   <button class="btn" onclick={() => (filters = {})}>{t('library.filters_clear')}</button>
 </div>

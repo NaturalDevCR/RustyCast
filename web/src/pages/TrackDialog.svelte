@@ -11,6 +11,7 @@
   import Dialog from '../ui/Dialog.svelte'
   import Field from '../ui/Field.svelte'
   import { outline, wave } from '../ui/waves'
+  import TrackMoods from './TrackMoods.svelte'
   import TrackRhythm from './TrackRhythm.svelte'
 
   let {
@@ -209,6 +210,15 @@
   </div>
 
   <TrackRhythm
+    {track}
+    {manager}
+    onsaved={(saved) => {
+      track = saved
+      onsaved()
+    }}
+  />
+
+  <TrackMoods
     {track}
     {manager}
     onsaved={(saved) => {

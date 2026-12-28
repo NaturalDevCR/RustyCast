@@ -5,6 +5,7 @@
   import { lang, t } from '../lib/i18n.svelte'
   import { KEYS, keyName } from '../lib/keys'
   import { live } from '../lib/live.svelte'
+  import { loadMoods, suggestGenres } from '../lib/moods'
   import { KINDS, blank, complete, type Kind, type Rule } from '../lib/rules'
   import { attempt } from '../lib/toast.svelte'
   import Values from '../ui/Values.svelte'
@@ -33,6 +34,7 @@
     genre: t('track.genre'),
     artist: t('track.artist'),
     year: t('track.year'),
+    mood: t('mood'),
     folder: t('rules.folder'),
     added: t('rules.added'),
   })
@@ -42,10 +44,19 @@
   const places = $derived(
     folders.map((f) => ({ value: f.path, label: f.path || t('library.root') })),
   )
-  const suggest = (field: 'genre' | 'artist') => async (search: string) =>
-    (await ok(api.GET('/api/v1/tracks/values', { params: { query: { field, search } } }))).map(
-      (v) => v.value,
+  const suggestArtists = async (search: string) =>
+    (
+      await ok(api.GET('/api/v1/tracks/values', { params: { query: { field: 'artist', search } } }))
+    ).map((v) => v.value)
+
+  let moods = $state.raw<S['LibraryMood'][]>([])
+  $effect(() => {
+    void live.libraryVersion
+    loadMoods().then(
+      (all) => (moods = all),
+      () => {},
     )
+  })
 
   $effect(() => {
     void live.libraryVersion
@@ -104,7 +115,7 @@
   {/each}
 {/snippet}
 
-{#snippet not(rule: Extract<Rule, { values: string[] }>, i: number)}
+{#snippet not(rule: Extract<Rule, { values: unknown[] }>, i: number)}
   <select
     class="input w-auto!"
     aria-label={t('rules.condition')}
@@ -197,13 +208,27 @@
                   </label>
                 {/each}
               {/if}
+            {:else if rule.type === 'mood'}
+              {@render not(rule, i)}
+              <Values
+                values={rule.values.map(String)}
+                label={names.mood}
+                options={moods.map((m) => ({ value: String(m.id), label: m.name }))}
+                readonly={!own}
+                onchange={(values) => put(i, { ...rule, values: values.map(Number) })}
+              />
+              {#if own && !moods.length}<span class="hint">{t('rules.no_moods')}</span>{/if}
             {:else}
               {@render not(rule, i)}
               <Values
                 values={rule.values}
                 label={names[rule.type]}
                 options={rule.type === 'folder' ? places : undefined}
-                suggest={rule.type === 'folder' ? undefined : suggest(rule.type)}
+                suggest={rule.type === 'folder'
+                  ? undefined
+                  : rule.type === 'genre'
+                    ? suggestGenres
+                    : suggestArtists}
                 readonly={!own}
                 onchange={(values) => put(i, { ...rule, values })}
               />
@@ -256,7 +281,7 @@
                 : ''}
             </p>
           {/if}
-          {#if found.waiting && rules.some((r) => ['tempo', 'energy', 'key'].includes(r.type))}
+          {#if found.waiting && rules.some( (r) => ['tempo', 'energy', 'key', 'mood'].includes(r.type) )}
             <p>{t('rules.waiting', { n: found.waiting })}</p>
           {/if}
         {/if}

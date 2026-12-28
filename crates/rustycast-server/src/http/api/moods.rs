@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use rustycast_store::{Mood, MoodLimits, Role, RulePreview};
+use rustycast_store::{MoodLimits, Role, RulePreview};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -76,8 +76,9 @@ impl MoodEdit {
 
 #[derive(Serialize, ToSchema)]
 struct LibraryMood {
-    #[serde(flatten)]
-    mood: Mood,
+    id: i64,
+    name: String,
+    limits: MoodLimits,
     /// How many tracks have it. Only if asked for.
     tracks: Option<i64>,
 }
@@ -102,7 +103,7 @@ async fn moods(
         let counts = q.count.then(|| a.store.count_moods(auth.limit())).transpose()?;
         let moods = a.store.library_moods()?.into_iter().map(|mood| {
             let tracks = counts.as_ref().map(|c| c.get(&mood.id).copied().unwrap_or(0));
-            LibraryMood { mood, tracks }
+            LibraryMood { id: mood.id, name: mood.name, limits: mood.limits, tracks }
         });
         ApiResult::Ok(Json(moods.collect()))
     })

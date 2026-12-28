@@ -65,6 +65,8 @@ curl -H "Authorization: Bearer rc_…" http://192.168.1.20:8000/api/v1/stations
 
 A playlist can have one or more moods, which are set in its settings. A station offers all moods of its playlists. With a mood, it uses the playlists of that mood and those without any. Their hours, weights and switches stay as they are, so the mood continues when the next playlist of the day takes over.
 
+These moods belong to playlists. Songs can have [moods of their own](library.md#moods), and the rule **Mood** fills a playlist with them.
+
 - The change is heard from the next track on. Call `skip` afterwards to hear it at once.
 - The queue, requests and a playlist started by hand play in any mood.
 - If a mood leaves nothing to play, the station ignores it until there is something again.

@@ -1293,6 +1293,185 @@
         }
       }
     },
+    "/api/v1/moods": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "The moods that songs can have.",
+        "operationId": "library_moods",
+        "parameters": [
+          {
+            "name": "count",
+            "in": "query",
+            "description": "Also count the tracks.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LibraryMood"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Create a mood. Songs within its limits have it from now on. Needs an account for all stations.",
+        "operationId": "library_create_mood",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoodEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/moods/preview": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Which tracks would have a mood because of some limits. Nothing changes.",
+        "operationId": "library_preview_mood",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoodLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulePreview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/moods/{mood}": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Change the name or the limits of a mood. Corrections by hand stay.",
+        "operationId": "library_update_mood",
+        "parameters": [
+          {
+            "name": "mood",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoodEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Delete a mood and its corrections. Not possible while a rule of a playlist uses it.",
+        "operationId": "library_delete_mood",
+        "parameters": [
+          {
+            "name": "mood",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      }
+    },
+    "/api/v1/moods/{mood}/tracks": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Correct a mood of some tracks by hand.",
+        "operationId": "library_set_track_moods",
+        "parameters": [
+          {
+            "name": "mood",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackMoods"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {}
+        }
+      }
+    },
     "/api/v1/password": {
       "put": {
         "tags": [
@@ -4500,6 +4679,16 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "mood",
+            "in": "query",
+            "description": "Only tracks with this mood.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           },
           {
@@ -8108,6 +8297,34 @@
           "playlist"
         ]
       },
+      "LibraryMood": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "limits"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/MoodLimits"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tracks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many tracks have it. Only if asked for."
+          }
+        }
+      },
       "LibraryStats": {
         "type": "object",
         "required": [
@@ -8472,6 +8689,79 @@
             "description": "One of the `moods` of the station."
           }
         }
+      },
+      "MoodEdit": {
+        "type": "object",
+        "required": [
+          "name",
+          "limits"
+        ],
+        "properties": {
+          "limits": {
+            "$ref": "#/components/schemas/MoodLimits"
+          },
+          "name": {
+            "type": "string",
+            "description": "Up to 40 characters, without commas."
+          }
+        }
+      },
+      "MoodLimits": {
+        "type": "object",
+        "description": "Which songs have a mood on their own. Without any limit or genre, none do.",
+        "properties": {
+          "energy_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "default": null
+          },
+          "energy_min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "From 1, very calm, to 10.",
+            "default": null
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Songs of these genres may be up to 2 points outside of the energy, or have none. `House`\nincludes `Deep House`.",
+            "default": []
+          },
+          "not_genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Songs of these genres never have the mood on their own.",
+            "default": []
+          },
+          "tempo_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "default": null
+          },
+          "tempo_min": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Beats per minute.",
+            "default": null
+          }
+        },
+        "additionalProperties": false
       },
       "MoveTracks": {
         "type": "object",
@@ -12126,7 +12416,8 @@
           "gain_db",
           "tempo",
           "key",
-          "energy"
+          "energy",
+          "moods"
         ],
         "properties": {
           "added_at": {
@@ -12194,6 +12485,12 @@
           "missing": {
             "type": "boolean",
             "description": "The file has disappeared from the disk."
+          },
+          "moods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackMood"
+            }
           },
           "path": {
             "type": "string",
@@ -12346,6 +12643,55 @@
               "null"
             ],
             "description": "The one that counts: `manual`, else `tag`, else `auto`."
+          }
+        }
+      },
+      "TrackMood": {
+        "type": "object",
+        "description": "A mood of a song.",
+        "required": [
+          "id",
+          "name",
+          "has",
+          "manual"
+        ],
+        "properties": {
+          "has": {
+            "type": "boolean",
+            "description": "`false` if somebody took it away by hand. Moods that a song simply does not have are not\nlisted."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "Decided by hand."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "TrackMoods": {
+        "type": "object",
+        "required": [
+          "tracks"
+        ],
+        "properties": {
+          "has": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` gives the mood to the tracks and `false` takes it away. `null` returns to the limits\nof the mood."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         }
       },
@@ -12554,6 +12900,32 @@
                 "type": "array",
                 "items": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Moods of the library, by their numbers.",
+            "required": [
+              "values",
+              "type"
+            ],
+            "properties": {
+              "not": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "mood"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64"
                 }
               }
             }

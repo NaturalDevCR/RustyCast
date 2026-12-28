@@ -14,6 +14,7 @@ test('a rule is complete with one value', () => {
     { type: 'year', max: 1999 },
     { type: 'key', keys: ['8A'] },
     { type: 'folder', values: [''] },
+    { type: 'mood', values: [1] },
     { type: 'added', from: '2026-01-01' },
   ]
   expect(yes.filter((r) => !complete(r))).toEqual([])

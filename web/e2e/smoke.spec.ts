@@ -127,15 +127,15 @@ test('songs are found by tempo and key', async () => {
   await expect(save).toBeDisabled()
   await dialog.getByRole('button', { name: 'Close' }).click()
 
-  await button('Tempo and key').click()
+  await button('Filters').click()
   await page.getByLabel('BPM from').fill('120')
   await page.getByLabel('BPM to').fill('126')
   await page.getByLabel('BPM to').press('Tab')
   await expect(page.getByRole('row')).toHaveCount(2)
   // An active filter is not signalled by colour only.
-  const toggle = button('Tempo and key')
-  await expect(toggle).toHaveAccessibleName('Tempo and key (filtering)')
-  await expect(toggle).toHaveAttribute('title', 'Tempo and key (filtering)')
+  const toggle = button('Filters')
+  await expect(toggle).toHaveAccessibleName('Filters (active)')
+  await expect(toggle).toHaveAttribute('title', 'Filters (active)')
   await expect(page.getByRole('row', { name: /Tone 262/ })).toContainText('124')
   await page.getByRole('combobox', { name: 'Key' }).selectOption('9A')
   await expect(page.getByRole('row', { name: /Tone 262/ })).toHaveCount(0)
@@ -149,8 +149,8 @@ test('songs are found by tempo and key', async () => {
   expect((await asked).url()).not.toContain('compatible')
   await button(/^Clear$/).click()
   await expect(page.getByRole('row')).toHaveCount(7)
-  await expect(button('Tempo and key')).toHaveAccessibleName('Tempo and key')
-  await button('Tempo and key').click()
+  await expect(button('Filters')).toHaveAccessibleName('Filters')
+  await button('Filters').click()
 
   await button(/^Tone 262/).dblclick()
   // The cue points have a button of the same name.
@@ -176,7 +176,7 @@ test('a tempo limit covers what the list shows as that number', async () => {
     await page.getByLabel('BPM to').press('Tab')
   }
   const row = page.getByRole('row', { name: /Tone 262/ })
-  await button('Tempo and key').click()
+  await button('Filters').click()
 
   await tempo(109.98)
   await range('110', '')
@@ -197,7 +197,7 @@ test('a tempo limit covers what the list shows as that number', async () => {
   await expect(page.getByRole('alert')).toHaveText('The lowest tempo must not be above the highest')
 
   await button(/^Clear$/).click()
-  await button('Tempo and key').click()
+  await button('Filters').click()
   await tempo(null)
   await expect(page.getByRole('row')).toHaveCount(7)
   // The browser reports the refused requests as well.
@@ -237,7 +237,7 @@ test('a tempo that nobody touched is not sent as a correction', async () => {
 })
 
 test('a new folder is in sight although songs were filtered', async () => {
-  await button('Tempo and key').click()
+  await button('Filters').click()
   await page.getByLabel('BPM from').fill('120')
   await page.getByLabel('BPM from').press('Tab')
   await expect(page.getByText('Nothing found.')).toBeVisible()
@@ -247,7 +247,7 @@ test('a new folder is in sight although songs were filtered', async () => {
   await page.getByRole('textbox', { name: 'Name' }).press('Escape')
   await page.keyboard.press('Delete')
   await expect(page.getByRole('row')).toHaveCount(7)
-  await button('Tempo and key').click()
+  await button('Filters').click()
 })
 
 test('the library shows how far the analysis is', async () => {
@@ -296,7 +296,7 @@ test('a list that cannot be loaded says why', async () => {
   await page.getByLabel('Search by title').fill('')
   await rows.filter({ hasText: 'Tone 220' }).click()
   await expect(page.getByText('1 selected')).toBeVisible()
-  await button('Tempo and key').click()
+  await button('Filters').click()
   await range('200', '100')
   await expect(alert).toHaveText('The lowest tempo must not be above the highest')
   await expect(rows).toHaveCount(1)
@@ -307,7 +307,7 @@ test('a list that cannot be loaded says why', async () => {
   await range('', '')
   await expect(rows).toHaveCount(7)
   await expect(alert).toHaveCount(0)
-  await button('Tempo and key').click()
+  await button('Filters').click()
   await go('Music library')
   await expect(rows).toHaveCount(7)
 
@@ -582,6 +582,117 @@ test('a mood is chosen for the station', async () => {
   await page.getByRole('dialog').last().getByRole('button', { name: 'Delete' }).last().click()
   await playlists.click()
   await expect(page.getByRole('link', { name: /^Loud/ })).toHaveCount(0)
+})
+
+test('songs get moods on their own, and people correct them', async () => {
+  const dialog = page.getByRole('dialog')
+  const row = page.getByRole('row', { name: /Tone 262/ })
+  await go('Music library')
+  await button(/^Tone 262/).dblclick()
+  await dialog.getByRole('spinbutton', { name: 'Energy' }).fill('8.4')
+  await dialog.getByRole('button', { name: 'Save values' }).click()
+  await expect(dialog.getByText('Corrected by hand, begins with 8.4')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await page.getByRole('button', { name: 'Moods', exact: true }).click()
+  await expect(dialog.getByText('There are no moods yet.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Add examples' }).click()
+  await expect(dialog.getByRole('listitem')).toHaveCount(4)
+  await expect(dialog.getByRole('listitem').last()).toContainText('1 tracks · Energy 7–10')
+  await dialog.getByRole('button', { name: 'Change mood: Party' }).click()
+  await dialog.getByLabel('From').first().fill('9')
+  await expect(dialog.getByText('Songs that get it: 0 tracks')).toBeVisible()
+  await dialog.getByLabel('From').first().fill('8')
+  await expect(dialog.getByText('Songs that get it: 1 tracks')).toBeVisible()
+  await expect(dialog.getByRole('status')).toContainText('Tone 262')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('listitem').last()).toContainText('Energy 8–10')
+  await dialog.getByRole('button', { name: 'New mood' }).click()
+  await dialog.getByLabel('Name').fill('Romantic')
+  await expect(dialog.getByText('you choose the songs by hand')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog.getByRole('listitem').last()).toContainText('only by hand')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(row).toContainText('Party')
+
+  // By hand in one song, and in several.
+  await button(/^Tone 262/).dblclick()
+  const moods = dialog.getByRole('region', { name: 'Moods' })
+  await moods.getByRole('button', { name: 'Romantic' }).click()
+  await moods.getByRole('button', { name: 'Party' }).click()
+  await expect(moods.getByRole('button', { name: 'Party' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  )
+  await expect(moods.getByRole('button', { name: /Romantic.*by hand/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(row).toContainText('Romantic')
+  await expect(row).not.toContainText('Party')
+  await row.getByRole('checkbox').check()
+  await page.getByRole('toolbar').getByRole('button', { name: 'Correct moods' }).click()
+  await dialog.getByLabel('Party').selectOption('Back to automatic')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(row).toContainText('Party')
+  await page.getByRole('toolbar').getByRole('button', { name: 'Cancel' }).click()
+
+  await button('Filters').click()
+  await page.getByRole('combobox', { name: 'Mood' }).selectOption('Romantic')
+  await expect(page.getByRole('row')).toHaveCount(2)
+  await button(/^Clear$/).click()
+  await button('Filters').click()
+
+  // In a rule, and as a suggestion for the mood of a playlist.
+  await page.getByRole('link', { name: 'Lobby' }).first().click()
+  await page.getByRole('link', { name: 'Playlists' }).last().click()
+  await page.getByRole('link', { name: /Day/ }).click()
+  const rules = page.getByRole('form', { name: 'Rules' })
+  await rules.getByLabel('Add rule').selectOption('Mood')
+  await rules.getByRole('combobox', { name: 'Mood' }).selectOption('Party')
+  await expect(rules.getByText('Fulfil all rules: 1 tracks')).toBeVisible()
+  await rules.getByRole('button', { name: 'Save' }).click()
+  await expect(rules.getByRole('button', { name: 'Save' })).toHaveCount(0)
+  await button('Settings').click()
+  await expect(dialog.getByRole('button', { name: 'Add mood: Romantic' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  // A mood that a playlist needs stays. The other tests expect songs without moods.
+  await go('Music library')
+  await page.getByRole('button', { name: 'Moods', exact: true }).click()
+  const remove = async (name: string) => {
+    await dialog.getByRole('button', { name: `Change mood: ${name}` }).click()
+    await dialog.first().getByRole('button', { name: 'Delete' }).click()
+    await dialog.last().getByRole('button', { name: 'Delete' }).last().click()
+  }
+  await remove('Party')
+  await expect(page.getByText('a rule of the playlist `Day` uses this mood')).toBeVisible()
+  // The browser reports the refused request as well.
+  expect(problems.splice(0)).toEqual([expect.stringContaining('409')])
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('link', { name: 'Lobby' }).first().click()
+  await page.getByRole('link', { name: 'Playlists' }).last().click()
+  await page.getByRole('link', { name: /Day/ }).click()
+  await button('Remove rule: Mood').click()
+  await rules.getByRole('button', { name: 'Save' }).click()
+  await expect(rules.getByRole('button', { name: 'Save' })).toHaveCount(0)
+  await go('Music library')
+  await page.getByRole('button', { name: 'Moods', exact: true }).click()
+  for (const name of ['Party', 'Lively', 'Soft', 'Calm', 'Romantic']) {
+    await remove(name)
+    await expect(dialog.getByRole('button', { name: `Change mood: ${name}` })).toHaveCount(0)
+  }
+  await expect(dialog.getByText('There are no moods yet.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await button(/^Tone 262/).dblclick()
+  await dialog
+    .getByRole('form', { name: 'Tempo, key and energy' })
+    .getByRole('button', { name: 'Back to automatic' })
+    .click()
+  await expect(dialog.getByText('From 1, very calm, to 10')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
 })
 
 test('files are managed like on a computer', async () => {

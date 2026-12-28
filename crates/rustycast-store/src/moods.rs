@@ -34,7 +34,7 @@ pub struct MoodLimits {
     pub not_genres: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mood {
     pub id: i64,
     pub name: String,
