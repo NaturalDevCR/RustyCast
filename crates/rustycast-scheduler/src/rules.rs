@@ -82,6 +82,10 @@ impl Tags {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mix {
+    /// A sharp automatic ending, a naturally fading outro and a confident downbeat.
+    pub dry_end: bool,
+    pub fading_end: bool,
+    pub beat_start: bool,
     pub evidence: Option<rustycast_cues::Evidence>,
     pub opening: Option<rustycast_cues::Profile>,
     pub exit: Option<rustycast_cues::Profile>,
@@ -111,6 +115,17 @@ pub struct Mix {
 const ENERGY_STEP: f32 = 2.0;
 
 impl Mix {
+    pub fn smart(self) -> rustycast_cues::SmartMix {
+        rustycast_cues::SmartMix {
+            dry_end: self.dry_end,
+            fading_end: self.fading_end,
+            beat_start: self.beat_start,
+            overlap: self.overlap.map(f64::from),
+            vocal_in: self.vocal_in.map(f64::from),
+            vocal_tail: self.vocal_tail.map(f64::from),
+        }
+    }
+
     /// Whether `next` begins about as energetic as this song ends. In doubt it does, so that songs
     /// without analysis are not left out.
     pub fn energy_fits(&self, next: &Self) -> bool {

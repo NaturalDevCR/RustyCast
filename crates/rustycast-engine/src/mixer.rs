@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::beats::{beat_match, earliest};
 use crate::deck::Deck;
+use crate::transition::QUICK_START_SECS;
 use crate::{
     BLOCK_SAMPLES, BeatMatch, StartDelay, TrackRequest, TrackSource, frames_to_secs, lock,
     secs_to_frames,
@@ -20,8 +21,6 @@ const LOOKAHEAD_SECS: f64 = 4.0;
 const PRELOAD_SECS: f64 = 5.0;
 const SKIP_FADE_SECS: f64 = 0.8;
 const STOP_FADE_SECS: f64 = 3.0;
-/// Length of the fade-in when the outgoing track is already fading by itself.
-const QUICK_START_SECS: f64 = 0.02;
 /// A track that delivers nothing for this long is given up.
 const STARVED_SECS: f64 = 5.0;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -273,7 +272,7 @@ impl Mixer {
         }
         let Some(playing) = &self.current else { return true };
         let matched = || earliest(&playing.track, frames_to_secs(self.mixing.crossfade()));
-        let mix_at = playing.track.mix_at;
+        let mix_at = playing.track.mix_point();
         let mix_at = if self.mixing.beats() { matched().or(mix_at) } else { mix_at };
         let mix_soon = mix_at.is_some_and(|at| playing.deck.position() >= at - PRELOAD_SECS);
         self.skip || mix_soon || playing.deck.remaining().is_some()
@@ -289,28 +288,44 @@ impl Mixer {
     }
 
     /// Decides whether the prepared track starts now, and how long the overlap lasts.
-    fn transition(&self) -> Option<(u64, u64, EndReason)> {
+    fn transition(&self) -> Option<(u64, u64, EndReason, bool)> {
         let next = self.next.as_ref()?;
         let quick = secs_to_frames(QUICK_START_SECS);
-        let Some(playing) = &self.current else { return Some((0, quick, EndReason::Finished)) };
+        let Some(playing) = &self.current else {
+            return Some((0, quick, EndReason::Finished, false));
+        };
         let remaining = playing.deck.remaining();
         if self.skip {
-            return Some((secs_to_frames(SKIP_FADE_SECS), quick, EndReason::Skipped));
+            return Some((secs_to_frames(SKIP_FADE_SECS), quick, EndReason::Skipped, false));
         }
         if remaining == Some(0) {
-            return Some((0, quick, EndReason::Finished));
+            return Some((0, quick, EndReason::Finished, false));
         }
         let crossfade = self.mixing.crossfade();
         if crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
             return None;
         }
+        let finish = |fade, matched| {
+            let plan = playing.track.transition_to(
+                &next.track,
+                frames_to_secs(fade),
+                matched,
+                self.mixing.bass_swap.load(Ordering::Relaxed),
+            );
+            (
+                secs_to_frames(plan.fade_out),
+                secs_to_frames(plan.fade_in),
+                EndReason::Finished,
+                plan.bass_swap,
+            )
+        };
         // Too late for a match, the usual crossfade is left.
         if let Some((wait, fade)) = self.match_in() {
-            return (wait == 0).then_some((fade, fade, EndReason::Finished));
+            return (wait == 0).then(|| finish(fade, next.beat_match));
         }
-        if let Some(at) = playing.track.mix_at {
+        if let Some(at) = playing.track.mix_point() {
             let fade = crossfade.min(remaining.unwrap_or(u64::MAX));
-            return (playing.deck.position() >= at).then_some((fade, quick, EndReason::Finished));
+            return (playing.deck.position() >= at).then(|| finish(fade, None));
         }
         // Without a mix point the overlap ends exactly with the file. Short tracks are not
         // consumed by their own crossfade.
@@ -318,7 +333,7 @@ impl Mixer {
         let fade = crossfade.min(half / 2);
         (remaining? <= fade).then(|| {
             let fade = remaining.unwrap_or(fade);
-            (fade, fade, EndReason::Finished)
+            finish(fade, None)
         })
     }
 
@@ -364,14 +379,10 @@ impl Mixer {
     /// Starts the prepared track if it is time.
     fn advance(&mut self, events: &mut Vec<MixerEvent>) {
         if !self.paused
-            && let Some((fade_out, fade_in, reason)) = self.transition()
+            && let Some((fade_out, fade_in, reason, swap)) = self.transition()
         {
             let mut bass = Bass::default();
-            if reason == EndReason::Finished
-                && fade_out >= secs_to_frames(0.2)
-                && self.mixing.bass_swap.load(Ordering::Relaxed)
-                && let Some(current) = &mut self.current
-            {
+            if swap && let Some(current) = &mut self.current {
                 current.bass.swap(fade_out, true);
                 bass.swap(fade_out, false);
             }
@@ -738,6 +749,55 @@ mod tests {
         let starts: Vec<f64> = rig.started().iter().map(|(_, t)| t - t0).collect();
         assert!((starts[1] - 3.0).abs() < 0.03 && (starts[2] - 5.0).abs() < 0.05, "{starts:?}");
         assert!((rig.level(t0 + 2.9) - 0.5).abs() < 0.01, "music is not faded before a jingle");
+    }
+
+    #[test]
+    fn smart_preserves_the_last_hit_even_when_both_tracks_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = clicks(dir.path(), "old.wav", 120., 0.5, 30.1);
+        let mut b = clicks(dir.path(), "new.wav", 120., 0.4, 30.1);
+        assert!(beat_match(&a, &b, 4.).is_some());
+        a.smart = Some(crate::SmartMix { dry_end: true, ..Default::default() });
+        b.smart = Some(crate::SmartMix::default());
+        let mut rig = Rig::new(vec![a, b], 4.);
+        rig.run(32.);
+        let start = rig.started()[1].1 - rig.onset();
+        assert!((start - 30.08).abs() < 0.021, "started at {start}");
+        assert!(rig.clicks().iter().any(|t| (t - rig.onset() - 29.75).abs() < 0.002));
+    }
+
+    #[test]
+    fn smart_keeps_the_downbeat_after_a_fade_even_with_bass_swap_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = track(1, constant(dir.path(), "a.wav", 0.025, 10.));
+        a.cue_out = Some(10.);
+        a.mix_at = Some(6.);
+        a.smart = Some(crate::SmartMix { fading_end: true, ..Default::default() });
+        let mut b = track(2, constant(dir.path(), "b.wav", 0.6, 10.));
+        b.smart = Some(crate::SmartMix { beat_start: true, ..Default::default() });
+        let mut rig = Rig::new(vec![a, b], 4.);
+        rig.mixer.mixing.bass_swap.store(true, Ordering::Relaxed);
+        rig.run(8.);
+        let start = rig.started()[1].1;
+        assert!(rig.level(start + 0.01) > 0.59);
+        assert!((rig.level(start + 0.4) - 0.6).abs() < 0.005);
+    }
+
+    #[test]
+    fn smart_uses_the_mix_window_to_raise_a_sustained_entrance() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = track(1, constant(dir.path(), "a.wav", 0.2, 10.0));
+        a.cue_out = Some(10.);
+        a.mix_at = Some(6.);
+        a.smart = Some(crate::SmartMix::default());
+        let mut b = track(2, constant(dir.path(), "b.wav", 0.6, 10.0));
+        b.smart = Some(crate::SmartMix::default());
+        let mut rig = Rig::new(vec![a, b], 4.0);
+        rig.run(11.);
+        let start = rig.started()[1].1;
+        assert!(rig.level(start + 0.1) < 0.25, "entry jumped to full volume");
+        assert!((rig.level(start + 2.) - 0.566).abs() < 0.012);
+        assert!((rig.level(start + 4.) - 0.6).abs() < 0.01);
     }
 
     #[test]

@@ -109,6 +109,8 @@ pub enum Reason {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Decision {
+    pub selection: crate::Selection,
+    pub mix: Mix,
     pub entry: Option<rustycast_cues::Section>,
     pub reason: Reason,
     pub track: i64,
@@ -636,6 +638,11 @@ impl Planner {
         } else {
             crate::entry::choose(rules, self.state.last_mix, c)
         };
+        let selection = if p.jingle || p.order == Order::Sequential {
+            crate::Selection::default()
+        } else {
+            crate::sequence::selection(rules, self.state.last_mix, start.mix, now)
+        };
         let facts = TrackFacts {
             tags: c.tags.clone(),
             id: c.id,
@@ -652,6 +659,8 @@ impl Planner {
             self.count_song(&facts, now);
         }
         Decision {
+            selection,
+            mix: start.mix,
             entry: start.section,
             reason,
             track: c.id,
@@ -760,6 +769,8 @@ impl Planner {
         let pick = inputs.queue.pop_front()?;
         self.count_song(&pick.track, now);
         Some(Decision {
+            selection: crate::Selection::default(),
+            mix: pick.track.mix,
             entry: None,
             track: pick.track.id,
             reason: Reason::Queue,
@@ -798,6 +809,8 @@ impl Planner {
         self.count_song(&pick.track, now);
         self.state.songs_since_request = 0;
         Some(Decision {
+            selection: crate::Selection::default(),
+            mix: pick.track.mix,
             entry: None,
             track: pick.track.id,
             reason: Reason::Request,

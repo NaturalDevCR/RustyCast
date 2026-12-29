@@ -10,6 +10,7 @@ pub use entry::{EntryMode, EntrySettings};
 mod planner;
 mod rules;
 mod sequence;
+pub use sequence::Selection;
 mod time;
 
 pub use keys::{artist_key, artist_keys, simplify, title_key};

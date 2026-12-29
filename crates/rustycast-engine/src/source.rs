@@ -24,6 +24,7 @@ pub struct TrackRequest {
     pub crossfade: bool,
     /// Known and reliable beats, to match those of the neighbours.
     pub beats: Option<Beats>,
+    pub smart: Option<crate::SmartMix>,
 }
 
 /// Time left until the next song can mix in, or until a jingle can start.
@@ -39,12 +40,12 @@ impl TrackRequest {
     pub fn next_start(&self, position: f64, remaining: Option<f64>, crossfade: f64) -> StartDelay {
         let left = remaining
             .or_else(|| self.cue_out.map(|end| end - position))
-            .or_else(|| self.mix_at.map(|at| at - position))
+            .or_else(|| self.mix_point().map(|at| at - position))
             .unwrap_or_default()
             .clamp(0.0, 36_000.0);
         let mix = if !self.crossfade || crossfade <= 0.0 {
             left
-        } else if let Some(at) = self.mix_at {
+        } else if let Some(at) = self.mix_point() {
             (at - position).clamp(0.0, left)
         } else {
             let length = (position - self.cue_in).max(0.0) + left;

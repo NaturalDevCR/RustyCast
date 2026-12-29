@@ -37,12 +37,19 @@ fn hour(rules: &Rules, now: Timestamp) -> Option<(f32, Timestamp)> {
     Some((left as f32, then))
 }
 
-fn span(seconds: f32, mix: Mix, fade: f32) -> f32 {
+fn span(seconds: f32, mix: Mix, rules: &Rules) -> f32 {
+    let fade = rules.crossfade;
     let length = seconds.clamp(1.0, 36_000.0);
-    if fade <= 0.0 {
+    if fade <= 0.0 || (rules.dj.entry.mode.adaptive() && mix.dry_end) {
         return length;
     }
     mix.mix_at.unwrap_or(length - fade.min(length / 2.0)).clamp(0.5, length)
+}
+
+fn consider_matching(r: &Rules, a: Mix, b: Mix) -> bool {
+    r.beat_match
+        && r.crossfade > 0.
+        && !(r.dj.entry.mode.adaptive() && (a.dry_end || a.smart().direct_beat(b.smart())))
 }
 
 fn beat_pair(a: Mix, b: Mix, fade: f32) -> bool {
@@ -54,6 +61,30 @@ fn beat_pair(a: Mix, b: Mix, fade: f32) -> bool {
         && a.energy_fits(&b)
         && fade * old / 60.0 >= 3.5
         && [0.5, 1.0, 2.0].iter().any(|octave| (old * octave / new - 1.0).abs() <= 0.060001)
+}
+
+/// The conditions considered when drawing this song, before later changes in
+/// the forecast. A target is a preference, never a claim of an exact match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct Selection {
+    pub target: Option<f32>,
+    pub energy: Option<f32>,
+    pub tempo: bool,
+    pub key: bool,
+    pub energy_fit: bool,
+}
+
+pub(crate) fn selection(r: &Rules, a: Mix, b: Mix, now: Timestamp) -> Selection {
+    let beats = consider_matching(r, a, b) && a.reliable_beats && b.reliable_beats;
+    let tolerance = r.harmonic.or_else(|| beats.then_some(0.06));
+    let pair = tolerance.is_some();
+    Selection {
+        target: target(r, now).filter(|_| b.energy.is_some()),
+        energy: b.energy,
+        tempo: pair && tolerance.is_some_and(|t| a.tempo_fits(&b, t)),
+        key: pair && a.key_fits(&b),
+        energy_fit: pair && a.energy_end.is_some() && b.energy_start.is_some() && a.energy_fits(&b),
+    }
 }
 
 pub(crate) fn explain(r: &Rules, a: Mix, b: Mix, now: Timestamp) -> Reason {
@@ -81,7 +112,7 @@ fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
             reason = Reason::TempoEnergy;
         }
     }
-    if r.beat_match && r.crossfade > 0.0 {
+    if consider_matching(r, a, b) {
         if beat_pair(a, b, r.crossfade) {
             reason = Reason::Beats;
         } else {
@@ -90,7 +121,7 @@ fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
     }
     if let Some(goal) = energy {
         score += b.energy.map_or(45, |e| ((e - goal).abs() * 15.0).round() as u32);
-        if b.energy.is_some() {
+        if b.energy.is_some() && reason == Reason::Rotation {
             reason = Reason::EnergyCurve;
         }
     }
@@ -192,7 +223,7 @@ pub(crate) fn shortlist(
                 next.indices[step] = idx;
                 next.starts[step] = path.elapsed;
                 next.cost += change;
-                next.elapsed += span(seconds, start.mix, r.crossfade);
+                next.elapsed += span(seconds, start.mix, r);
                 if let Some((left, jingle)) = deadline {
                     let end = if jingle { path.elapsed + seconds } else { next.elapsed };
                     let error = end - left;

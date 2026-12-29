@@ -10,6 +10,8 @@ mod mixer;
 mod source;
 mod station;
 mod stretch;
+mod transition;
+pub use transition::{SmartMix, Transition, TransitionKind};
 
 pub use beats::{BeatMatch, Beats, beat_match};
 pub use hls::HlsSegmenter;

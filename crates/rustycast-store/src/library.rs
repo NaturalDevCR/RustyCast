@@ -226,6 +226,7 @@ pub(crate) fn mix_columns(with_structure: bool) -> String {
          coalesce(t.mix_at,t.auto_mix_at) - coalesce(t.cue_in,t.auto_cue_in,0.0) AS mix_point,
          coalesce(t.cue_in,t.auto_cue_in,0.0) AS start_at, t.cue_in IS NOT NULL AS manual_start,
          coalesce(t.cue_out,t.auto_cue_out,t.duration) AS end_at,
+         t.mix_at IS NULL AND t.cue_out IS NULL AND t.auto_mix_at IS NOT NULL AS automatic_exit,
          {structure} AS structure,
          EXISTS(SELECT 1 FROM track_rhythm WHERE track=t.id AND length(grid) >= 8) AS has_grid"
     )
@@ -248,6 +249,17 @@ fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
     let mix_point: Option<f32> = r.get("mix_point")?;
     let overlap = mix_point.zip(until).map(|(point, end)| (end - from - point).max(0.));
     let exit_at = mix_point.map(|p| from + p).or_else(|| until.map(|end| (end - 2.).max(from)));
+    // The analyzer clamps a full-level ending to a 300 ms overlap. A longer
+    // tail alone is insufficient evidence for a fade: check the measured fall.
+    let automatic = r.get::<_, bool>("automatic_exit")?;
+    let dry_end = automatic && overlap.is_some_and(|v| (0.28..=0.32).contains(&v));
+    let fading_end = automatic
+        && overlap.is_some_and(|v| v >= 1.5)
+        && exit_at.zip(until).is_some_and(|(at, end)| {
+            let before = structure.profile((at - 2.).max(from));
+            let tail = structure.profile((end - 0.5).max(at));
+            before.zip(tail).is_some_and(|(a, b)| a.level - b.level > 0.18 && b.level < 0.65)
+        });
     structure.add_pickups(from);
     if r.get::<_, bool>("manual_start")? {
         structure.sections.clear();
@@ -266,6 +278,12 @@ fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
     let tempo = tempo(r)?;
     Ok((
         Mix {
+            dry_end,
+            fading_end,
+            beat_start: reliable_tempo(&tempo)
+                && structure.bars.iter().any(|&t| (t - from).abs() < 0.09)
+                && structure.evidence.is_some_and(|e| e.bar >= 0.55)
+                && structure.profile(from).is_some_and(|p| p.bass >= 0.25 && p.rhythm >= 0.4),
             evidence: structure.evidence,
             opening: structure.profile(from),
             exit: exit_at.and_then(|at| structure.profile(at)),

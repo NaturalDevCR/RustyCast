@@ -1868,3 +1868,28 @@ fn deep_results_and_corrections_are_reversible_and_cache_is_tied_to_audio() {
     assert!(s.use_model(id, &hash, true, Some(&model)).is_err());
     assert!(!s.structure(id).unwrap().cached);
 }
+
+#[test]
+fn only_automatic_cues_signal_a_dry_end_or_a_natural_fade() {
+    let (_dir, s) = store();
+    let st = s.create_station("exit", "Exit").unwrap().id;
+    let list = s.create_playlist(st, "Songs", &PlaylistSettings::default()).unwrap().id;
+    let id = s.save_file(&file("end.wav", "Band", "End")).unwrap();
+    s.add_playlist_tracks(list, &[id]).unwrap();
+    let mut result = analysis(1);
+    result.cue.mix_at = Some(197.7);
+    s.save_analysis(id, "end.wav", &result).unwrap();
+    let read = || s.candidates(list).unwrap()[0].mix;
+    assert!(read().dry_end);
+    s.set_cue(id, &CuePoints { mix_at: Some(197.7), ..Default::default() }, 0.).unwrap();
+    assert!(!read().dry_end);
+    s.set_cue(id, &CuePoints::default(), 0.).unwrap();
+    result.cue.mix_at = Some(192.);
+    result.rhythm.structure.profiles =
+        vec![rustycast_cues::Profile { level: 0.9, ..Default::default() }; 100];
+    for p in &mut result.rhythm.structure.profiles[96..] {
+        p.level = 0.4;
+    }
+    s.save_analysis(id, "end.wav", &result).unwrap();
+    assert!(read().fading_end && !read().dry_end);
+}

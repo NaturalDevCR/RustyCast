@@ -4776,6 +4776,19 @@ export interface components {
         };
         /** @enum {string} */
         SectionKind: "speech" | "lead_in" | "pre_chorus" | "bridge" | "intro" | "instrumental" | "rhythm" | "build" | "verse" | "chorus" | "break" | "drop" | "outro";
+        /**
+         * @description The conditions considered when drawing this song, before later changes in
+         *     the forecast. A target is a preference, never a claim of an exact match.
+         */
+        Selection: {
+            /** Format: float */
+            energy?: number | null;
+            energy_fit: boolean;
+            key: boolean;
+            /** Format: float */
+            target?: number | null;
+            tempo: boolean;
+        };
         /** @description Minutes that must pass before something is heard again. */
         Separation: {
             /**
@@ -5807,15 +5820,22 @@ export interface components {
             tracks: number;
             value: string;
         };
+        /** @enum {string} */
+        TransitionKind: "clean" | "on_beat" | "blend" | "quick";
         /** @description Positions for auditioning an upcoming transition locally in the panel. */
         TransitionPreview: {
             bass_swap: boolean;
+            /** Format: double */
+            fade_in: number;
+            /** Format: double */
+            fade_out: number;
             /** Format: float */
             from_gain: number;
             /** Format: double */
             from_time: number;
             /** Format: int64 */
             from_track: number;
+            kind: components["schemas"]["TransitionKind"];
             /** Format: double */
             overlap: number;
             /** Format: double */
@@ -5860,6 +5880,7 @@ export interface components {
             relaxed: components["schemas"]["Relaxed"];
             /** Format: double */
             seconds: number;
+            selection: components["schemas"]["Selection"];
             source: components["schemas"]["Source"];
             title: string;
             /** Format: int64 */

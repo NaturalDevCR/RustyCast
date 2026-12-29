@@ -22,6 +22,7 @@
   import { clock, time } from '../lib/format'
   import { lang, presetName, t } from '../lib/i18n.svelte'
   import { keyName } from '../lib/keys'
+  import { selectionText, transitionText } from '../lib/transition'
   import { live } from '../lib/live.svelte'
   import { attempt } from '../lib/toast.svelte'
   import { votes } from '../lib/votes.svelte'
@@ -282,7 +283,16 @@
             <div class="min-w-0 grow">
               <span class="block truncate font-medium">{u.title}</span>
               <span class="hint block truncate">{u.artist || (u.jingle ? t('jingle') : '')}</span>
-              <span class="block truncate text-xs text-soft">{t(`dj.reason.${u.reason}`)}</span>
+              <span class="block text-xs leading-relaxed text-soft">
+                {selectionText(u.reason, u.selection, t)}
+              </span>
+              {#if u.preview}
+                <span class="block text-xs leading-relaxed text-accent">
+                  {transitionText(u.preview, u.beat_match, t)}
+                </span>
+              {:else if i > 0 || u.jingle}
+                <span class="block text-xs text-soft">{t('dj.no_mix')}</span>
+              {/if}
               {#if u.entry}
                 <span class="block text-xs text-accent">
                   {t('entry.at', { section: t(`entry.${u.entry}`), time: clock(u.cue_in) })}

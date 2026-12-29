@@ -121,6 +121,9 @@ pub struct StreamInfo {
 /// Positions for auditioning an upcoming transition locally in the panel.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct TransitionPreview {
+    pub kind: engine::TransitionKind,
+    pub fade_in: f64,
+    pub fade_out: f64,
     pub from_track: i64,
     pub from_time: f64,
     pub overlap: f64,
@@ -133,6 +136,7 @@ pub struct TransitionPreview {
 /// An entry of the upcoming queue.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct UpcomingTrack {
+    pub selection: rustycast_scheduler::Selection,
     /// Effective start in file time. The library cue is never overwritten.
     pub cue_in: f64,
     pub entry: Option<rustycast_cues::SectionKind>,
@@ -1065,15 +1069,19 @@ impl Live {
                     },
                     |m| m.secs,
                 );
-                if overlap < 0.1 {
+                if overlap <= 0. {
                     return None;
                 }
+                let plan = old.transition_to(&next, overlap, matched, settings.auto_dj.bass_swap);
                 Some(TransitionPreview {
+                    kind: plan.kind,
+                    fade_in: plan.fade_in,
+                    fade_out: plan.fade_out,
                     from_track: previous_id?,
                     from_time: matched.map_or(position + delay.mix.as_secs_f64(), |m| m.start),
                     overlap,
                     speed: matched.map_or(1., |m| m.speed),
-                    bass_swap: settings.auto_dj.bass_swap && overlap >= 0.2,
+                    bass_swap: plan.bass_swap,
                     from_gain: old.gain_db,
                     to_gain: next.gain_db,
                 })
@@ -1082,6 +1090,7 @@ impl Live {
             previous_id = Some(d.track);
             before = Some((Arc::new(next), cue_in));
             result.push(UpcomingTrack {
+                selection: d.selection,
                 cue_in,
                 entry: d.entry.map(|e| e.kind),
                 transition_confidence: d.entry.and_then(|e| e.transition),
@@ -1347,6 +1356,7 @@ impl Live {
             cue_out: cue.cue_out,
             mix_at: cue.mix_at,
             crossfade: !jingle,
+            smart: (settings.auto_dj.entry.mode.adaptive() && !jingle).then(|| d.mix.smart()),
             beats: if jingle || !settings.beat_match { None } else { beats() },
             title: track.title,
             artist: (!track.artist.is_empty()).then_some(track.artist),
