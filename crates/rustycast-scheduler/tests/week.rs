@@ -13,6 +13,7 @@ fn window(days: &[u8], from: &str, to: &str) -> Window {
 fn playlist(id: i64, kind: PlaylistKind, tracks: usize, artists: usize) -> Playlist {
     let tracks = (0..tracks as i64)
         .map(|i| Candidate {
+            entries: Default::default(),
             tags: Tags::default(),
             id: id * 1000 + i,
             artists: artist_keys(&format!("a{}-{}", id, i % artists as i64)),
@@ -614,6 +615,7 @@ fn songs_fit_together_without_breaking_a_rule() {
 #[test]
 fn the_best_group_with_songs_is_used() {
     let song = |id: i64, bpm: Option<f32>, key: Option<u8>| Candidate {
+        entries: Default::default(),
         tags: Tags::default(),
         id,
         artists: artist_keys(&id.to_string()),
@@ -665,6 +667,7 @@ fn the_best_group_with_songs_is_used() {
 #[test]
 fn a_step_in_energy_counts_more_than_the_tempo() {
     let song = |id: i64, bpm: f32, energy: Option<(f32, f32)>| Candidate {
+        entries: Default::default(),
         tags: Tags::default(),
         id,
         artists: artist_keys(&id.to_string()),
@@ -925,4 +928,73 @@ fn votes_only_nudge_eligible_draws_above_the_minimum() {
     let high = count(&r, 5);
     assert!((930..1070).contains(&low));
     assert!((1080..1230).contains(&high), "{high}");
+}
+
+fn transition(end: f32, tail: Option<f32>, cfg: EntrySettings) -> Decision {
+    use rustycast_cues::{Section, SectionKind};
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1);
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    c.mix = Mix {
+        reliable_beats: true,
+        start: 2.,
+        energy_start: Some(2.),
+        energy_end: Some(6.),
+        vocal_in: Some(38.),
+        mix_at: Some(140.),
+        ..Default::default()
+    };
+    let rhythm = Section {
+        time: 24.,
+        kind: SectionKind::Rhythm,
+        energy: 6.,
+        soft_intro: true,
+        pulse: true,
+        phrase: true,
+        confidence: 0.9,
+        vocal_in: Some(16.),
+    };
+    c.entries = vec![
+        Section { time: 12., energy: 8., confidence: 0.2, ..rhythm },
+        rhythm,
+        Section { time: 40., kind: SectionKind::Verse, energy: 8., vocal_in: Some(0.), ..rhythm },
+        Section { time: 44., kind: SectionKind::Chorus, energy: 9., vocal_in: Some(0.), ..rhythm },
+    ]
+    .into();
+    let mut r = rules(vec![p]);
+    r.crossfade = 8.;
+    r.dj.entry = cfg;
+    let mut sim = Sim::new(r, monday());
+    let mut q = pick(1, 99);
+    q.track.mix = Mix { energy_end: Some(end), vocal_tail: tail, ..Default::default() };
+    sim.inputs.queue.push_back(q);
+    sim.step();
+    sim.step();
+    sim.log[1].1
+}
+
+#[test]
+fn the_same_song_can_keep_its_intro_or_start_at_the_beat_or_verse() {
+    use rustycast_cues::SectionKind;
+    let smart = EntrySettings { mode: EntryMode::Smart, ..Default::default() };
+    assert!(transition(8., None, EntrySettings::default()).entry.is_none());
+    assert!(transition(3., None, smart).entry.is_none());
+    let beat = transition(6., None, smart);
+    assert_eq!(beat.entry.unwrap().kind, SectionKind::Rhythm);
+    assert_eq!(beat.seconds, 128.);
+    let verse = transition(8., None, smart);
+    assert_eq!(verse.entry.unwrap().kind, SectionKind::Verse);
+    assert_eq!(verse.seconds, 112.);
+    assert_eq!(transition(9., None, smart).entry.unwrap().kind, SectionKind::Verse);
+    assert!(transition(8., None, EntrySettings { max_skip: 18, ..smart }).entry.is_none());
+    assert_eq!(
+        transition(8., None, EntrySettings { max_skip: 30, ..smart }).entry.unwrap().kind,
+        SectionKind::Rhythm
+    );
+}
+
+#[test]
+fn a_vocal_tail_prefers_a_lead_in_before_the_verse() {
+    let cfg = EntrySettings { mode: EntryMode::Smart, avoid_vocals: true, ..Default::default() };
+    assert_eq!(transition(8., Some(0.), cfg).entry.unwrap().time, 24.);
+    assert_eq!(transition(8., Some(9.), cfg).entry.unwrap().time, 40.);
 }

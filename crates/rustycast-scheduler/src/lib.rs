@@ -4,7 +4,9 @@
 //! seed. There is no I/O, so a whole week can be simulated in a test, and the upcoming queue shown
 //! in the panel is simply the same decision made ahead of time on a copy.
 
+mod entry;
 mod keys;
+pub use entry::{EntryMode, EntrySettings};
 mod planner;
 mod rules;
 mod sequence;

@@ -91,6 +91,10 @@ impl Harmony {
     }
 
     /// How much the harmony changes at `time`, comparing the intervals on both sides.
+    pub fn chord(&self, start: f32, end: f32) -> Chroma {
+        mean(&self.chords, start, end)
+    }
+
     pub fn change(&self, before: f32, time: f32, after: f32) -> f32 {
         change(&self.chords, before, time, after)
     }

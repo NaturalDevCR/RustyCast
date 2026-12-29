@@ -29,6 +29,7 @@ pub struct Rules {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default)]
 pub struct AutoDj {
+    pub entry: crate::EntrySettings,
     /// One means only the next song.
     #[schema(minimum = 1, maximum = 10)]
     pub lookahead: u8,
@@ -44,6 +45,7 @@ pub struct AutoDj {
 impl Default for AutoDj {
     fn default() -> Self {
         Self {
+            entry: Default::default(),
             lookahead: 5,
             energy: Vec::new(),
             align_hour: false,
@@ -80,6 +82,12 @@ impl Tags {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mix {
+    pub start: f32,
+    pub vocal_in: Option<f32>,
+    /// Seconds of voice-free audio before cue-out.
+    pub vocal_tail: Option<f32>,
+    /// False at startup, after a jingle or after a gap.
+    pub continuous: bool,
     pub reliable_beats: bool,
     pub energy: Option<f32>,
     /// Mix point in seconds after cue-in.
@@ -215,6 +223,7 @@ pub fn same_mood(a: &str, b: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
+    pub entries: Arc<[rustycast_cues::Section]>,
     pub tags: Tags,
     pub id: i64,
     /// See [`crate::artist_keys`]. Empty when unknown.

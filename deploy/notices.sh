@@ -27,4 +27,6 @@ section() { # title, file
       section "$p (https://www.npmjs.com/package/$p)" "web/node_modules/$p/LICENSE.md"
     fi
   done
+  section "YAMNet" crates/rustycast-media/assets/YAMNet-NOTICE.txt
+  section "YAMNet license" crates/rustycast-media/assets/YAMNet-LICENSE.txt
 } > THIRD-PARTY-LICENSES.txt

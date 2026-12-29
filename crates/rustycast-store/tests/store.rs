@@ -158,7 +158,7 @@ fn listeners_keep_their_recent_requests_after_an_upgrade() {
     let path = dir.path().join("test.db");
     let old = rusqlite::Connection::open(&path).unwrap();
     old.execute_batch(
-        "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+        "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
          ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
          PRAGMA user_version = 12;",
     )
@@ -428,7 +428,7 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+            "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
              ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
              DROP TABLE playlist_excluded; DROP TABLE track_mood; DROP TABLE mood;
              ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
@@ -811,6 +811,7 @@ fn rhythm(bpm: f64, code: &str) -> Rhythm {
         key: key(code),
         key_confidence: 0.01,
         grid: Grid::new(vec![Anchor { time: 0.5, bpm: bpm as f32 }]),
+        structure: Default::default(),
         bar_confidence: 0.9,
         energy: None,
     }
@@ -942,7 +943,7 @@ fn a_database_of_version_5_keeps_its_songs() {
     let (id, _) = s.next_without_rhythm(&[]).unwrap().unwrap();
     let t = s.track(id).unwrap();
     assert_eq!((t.manual.cue_in, t.tempo.value, t.key.value), (Some(3.0), None, None));
-    assert_eq!((RHYTHM_VERSION, t.energy), (2, TrackEnergy::default()));
+    assert_eq!((RHYTHM_VERSION, t.energy), (3, TrackEnergy::default()));
 }
 
 #[test]
@@ -1489,7 +1490,7 @@ fn a_database_of_version_8_gets_rules() {
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+        "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
              ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
              DROP TABLE playlist_excluded; DROP TABLE track_mood;
          DROP TABLE mood;
@@ -1761,4 +1762,58 @@ fn withdrawn_votes_stop_counting_toward_the_rotation_minimum() {
     assert_eq!(s.dj_ratings(5).unwrap()[&id], (4, 5));
     s.rate(id, "test-1", "", None).unwrap();
     assert!(s.dj_ratings(5).unwrap().is_empty());
+}
+
+#[test]
+fn manual_starts_and_energy_corrections_survive_the_new_analysis() {
+    use rustycast_cues::{Section, SectionKind};
+    let (_dir, s) = store();
+    let st = s.create_station("station", "Station").unwrap().id;
+    let list = s.create_playlist(st, "Songs", &PlaylistSettings::default()).unwrap().id;
+    let id = s.save_file(&file("intro.wav", "Band", "Track")).unwrap();
+    s.add_playlist_tracks(list, &[id]).unwrap();
+    let mut result = analysis(1);
+    result.rhythm = rhythm(120., "4B");
+    result.rhythm.energy = Some(Energy { whole: 5., start: 2., end: 7. });
+    let point = Section {
+        time: 32.,
+        kind: SectionKind::Verse,
+        energy: 7.,
+        confidence: 1.,
+        pulse: true,
+        phrase: true,
+        soft_intro: true,
+        vocal_in: Some(0.),
+    };
+    result.rhythm.structure.sections.push(point);
+    result.rhythm.structure.vocals = vec![[32., 52.], [140., 195.]];
+    s.save_analysis(id, "intro.wav", &result).unwrap();
+    assert_eq!(s.structure(id).unwrap(), result.rhythm.structure);
+    s.set_rhythm(id, None, None, Some(6.)).unwrap();
+    let track = s.candidates(list).unwrap().remove(0);
+    assert_eq!(track.entries[0].energy, 8.);
+    assert_eq!(track.mix.vocal_in, Some(31.5));
+    assert_eq!(track.mix.vocal_tail, Some(3.));
+    let manual = CuePoints { cue_in: Some(8.), ..Default::default() };
+    s.set_cue(id, &manual, 0.).unwrap();
+    // Upgrade a library from RustyCast 0.14 with manual edits and the previous analysis.
+    let path = s.path().to_owned();
+    drop(s);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP TABLE track_structure; UPDATE track SET rhythm=2; PRAGMA user_version=13;",
+    )
+    .unwrap();
+    drop(db);
+    let s = Store::open(path.as_path()).unwrap();
+    assert_eq!(s.next_without_rhythm(&[]).unwrap(), Some((id, "intro.wav".into())));
+    assert!(s.structure(id).unwrap().sections.is_empty());
+    let pending = s.candidates_with_entries(list, false).unwrap().remove(0);
+    assert_eq!((pending.mix.start, pending.mix.energy), (8., Some(6.)));
+    s.save_rhythm(id, "intro.wav", None, None, &result.rhythm).unwrap();
+    let track = s.candidates(list).unwrap().remove(0);
+    assert_eq!(track.mix.start, 8.);
+    assert!(track.entries.is_empty());
+    assert_eq!(track.mix.energy, Some(6.));
+    assert_eq!(s.structure(id).unwrap().sections[0], point);
 }

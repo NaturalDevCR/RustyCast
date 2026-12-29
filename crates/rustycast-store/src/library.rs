@@ -10,10 +10,11 @@ use rustycast_scheduler::{Candidate, Mix, artist_keys, title_key};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::db::{Result, found, unique};
+use crate::db::{Json, Result, found, unique};
 use crate::folders::{belongs, members, usable};
 use crate::moods::{TrackMood, add_moods, has_mood};
 use crate::{Store, StoreError, now};
+use rustycast_cues::{Section, Structure};
 
 /// Condition for tracks that can go on air.
 pub(crate) const PLAYABLE: &str =
@@ -212,28 +213,63 @@ pub(crate) fn separation_tags(r: &Row) -> rusqlite::Result<rustycast_scheduler::
 }
 
 /// What `mix` needs.
-pub(crate) fn mix_columns() -> String {
+pub(crate) fn mix_columns(with_structure: bool) -> String {
+    let structure = if with_structure {
+        "(SELECT data FROM track_structure WHERE track=t.id AND t.analysis='done')"
+    } else {
+        "NULL"
+    };
     format!(
         "{BPM} AS mix_bpm, {KEY} AS mix_key,
          t.energy, t.auto_energy, t.auto_energy_start, t.auto_energy_end,
          t.album, t.genre, t.bpm, t.tag_bpm, t.auto_bpm, t.bpm_confidence,
          coalesce(t.mix_at,t.auto_mix_at) - coalesce(t.cue_in,t.auto_cue_in,0.0) AS mix_point,
+         coalesce(t.cue_in,t.auto_cue_in,0.0) AS start_at, t.cue_in IS NOT NULL AS manual_start,
+         coalesce(t.cue_out,t.auto_cue_out,t.duration) AS end_at,
+         {structure} AS structure,
          EXISTS(SELECT 1 FROM track_rhythm WHERE track=t.id AND length(grid) >= 8) AS has_grid"
     )
 }
 
 pub(crate) fn mix(r: &Row) -> rusqlite::Result<Mix> {
-    let TrackEnergy { start, end, value, .. } = energy(r)?;
+    Ok(mix_and_entries(r)?.0)
+}
+
+fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
+    let TrackEnergy { start, end, value, manual, auto } = energy(r)?;
+    let mut structure =
+        r.get::<_, Option<Json<Structure>>>("structure")?.map(|v| v.0).unwrap_or_default();
+    let from: f32 = r.get("start_at")?;
+    let until: Option<f32> = r.get("end_at")?;
+    let vocal_in = structure.vocal_in(from);
+    let vocal_tail = until.and_then(|end| {
+        structure.vocals.iter().rev().find(|v| v[0] < end).map(|v| (end - v[1]).max(0.))
+    });
+    if r.get::<_, bool>("manual_start")? {
+        structure.sections.clear();
+    }
+    if let Some((manual, auto)) = manual.zip(auto) {
+        for point in &mut structure.sections {
+            point.energy = (point.energy + manual - auto).clamp(1., 10.);
+        }
+    }
     let tempo = tempo(r)?;
-    Ok(Mix {
-        reliable_beats: reliable_tempo(&tempo) && r.get("has_grid")?,
-        energy: value,
-        mix_at: r.get("mix_point")?,
-        bpm: r.get("mix_bpm")?,
-        key: r.get("mix_key")?,
-        energy_start: start,
-        energy_end: end,
-    })
+    Ok((
+        Mix {
+            start: from,
+            vocal_in,
+            vocal_tail,
+            continuous: false,
+            reliable_beats: reliable_tempo(&tempo) && r.get("has_grid")?,
+            energy: value,
+            mix_at: r.get("mix_point")?,
+            bpm: r.get("mix_bpm")?,
+            key: r.get("mix_key")?,
+            energy_start: start,
+            energy_end: end,
+        },
+        structure.sections.into(),
+    ))
 }
 
 /// Without moods and ratings, which `add_moods` fills in.
@@ -431,7 +467,7 @@ pub struct LibraryStats {
     pub failed: i64,
     pub missing: i64,
     pub trashed: i64,
-    /// Analyzed, but still without tempo and key.
+    /// Playable tracks awaiting updated musical analysis.
     pub rhythm_pending: i64,
 }
 
@@ -465,6 +501,10 @@ fn write_rhythm(
             r.energy.map(|e| e.end)
         ],
     )?)?;
+    t.execute(
+        "INSERT OR REPLACE INTO track_structure (track,data) VALUES (?1,?2)",
+        params![id, Json(&r.structure)],
+    )?;
     let points = r.grid.anchors().iter().flat_map(|a| [a.time, a.bpm]);
     let grid: Vec<u8> = points.flat_map(f32::to_le_bytes).collect();
     t.execute(
@@ -780,6 +820,14 @@ impl Store {
                 .optional()?;
             add_moods(c, found.as_mut_slice())?;
             Ok(found)
+        })
+    }
+
+    pub fn structure(&self, id: i64) -> Result<Structure> {
+        self.read(|c|{
+            let data = c.prepare_cached("SELECT data FROM track_structure s JOIN track t ON s.track=t.id WHERE t.id=?1 AND t.analysis='done'")?
+                .query_row([id],|r|r.get::<_,Json<Structure>>(0)).optional()?;
+            Ok(data.map(|v|v.0).unwrap_or_default())
         })
     }
 
@@ -1152,6 +1200,15 @@ impl Store {
 
     /// Playable tracks of a playlist, in order.
     pub fn candidates(&self, playlist: i64) -> Result<Vec<Candidate>> {
+        self.candidates_with_entries(playlist, true)
+    }
+
+    /// Avoid reading and decoding the section maps for stations using original starts.
+    pub fn candidates_with_entries(
+        &self,
+        playlist: i64,
+        with_structure: bool,
+    ) -> Result<Vec<Candidate>> {
         self.read(|c| {
             let mut s = c.prepare_cached(&format!(
                 "SELECT t.id, t.artist, t.title, m.weight,
@@ -1159,18 +1216,20 @@ impl Store {
                     {}
                  FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
                  ORDER BY m.position, t.path",
-                mix_columns(),
+                mix_columns(with_structure),
                 members()
             ))?;
             let rows = s.query_map([playlist], |r| {
+                let (mix,entries)=mix_and_entries(r)?;
                 Ok(Candidate {
+                    entries,
                     tags: separation_tags(r)?,
                     id: r.get(0)?,
                     artists: artist_keys(r.get_ref(1)?.as_str()?),
                     title: Arc::from(title_key(r.get_ref(2)?.as_str()?)),
                     weight: r.get(3)?,
                     seconds: r.get(4)?,
-                    mix: mix(r)?,
+                    mix,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

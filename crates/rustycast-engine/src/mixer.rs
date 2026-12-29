@@ -854,6 +854,7 @@ mod tests {
             cue_out: Some(secs),
             mix_at: Some(secs - 0.3),
             beats: Some(Beats {
+                phrases: vec![],
                 grid: Grid::steady(bpm as f32, 0.25),
                 bars: true,
                 key: MusicalKey::parse("8A").unwrap(),
@@ -950,6 +951,7 @@ mod tests {
             cue_out: Some(found.cue_out),
             mix_at: Some(found.mix_at),
             beats: Some(Beats {
+                phrases: vec![],
                 grid: found.rhythm.grid,
                 bars: found.rhythm.bar_confidence > 0.0,
                 key: MusicalKey::parse("8A").unwrap(),

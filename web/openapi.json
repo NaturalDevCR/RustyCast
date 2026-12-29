@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.14.0"
+    "version": "0.15.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -5857,6 +5857,37 @@
         }
       }
     },
+    "/api/v1/tracks/{track}/structure": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Estimated musical sections, local energy and voice intervals, in file time.",
+        "operationId": "library_structure",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Structure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/{track}/tags": {
       "put": {
         "tags": [
@@ -6751,6 +6782,18 @@
               "$ref": "#/components/schemas/EnergyCurve"
             },
             "default": []
+          },
+          "entry": {
+            "$ref": "#/components/schemas/EntrySettings",
+            "default": {
+              "align_phrases": true,
+              "avoid_vocals": false,
+              "follow_energy": true,
+              "keep_matching": true,
+              "max_skip": 45,
+              "mode": "original",
+              "soft_intros_only": false
+            }
           },
           "lookahead": {
             "type": "integer",
@@ -8022,6 +8065,51 @@
           }
         }
       },
+      "EntryMode": {
+        "type": "string",
+        "enum": [
+          "original",
+          "conservative",
+          "smart",
+          "dj"
+        ]
+      },
+      "EntrySettings": {
+        "type": "object",
+        "properties": {
+          "align_phrases": {
+            "type": "boolean",
+            "default": true
+          },
+          "avoid_vocals": {
+            "type": "boolean",
+            "default": false
+          },
+          "follow_energy": {
+            "type": "boolean",
+            "default": true
+          },
+          "keep_matching": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_skip": {
+            "type": "integer",
+            "format": "int32",
+            "default": 45,
+            "maximum": 90,
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/EntryMode",
+            "default": "original"
+          },
+          "soft_intros_only": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
       "EqBand": {
         "type": "object",
         "required": [
@@ -9105,7 +9193,7 @@
           "rhythm_pending": {
             "type": "integer",
             "format": "int64",
-            "description": "Analyzed, but still without tempo and key."
+            "description": "Playable tracks awaiting updated musical analysis."
           },
           "seconds": {
             "type": "number",
@@ -9979,6 +10067,7 @@
           "artist",
           "album",
           "position",
+          "cue_in",
           "started_at",
           "source",
           "playlist",
@@ -10005,6 +10094,11 @@
               "null"
             ],
             "format": "double"
+          },
+          "cue_in": {
+            "type": "number",
+            "format": "double",
+            "description": "Actual entry chosen for this play, in file seconds."
           },
           "duration": {
             "type": [
@@ -11522,6 +11616,69 @@
           }
         }
       },
+      "Section": {
+        "type": "object",
+        "required": [
+          "time",
+          "kind",
+          "energy",
+          "soft_intro",
+          "pulse",
+          "phrase",
+          "confidence"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "Confidence in the boundary, not the semantic label."
+          },
+          "energy": {
+            "type": "number",
+            "format": "float",
+            "description": "Energy during the first few bars here, on the same scale as the whole song."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SectionKind"
+          },
+          "phrase": {
+            "type": "boolean"
+          },
+          "pulse": {
+            "type": "boolean"
+          },
+          "soft_intro": {
+            "type": "boolean",
+            "description": "A sustained change from a quiet or bass-light introduction."
+          },
+          "time": {
+            "type": "number",
+            "format": "float"
+          },
+          "vocal_in": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Seconds until likely vocals, relative to this point."
+          }
+        }
+      },
+      "SectionKind": {
+        "type": "string",
+        "enum": [
+          "intro",
+          "instrumental",
+          "rhythm",
+          "build",
+          "verse",
+          "chorus",
+          "break",
+          "drop",
+          "outro"
+        ]
+      },
       "Separation": {
         "type": "object",
         "description": "Minutes that must pass before something is heard again.",
@@ -12808,6 +12965,15 @@
               "bass_swap": false,
               "emergency_playlist": null,
               "energy": [],
+              "entry": {
+                "align_phrases": true,
+                "avoid_vocals": false,
+                "follow_energy": true,
+                "keep_matching": true,
+                "max_skip": 45,
+                "mode": "original",
+                "soft_intros_only": false
+              },
               "lookahead": 5,
               "minimum_votes": 5,
               "use_votes": false
@@ -13165,6 +13331,50 @@
           "url": {
             "type": "string",
             "description": "Relative to the server unless a public address is configured."
+          }
+        }
+      },
+      "Structure": {
+        "type": "object",
+        "required": [
+          "sections",
+          "phrases",
+          "energy",
+          "vocals"
+        ],
+        "properties": {
+          "energy": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Energy per four seconds from the beginning of the file."
+          },
+          "phrases": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Starts of four-bar groups, including near the exit."
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Section"
+            }
+          },
+          "vocals": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "float"
+              }
+            },
+            "description": "Estimated voice activity as half-open time intervals."
           }
         }
       },
@@ -14095,6 +14305,48 @@
           }
         }
       },
+      "TransitionPreview": {
+        "type": "object",
+        "description": "Positions for auditioning an upcoming transition locally in the panel.",
+        "required": [
+          "from_track",
+          "from_time",
+          "overlap",
+          "speed",
+          "bass_swap",
+          "from_gain",
+          "to_gain"
+        ],
+        "properties": {
+          "bass_swap": {
+            "type": "boolean"
+          },
+          "from_gain": {
+            "type": "number",
+            "format": "float"
+          },
+          "from_time": {
+            "type": "number",
+            "format": "double"
+          },
+          "from_track": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "overlap": {
+            "type": "number",
+            "format": "double"
+          },
+          "speed": {
+            "type": "number",
+            "format": "double"
+          },
+          "to_gain": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
       "UndoNames": {
         "type": "object",
         "required": [
@@ -14114,6 +14366,7 @@
         "type": "object",
         "description": "An entry of the upcoming queue.",
         "required": [
+          "cue_in",
           "reason",
           "at",
           "track",
@@ -14152,6 +14405,11 @@
             ],
             "format": "double"
           },
+          "cue_in": {
+            "type": "number",
+            "format": "double",
+            "description": "Effective start in file time. The library cue is never overwritten."
+          },
           "energy": {
             "type": [
               "number",
@@ -14159,6 +14417,16 @@
             ],
             "format": "float",
             "description": "From 1 (very calm) to 10."
+          },
+          "entry": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SectionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "jingle": {
             "type": "boolean"
@@ -14172,6 +14440,16 @@
           },
           "playlist": {
             "type": "string"
+          },
+          "preview": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransitionPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason": {
             "$ref": "#/components/schemas/ChoiceReason"

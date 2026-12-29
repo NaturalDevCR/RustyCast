@@ -2085,8 +2085,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustycast-cues"
+version = "0.15.0"
+dependencies = [
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "rustycast-downloads"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "flate2",
  "jiff",
@@ -2109,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-dsp"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "ebur128",
  "rustfft",
@@ -2121,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-engine"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "bytes",
  "flacenc",
@@ -2140,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-media"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "blake3",
  "ebur128",
@@ -2148,6 +2156,7 @@ dependencies = [
  "rubato 5.1.1",
  "rustfft",
  "rusty-chromaprint",
+ "rustycast-cues",
  "rustycast-dsp",
  "serde",
  "symphonia",
@@ -2160,9 +2169,10 @@ dependencies = [
 
 [[package]]
 name = "rustycast-scheduler"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "jiff",
+ "rustycast-cues",
  "serde",
  "serde_json",
  "utoipa",
@@ -2170,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "rustycast-server"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2190,6 +2200,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustix",
+ "rustycast-cues",
  "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",
@@ -2216,10 +2227,11 @@ dependencies = [
 
 [[package]]
 name = "rustycast-store"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "jiff",
  "rusqlite",
+ "rustycast-cues",
  "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",

@@ -85,7 +85,7 @@ If silence finds too many cuts, ask for a longer silence or a longer song. If it
 
 ## Analysis
 
-Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, a line below the title of the library shows how many songs are ready. Click it to see roughly how long the rest takes and which files are being read. New songs come first. Songs from before version 0.10 that only need tempo, key or energy can be played meanwhile, with the values that they have. Closing the page does not stop the analysis, and it goes on after a restart.
+Every new song is analyzed once: loudness, where it begins and ends, duplicates, and tempo, key and energy. While there is something to do, a line below the title of the library shows how many songs are ready. Click it to see roughly how long the rest takes and which files are being read. New songs come first. After an upgrade, existing songs remain playable with their current values while RustyCast updates the musical analysis in the background. Closing the page does not stop the analysis, and it goes on after a restart.
 
 It uses a quarter of the processor cores, so that the stations are not disturbed. `RUSTYCAST_ANALYSIS_THREADS` sets another number, which helps with a large library.
 
@@ -102,9 +102,11 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 
 ### Energy
 
-The same songs get a number for their energy, from 1 for very calm to 10. It comes from how many attacks a song has and how strong they are, how full its treble is, and how even its level is. The volume of the file does not matter. There is also a value for the first 20 seconds and one for the last 20, because a ballad may begin softly and end with the whole band. Open a song to see them.
+The upgrade adds a table for song structure. Keep a [database backup](installation.md#backups) from before the upgrade if you may need to go back. Refreshing the analysis of a large library can take time and use extra CPU, even with smart starts turned off. Voice detection runs locally with the bundled YAMNet model.
 
-If you correct the energy of a song, its beginning and its end change by the same amount. The number is an estimate: compared with the energy that Echo Nest gave 130 songs, it was off by 1.3 points on average.
+Energy runs from 1 for a very calm song to 10. RustyCast measures attacks, treble, peaks, repeated bass pulses and the level of each passage relative to the recording. It combines the whole song with a typical energetic passage to reduce the influence of long fades and brief drops. Increasing the file volume alone should leave the score unchanged.
+
+Open a song to see the first and last 20 seconds rated separately. The chart shows the automatic estimate every four seconds and marks likely vocal passages. Each section shows the energy of its first eight seconds. A manual correction to the whole song shifts both ends and the section scores used in scheduling by the same amount. The estimates can still be wrong.
 
 ### Moods
 
@@ -141,6 +143,21 @@ In the station settings, **Auto-DJ planning** controls how far ahead the auto-DJ
 - **Aim for the top of the hour** prefers combinations of lengths that reach the hour with the least delay, accounting for mix points and overlaps. An hourly jingle needs the previous song to finish. Exact timing depends on the available lengths. This option never cuts a song. Existing scheduled interruptions still take precedence.
 - **Emergency playlist** is the last resort when the program has no playable songs. A manual playlist of known good files works well. It must belong to the station and be enabled. In an emergency its own schedule and mood are ignored. The station’s closing hours still apply. If the list is empty or unavailable the station can still fall silent.
 - **Use ratings in rotation** is off by default. When enabled, eligible songs with at least 5 votes by default get up to 15% more or less weight, according to the balance of votes. You can change the minimum. Votes never remove songs or override the queue, separation rules or fixed order.
+
+### Smart starts
+
+Under **Auto-DJ and playback**, choose how much of a song the auto-DJ can skip during a crossfade.
+
+- **Original** is the default and keeps the usual cue.
+- **Conservative** shortens soft intros of at least 12 seconds when there is a clear rise in energy and a confident entry.
+- **Smart** can enter on a rhythm change, an instrumental lead-in or a likely verse. By default it follows the previous song’s ending energy and keeps intros that already fit.
+- **DJ** gives extra preference to entries with a strong pulse.
+
+The skip limit defaults to 45 seconds and can be set from 0 to 90. The auto-DJ always leaves at least 20 seconds and skips at most 45% of the playable song. It needs a reliable beat and a planned overlap. Manual starts, queued tracks, listener requests, jingles and the first song after a jingle keep their usual starts. A choice applies to one transition and leaves the library cue unchanged.
+
+**Align musical phrases** limits entries to four-bar boundaries. With **Match beats**, it also favours matching phrases at the exit where the tempos allow it. **Avoid overlapping voices** favours entries with enough instrumental space while the previous voice fades. These are estimates. A backing vocal can look like a verse and a quiet singer may go undetected.
+
+Open a song to listen from a section. Use its flag and save to make that start permanent. **Up next** shows the selected section and time when the auto-DJ skips ahead. Use the headphones to audition a transition locally without affecting the broadcast. Browser timing, playback speed, filters and levels approximate the on-air mix.
 
 ### Songs that fit together
 

@@ -70,6 +70,39 @@ test('music is uploaded and analyzed', async () => {
   await expect(button(/^Concert pitch/)).toBeVisible()
 })
 
+test('a detected verse can be auditioned and set as the start', async () => {
+  // The 14-second tones are too short for automatic structure analysis.
+  const url = '**/api/v1/tracks/*/structure'
+  const json: components['schemas']['Structure'] = {
+    energy: [2, 7, 8, 6],
+    phrases: [4],
+    vocals: [[4, 10]],
+    sections: [
+      {
+        kind: 'verse',
+        time: 4,
+        confidence: 0.9,
+        energy: 7,
+        soft_intro: true,
+        pulse: true,
+        phrase: true,
+        vocal_in: 0,
+      },
+    ],
+  }
+  await page.route(url, (route) => route.fulfill({ json }))
+  await page.getByLabel('Search by title').fill('')
+  await button(/^Tone 262/).dblclick()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: /^Verse at/ }).click()
+  const start = dialog.getByRole('spinbutton', { name: /1. Start/ })
+  await expect(start).not.toHaveValue('4')
+  await dialog.getByRole('button', { name: /Set as start .*Verse/ }).click()
+  await expect(start).toHaveValue('4')
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await page.unroute(url)
+})
+
 test('a song can be heard from any place', async () => {
   await page.getByLabel('Search by title').fill('')
   await button('Listen here: Tone 220').click()
@@ -312,7 +345,7 @@ test('the library shows how far the analysis is', async () => {
   const card = page.getByRole('dialog', { name: 'Analysis of songs' })
   await expect(card).toContainText('30 % · about 25 min left')
   await expect(card).toContainText('New or changed: 10')
-  await expect(card).toContainText('can be played already: 60')
+  await expect(card).toContainText('Updating musical analysis on playable songs (60)')
   await expect(card).toContainText('Now: One.mp3')
   await expect(card.getByRole('progressbar')).toHaveAttribute('value', '30')
   await card.getByRole('button', { name: 'Close' }).click()
@@ -620,6 +653,14 @@ test('the auto-DJ mixes by tempo and key', async () => {
   const bass = page.getByRole('checkbox', { name: /^Swap bass/ })
   await expect(votes).not.toBeChecked()
   await expect(planning).toHaveValue('5')
+  const entry = page.getByRole('combobox', { name: /^Start mode/ })
+  await expect(entry).toHaveValue('original')
+  await entry.selectOption('smart')
+  const limit = page.getByRole('slider', { name: /^Maximum to skip/ })
+  const vocals = page.getByRole('checkbox', { name: 'Avoid overlapping voices' })
+  await expect(limit).toHaveValue('45')
+  await limit.fill('35')
+  await vocals.check()
   const backup = page.getByRole('combobox', { name: /^Emergency playlist/ })
   const album = page.getByLabel('Same album')
   const genre = page.getByLabel('Same genre')
@@ -659,6 +700,9 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(beats).toBeChecked()
   await expect(bass).toBeChecked()
   await expect(planning).toHaveValue('8')
+  await expect(entry).toHaveValue('smart')
+  await expect(limit).toHaveValue('35')
+  await expect(vocals).toBeChecked()
   await expect(album).toHaveValue('20')
   await expect(genre).toHaveValue('5')
   await expect(align).toBeChecked()
@@ -683,6 +727,11 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(song.getByTitle('BPM')).toHaveText('124')
   await expect(song.getByTitle('A minor')).toHaveText('8A (A minor)')
   await expect(song.getByTitle('Energy')).toHaveText('E7')
+  const preview = page.getByRole('button', { name: /^Preview transition into/ }).nth(1)
+  await preview.click()
+  await expect(button('Stop preview')).toBeVisible()
+  await expect(button('Stop preview')).toHaveCount(0, { timeout: 15000 })
+  await expect(page.getByText(/Could not preview/)).toHaveCount(0)
   // So does the song on air. All of them, because the next one may begin at any time.
   const all = (await (await page.request.get('/api/v1/tracks')).json()).tracks
   const correctAll = async (data: { bpm?: number; key?: string; energy?: number }) => {

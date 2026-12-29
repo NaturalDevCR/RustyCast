@@ -15,6 +15,7 @@
     Trash2,
     Volume2,
   } from '@lucide/svelte'
+  import { onDestroy } from 'svelte'
   import { renderSVG } from 'uqr'
   import { api, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
@@ -40,9 +41,16 @@
   let { id }: { id: number } = $props()
   const s = $derived(live.stations.get(id)!)
   const params = $derived({ path: { station: id } })
+  onDestroy(() => monitor.stopPreview())
   const operator = $derived(live.can('operator'))
 
   let upcoming = $state.raw<S['UpcomingTrack'][]>([])
+  const previewKey = (u: S['UpcomingTrack'], i: number) =>
+    `${i}-${u.track}-${u.preview?.from_track}`
+  // The station may advance during an audition. Keep its stop control available.
+  const detached = $derived(
+    monitor.preview && !upcoming.some((u, i) => u.preview && previewKey(u, i) === monitor.preview),
+  )
   let presets = $state.raw<S['PresetInfo'][]>([])
   let playlists = $state.raw<S['Playlist'][]>([])
   let zone = $state('')
@@ -249,6 +257,11 @@
       <div class="flex items-center justify-between gap-3 px-5 py-3">
         <h2>{t('queue')}</h2>
         <div class="flex flex-wrap justify-end gap-2">
+          {#if detached}
+            <button class="btn btn-quiet" onclick={() => monitor.stopPreview()}>
+              <Square size={16} />{t('entry.stop')}
+            </button>
+          {/if}
           {#if live.can('manager')}
             <a class="btn btn-quiet" href="/s/{id}/settings" title={t('queue.auto_dj_hint')}>
               <Settings2 size={18} />{t('queue.auto_dj')}
@@ -270,7 +283,28 @@
               <span class="block truncate font-medium">{u.title}</span>
               <span class="hint block truncate">{u.artist || (u.jingle ? t('jingle') : '')}</span>
               <span class="block truncate text-xs text-soft">{t(`dj.reason.${u.reason}`)}</span>
+              {#if u.entry}
+                <span class="block text-xs text-accent">
+                  {t('entry.at', { section: t(`entry.${u.entry}`), time: clock(u.cue_in) })}
+                </span>
+              {/if}
             </div>
+            {#if u.preview}
+              {const key = $derived(previewKey(u, i))}
+              {const active = $derived(monitor.preview === key)}
+              {const label = $derived(
+                active ? t('entry.stop') : t('entry.preview', { title: u.title }),
+              )}
+              <button
+                class="icon-btn"
+                title={label}
+                aria-label={label}
+                aria-pressed={active}
+                onclick={() => monitor.togglePreview(key, u)}
+              >
+                {#if active}<Square size={16} />{:else}<Headphones size={16} />{/if}
+              </button>
+            {/if}
             {#if u.relaxed !== 'nothing'}
               <span class="text-warn" title="{t('relaxed')}. {t('relaxed.help')}">
                 <Repeat size={16} aria-hidden="true" /><span class="sr-only">{t('relaxed')}</span>

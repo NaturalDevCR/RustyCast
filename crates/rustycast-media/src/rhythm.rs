@@ -3,7 +3,9 @@
 mod energy;
 mod grid;
 mod harmony;
+mod sections;
 mod tempo;
+mod voice;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -19,7 +21,7 @@ use crate::resample::Resampler;
 use crate::{AnalysisError, MusicalKey};
 
 /// Increases when the results change enough to go through the library again.
-pub const RHYTHM_VERSION: i64 = 2;
+pub const RHYTHM_VERSION: i64 = 3;
 
 /// Below these confidences a value is likely to be wrong.
 pub const DOUBTFUL_BPM: f32 = 0.17;
@@ -46,11 +48,14 @@ pub struct Rhythm {
     /// How clearly the first beat of a bar stands out. At 0 it is a guess.
     pub bar_confidence: f32,
     pub energy: Option<Energy>,
+    pub structure: rustycast_cues::Structure,
 }
 
 /// Collects a song as mono audio, because the engine wants all of it at once.
 pub(crate) struct RhythmBuilder {
     resampler: Option<Resampler>,
+    speech_rate: Option<Resampler>,
+    speech: Vec<f32>,
     stereo: Vec<f32>,
     mono: Vec<f32>,
     given_up: bool,
@@ -61,6 +66,8 @@ impl RhythmBuilder {
         Self {
             resampler: Resampler::new(SAMPLE_RATE_HZ, RATE as u32)
                 .expect("both rates are supported"),
+            speech_rate: Resampler::new(SAMPLE_RATE_HZ, 16_000).expect("supported rates"),
+            speech: Vec::new(),
             stereo: Vec::new(),
             // Always the same size. macOS keeps freed blocks of every other size.
             mono: Vec::with_capacity(MAX_SAMPLES),
@@ -72,7 +79,7 @@ impl RhythmBuilder {
         self.convert(|resampler, out| resampler.push(audio, out));
     }
 
-    fn convert(&mut self, run: impl FnOnce(&mut Resampler, &mut Vec<f32>) -> Result<(), String>) {
+    fn convert(&mut self, run: impl Fn(&mut Resampler, &mut Vec<f32>) -> Result<(), String>) {
         let Some(resampler) = self.resampler.as_mut().filter(|_| !self.given_up) else { return };
         self.stereo.clear();
         if let Err(e) = run(resampler, &mut self.stereo) {
@@ -83,25 +90,37 @@ impl RhythmBuilder {
         self.given_up |= self.mono.len() + self.stereo.len() / 2 > MAX_SAMPLES;
         if self.given_up {
             self.mono = Vec::new();
+            self.speech = Vec::new();
         } else {
             self.mono.extend(self.stereo.chunks_exact(2).map(|f| (f[0] + f[1]) / 2.0));
+            self.stereo.clear();
+            if let Some(rate) = self.speech_rate.as_mut() {
+                if run(rate, &mut self.stereo).is_ok() {
+                    self.speech.extend(self.stereo.chunks_exact(2).map(|f| (f[0] + f[1]) * 0.5));
+                } else {
+                    self.speech_rate = None;
+                    self.speech.clear();
+                }
+            }
         }
     }
 
     /// Without a result there are simply no values. That never makes a file unplayable.
-    pub fn finish(mut self) -> Rhythm {
+    pub fn finish(mut self, cancelled: &impl Fn() -> bool) -> Result<Rhythm, AnalysisError> {
         self.convert(|resampler, out| resampler.finish(out));
-        if self.mono.len() < MIN_SAMPLES {
-            return Rhythm::default();
+        if self.given_up || self.mono.len() < MIN_SAMPLES {
+            return Ok(Rhythm::default());
         }
-        catch_unwind(AssertUnwindSafe(|| detect(&self.mono))).unwrap_or_else(|_| {
-            tracing::warn!("tempo and key: the detector crashed");
-            Rhythm::default()
-        })
+        let result = catch_unwind(AssertUnwindSafe(|| detect(&self.mono, &self.speech, cancelled)))
+            .unwrap_or_else(|_| {
+                tracing::warn!("tempo and key: the detector crashed");
+                Rhythm::default()
+            });
+        if cancelled() { Err(AnalysisError::Cancelled) } else { Ok(result) }
     }
 }
 
-fn detect(pcm: &[f32]) -> Rhythm {
+fn detect(pcm: &[f32], speech: &[f32], cancelled: &impl Fn() -> bool) -> Rhythm {
     let peak = pcm.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
     if peak < 0.0001 || !pcm.iter().all(|x| x.is_finite()) {
         return Rhythm::default();
@@ -117,6 +136,7 @@ fn detect(pcm: &[f32]) -> Rhythm {
     let bpm = (pulse.strength > 0.0 && (20.0..=300.0).contains(&pulse.bpm))
         .then(|| (pulse.bpm as f64 * 100.0).round() / 100.0);
     Rhythm {
+        structure: sections::analyze(speech, &pulse, &onsets.sound, &harmony, end, cancelled),
         bpm,
         bpm_confidence: pulse.strength,
         key,
@@ -127,12 +147,12 @@ fn detect(pcm: &[f32]) -> Rhythm {
     }
 }
 
-/// Only tempo, key and beats, for songs whose other analysis is done already.
+/// Refresh musical analysis for tracks that already have loudness and cue points.
 pub fn detect_rhythm(path: &Path, cancelled: impl Fn() -> bool) -> Result<Rhythm, AnalysisError> {
     let mut rhythm = RhythmBuilder::new();
-    read_all(path, cancelled, |audio| {
+    read_all(path, &cancelled, |audio| {
         rhythm.add(audio);
         Ok(())
     })?;
-    Ok(rhythm.finish())
+    rhythm.finish(&cancelled)
 }

@@ -13,7 +13,7 @@ RustyCast itself is under the [MIT license](LICENSE). The executable also contai
 | [Lucide](https://lucide.dev) | ISC | Icons |
 | [Geist](https://github.com/vercel/geist-font) | OFL-1.1 | Typeface |
 
-None of them has been modified.
+The audio analyzer also embeds [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) (Apache-2.0, The TensorFlow Authors). The J converted its weights, folded batch normalization and selected nine outputs. RustyCast adapts The J’s local inference and phrase analysis. See the [notice](crates/rustycast-media/assets/YAMNet-NOTICE.txt).
 
 ## LAME
 

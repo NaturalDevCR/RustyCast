@@ -109,6 +109,7 @@ pub enum Reason {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Decision {
+    pub entry: Option<rustycast_cues::Section>,
     pub reason: Reason,
     pub track: i64,
     pub source: Source,
@@ -288,6 +289,8 @@ impl State {
 impl Planner {
     /// `recent` must be sorted, oldest first. Jingles do not belong in it.
     pub fn new(state: State, recent: impl IntoIterator<Item = Played>) -> Self {
+        let mut state = state;
+        state.last_mix.continuous = false;
         Self { state, recent: recent.into_iter().collect(), current: None, ratings: Arc::default() }
     }
 
@@ -297,6 +300,7 @@ impl Planner {
 
     /// After a restart, intervals should not count the time during which nothing was running.
     pub fn restarted(&mut self, now: Timestamp) {
+        self.state.last_mix.continuous = false;
         self.state.since = now;
     }
 
@@ -321,6 +325,7 @@ impl Planner {
     pub fn conflict(&self, rules: &Rules, track: &TrackFacts, now: Timestamp) -> Option<Relaxed> {
         let blocked = self.blocked(rules, now);
         let candidate = Candidate {
+            entries: Arc::default(),
             tags: track.tags.clone(),
             id: track.id,
             artists: track.artists.clone(),
@@ -410,6 +415,9 @@ impl Planner {
         mix: Timestamp,
         end: Timestamp,
     ) -> Option<Forecast> {
+        if mix == end {
+            self.state.last_mix.continuous = false;
+        }
         // A jingle due at the hour cannot mix in. Do not put a full song in the few
         // seconds between the ordinary mix point and the on-time end.
         if rules.dj.align_hour
@@ -588,7 +596,12 @@ impl Planner {
         let reason = match reason {
             Reason::Timing | Reason::Sequence => reason,
             _ if p.jingle => Reason::Rotation,
-            _ => crate::sequence::explain(rules, self.state.last_mix, p.tracks[selected].mix, now),
+            _ => crate::sequence::explain(
+                rules,
+                self.state.last_mix,
+                crate::entry::choose(rules, self.state.last_mix, &p.tracks[selected]).mix,
+                now,
+            ),
         };
         Some((selected, reason))
     }
@@ -597,6 +610,7 @@ impl Planner {
     fn take(
         &mut self,
         p: &Playlist,
+        rules: &Rules,
         choice: (usize, Reason),
         source: Source,
         relaxed: Relaxed,
@@ -616,21 +630,35 @@ impl Planner {
         }
         self.state.last_played.insert(p.id, now);
         self.state.songs_since.insert(p.id, 0);
+        let start = if p.jingle {
+            crate::entry::Start::default()
+        } else {
+            crate::entry::choose(rules, self.state.last_mix, c)
+        };
         let facts = TrackFacts {
             tags: c.tags.clone(),
             id: c.id,
             artists: c.artists.clone(),
             title: c.title.clone(),
-            seconds: c.seconds,
-            mix: c.mix,
+            seconds: c.seconds - start.skip,
+            mix: start.mix,
         };
         if p.jingle {
             // Preserve the musical context, but beats cannot line up across a jingle.
             self.state.last_mix.reliable_beats = false;
+            self.state.last_mix.continuous = false;
         } else {
             self.count_song(&facts, now);
         }
-        Decision { reason, track: c.id, source, relaxed, jingle: p.jingle, seconds: c.seconds }
+        Decision {
+            entry: start.section,
+            reason,
+            track: c.id,
+            source,
+            relaxed,
+            jingle: p.jingle,
+            seconds: facts.seconds,
+        }
     }
 
     fn count_song(&mut self, track: &TrackFacts, now: Timestamp) {
@@ -639,6 +667,7 @@ impl Planner {
         }
         self.state.songs_since_request = self.state.songs_since_request.saturating_add(1);
         self.state.last_mix = track.mix;
+        self.state.last_mix.continuous = true;
         self.recent.push_back(Played {
             at: now,
             tags: track.tags.clone(),
@@ -660,7 +689,7 @@ impl Planner {
             let index = self.draw(rules, p, now, relaxed)?;
             let relaxed =
                 if p.jingle || p.order == Order::Sequential { Relaxed::Nothing } else { relaxed };
-            Some(self.take(p, index, source, relaxed, now))
+            Some(self.take(p, rules, index, source, relaxed, now))
         })
     }
 
@@ -730,6 +759,7 @@ impl Planner {
         let pick = inputs.queue.pop_front()?;
         self.count_song(&pick.track, now);
         Some(Decision {
+            entry: None,
             track: pick.track.id,
             reason: Reason::Queue,
             source: Source::Queue { item: pick.id },
@@ -767,6 +797,7 @@ impl Planner {
         self.count_song(&pick.track, now);
         self.state.songs_since_request = 0;
         Some(Decision {
+            entry: None,
             track: pick.track.id,
             reason: Reason::Request,
             source: Source::Request { request: pick.id },
@@ -884,6 +915,7 @@ impl Planner {
                     };
                     return Some(self.take(
                         p,
+                        rules,
                         index,
                         Source::Rotation { playlist: p.id },
                         shown,

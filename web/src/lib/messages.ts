@@ -82,6 +82,7 @@ export const messages: Record<string, string> = {
   'analysis failed: {}': 'Falló el análisis: {}',
   cancelled: 'Cancelado',
 
+  'skip at most 90 seconds': 'Se pueden omitir hasta 90 segundos',
   'choose 1 to 10 songs and 1 to 10000 votes':
     'Elige entre 1 y 10 canciones y entre 1 y 10000 votos',
   'too many energy curves': 'Demasiadas curvas de energía',

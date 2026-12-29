@@ -48,6 +48,33 @@
       />
     </Field>
   {/if}
+  <h3 class="border-t border-line pt-4 sm:col-span-2">{t('entry.heading')}</h3>
+  <Field label={t('entry.mode')} hint={t(`entry.help.${dj.entry.mode}`)}>
+    <select class="input" bind:value={dj.entry.mode}>
+      {#each ['original', 'conservative', 'smart', 'dj'] as mode (mode)}
+        <option value={mode}>{t(`entry.${mode as S['EntryMode']}`)}</option>
+      {/each}
+    </select>
+  </Field>
+  {#if dj.entry.mode !== 'original'}
+    <Field label="{t('entry.limit')} · {dj.entry.max_skip} s">
+      <Range min={0} max={90} step={1} bind:value={dj.entry.max_skip} />
+    </Field>
+    {#if dj.entry.mode !== 'conservative'}
+      <Check label={t('entry.soft')} bind:checked={dj.entry.soft_intros_only} />
+    {/if}
+    <Check label={t('entry.energy')} bind:checked={dj.entry.follow_energy} />
+    {#if dj.entry.follow_energy}
+      <Check label={t('entry.keep')} bind:checked={dj.entry.keep_matching} />
+    {/if}
+    <Check label={t('entry.vocals')} bind:checked={dj.entry.avoid_vocals} />
+    <Check
+      label={t('entry.phrases')}
+      hint={t('entry.phrases_hint')}
+      bind:checked={dj.entry.align_phrases}
+    />
+    <p class="hint sm:col-span-2">{t('entry.safety')}</p>
+  {/if}
   <h3 class="sm:col-span-2">{t('dj.curves')}</h3>
   <p class="hint -mt-3 sm:col-span-2">{t('dj.curves_hint')}</p>
   {#each dj.energy as curve, i (curve)}

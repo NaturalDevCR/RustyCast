@@ -26,6 +26,7 @@
     title: string
     artist: string
     at: number
+    cue_in: number
     length: number
     jingle: boolean
     asked: boolean
@@ -37,7 +38,7 @@
     const next = upcoming[0]
     const playing = station.now
     if (playing) {
-      const begin = now - position + (waves[playing.track]?.track.auto.cue_in ?? 0)
+      const begin = now - position + playing.cue_in
       const end = next ? next.at : now - position + (playing.duration ?? 0)
       list.push({
         key: `now-${playing.history}`,
@@ -45,6 +46,7 @@
         title: playing.title,
         artist: playing.artist,
         at: begin,
+        cue_in: playing.cue_in,
         length: Math.max(1, end - begin),
         jingle: playing.jingle,
         asked: playing.source.type === 'request',
@@ -59,6 +61,7 @@
         title: u.title,
         artist: u.artist,
         at: u.at,
+        cue_in: u.cue_in,
         length: u.seconds,
         jingle: u.jingle,
         asked: u.source.type === 'request',
@@ -82,7 +85,7 @@
     const w = waves[b.track]
     const length = w?.track.duration
     if (!w || !length) return ''
-    const from = (w.track.manual.cue_in ?? w.track.auto.cue_in ?? 0) / length
+    const from = b.cue_in / length
     return outline(w.points, from, from + b.length / length, 160)
   }
 

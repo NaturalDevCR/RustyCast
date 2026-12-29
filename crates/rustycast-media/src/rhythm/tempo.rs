@@ -34,6 +34,7 @@ pub struct Onsets {
 pub struct Sound {
     /// Power, where 1 is the mean of the recording.
     pub power: f32,
+    pub bass: f32,
     /// Highest sample, where 1 is the mean level of the recording.
     pub peak: f32,
     /// How much all bands grow together, on a scale that is close to loudness.
@@ -142,6 +143,7 @@ impl Onsets {
             flux.push(if started { rise } else { 0. });
             sound.push(Sound {
                 power: level,
+                bass: power[0] / unit,
                 peak: chunk[..HOP].iter().fold(0f32, |p, x| p.max(x.abs())) / rms,
                 attack: flux[t],
                 treble: now[UPPER..].iter().sum::<f32>() / (BANDS - UPPER) as f32,

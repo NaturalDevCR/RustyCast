@@ -306,3 +306,28 @@ fn a_band_has_more_energy_than_long_chords() {
     assert_eq!(energy("e.wav", &silence(40.0)), None);
     assert_eq!(energy("f.wav", &drums(120.0, 0.0, 20.0)), None);
 }
+
+#[test]
+fn an_instrumental_intro_has_a_stronger_alternative_on_the_beat() {
+    let dir = tempfile::tempdir().unwrap();
+    let intro: Vec<_> =
+        chords(&[[0, 3, 7], [5, 8, 12]], 32.).into_iter().map(|v| v * 0.15).collect();
+    let song = [intro, band(80.)].concat();
+    let r = rhythm(&write(dir.path(), "intro.wav", &song));
+    let e = r.energy.unwrap();
+    let s = &r.structure;
+    assert!(s.energy.len() >= 27);
+    let entry =
+        s.sections.iter().find(|p| (p.time - 32.).abs() < 0.3).unwrap_or_else(|| panic!("{r:?}"));
+    assert!(
+        entry.energy > e.start + 2.
+            && entry.soft_intro
+            && entry.pulse
+            && entry.phrase
+            && entry.confidence >= 0.55,
+        "{r:?}"
+    );
+    assert!(s.phrases.contains(&entry.time));
+    assert!(s.sections.windows(2).all(|p| p[1].time > p[0].time));
+    assert!(s.energy.iter().all(|e| (1.0..=10.).contains(e)));
+}

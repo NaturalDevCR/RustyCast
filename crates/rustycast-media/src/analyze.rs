@@ -94,7 +94,7 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
     let mut rhythm = RhythmBuilder::new();
     let mut hops: Vec<(f32, f32)> = Vec::new();
     let (mut energy, mut peak, mut frames) = (0.0f64, 0.0f32, 0usize);
-    let length = read_all(path, cancelled, |audio| {
+    let length = read_all(path, &cancelled, |audio| {
         meter.add_frames_f32(audio)?;
         fingerprint.add(audio);
         rhythm.add(audio);
@@ -129,7 +129,7 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Result<Analysis, An
         waveform: waveform(&hops),
         fingerprint: fingerprint.finish(),
         // Practically silent files are not worth the time.
-        rhythm: if lufs.is_some() { rhythm.finish() } else { Rhythm::default() },
+        rhythm: if lufs.is_some() { rhythm.finish(&cancelled)? } else { Rhythm::default() },
     })
 }
 
