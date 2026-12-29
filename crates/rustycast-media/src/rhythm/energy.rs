@@ -61,6 +61,42 @@ pub(super) fn rate(sound: &[Sound]) -> f32 {
     ((BASE + sum + level + drive * 0.9).clamp(1., 10.) * 10.).round() / 10.
 }
 
+/// Local drive, low-end activity, vocal occupancy, spectral occupancy,
+/// relative level and direction of the level over this window.
+pub(super) fn profile(sound: &[Sound], voice: f32) -> rustycast_cues::Profile {
+    let mean =
+        |s: &[Sound], f: fn(&Sound) -> f32| s.iter().map(f).sum::<f32>() / s.len().max(1) as f32;
+    let intensity =
+        |s: &[Sound]| ((mean(s, |v| v.power).max(0.0001).log10() + 2.5) / 3.).clamp(0., 1.);
+    let (left, right) = sound.split_at(sound.len() / 2);
+    let mut hits = 0;
+    let mut bass = 0;
+    let mut last = None;
+    for (i, pair) in sound.windows(2).enumerate() {
+        if pair[1].attack > 0.7
+            && pair[1].attack > pair[0].attack * 1.3
+            && last.is_none_or(|j| i - j > 7)
+        {
+            last = Some(i);
+            hits += 1;
+        }
+        if pair[1].bass > 0.08 && pair[1].bass > pair[0].bass * 1.35 {
+            bass += 1;
+        }
+    }
+    let seconds = (sound.len() as f32 / FPS).max(0.5);
+    let unit = |n: f32| (n * 100.).round().clamp(0., 100.) / 100.;
+    rustycast_cues::Profile {
+        energy: rate(sound),
+        rhythm: unit(hits as f32 / (seconds * 10.) + 0.16 * mean(sound, |s| s.attack)),
+        bass: unit(0.55 * mean(sound, |s| s.bass).sqrt() + bass as f32 / (seconds * 14.)),
+        voice: unit(voice),
+        density: unit(mean(sound, |s| s.density)),
+        level: unit(intensity(sound)),
+        movement: ((intensity(right) - intensity(left)) * 100.).round() / 100.,
+    }
+}
+
 /// A larger step from one song to the next is a break.
 const STEP: f32 = 2.;
 
@@ -107,7 +143,10 @@ mod tests {
     #[test]
     fn sustained_bass_is_not_a_drum_pattern() {
         let mut frames =
-            vec![Sound { power: 1., bass: 0.25, peak: 2., attack: 1., treble: 0.6 }; 4 * SECOND];
+            vec![
+                Sound { density: 0.45, power: 1., bass: 0.25, peak: 2., attack: 1., treble: 0.6 };
+                4 * SECOND
+            ];
         let steady = rate(&frames);
         frames[0].bass = 0.;
         assert!((rate(&frames) - steady).abs() < 0.2);
@@ -117,4 +156,18 @@ mod tests {
         }
         assert!(rate(&frames) > steady + 0.5);
     }
+}
+
+#[test]
+fn distinguish_a_swell_from_a_fade_and_describe_vocal_and_band_activity() {
+    let mut f =
+        vec![Sound { density: 0.7, power: 1., bass: 0.2, peak: 2., attack: 0.8, treble: 0.4 }; 200];
+    for x in &mut f[..100] {
+        x.power = 0.04;
+    }
+    let up = profile(&f, 0.8);
+    f.reverse();
+    let down = profile(&f, 0.);
+    assert!(up.movement > 0.3 && down.movement < -0.3);
+    assert!(up.density > 0.6 && up.voice > down.voice && up.rhythm > 0. && up.bass > 0.);
 }

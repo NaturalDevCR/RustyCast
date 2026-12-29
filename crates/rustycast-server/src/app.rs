@@ -234,6 +234,7 @@ pub struct App {
     /// Wakes the analysis threads.
     pub analyze: Signal,
     pub analysis: AnalysisStatus,
+    pub(crate) deep: Mutex<crate::library::deep::Status>,
     /// Held while a song request is checked and stored.
     pub requesting: Mutex<()>,
     /// Held while files and their database entries are changed together.
@@ -295,6 +296,7 @@ impl App {
             scan: Signal::default(),
             analyze: Signal::default(),
             analysis: AnalysisStatus::default(),
+            deep: Mutex::default(),
             requesting: Mutex::default(),
             files: Mutex::default(),
             downloads,

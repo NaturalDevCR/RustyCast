@@ -14,6 +14,7 @@ name = "rustycast"
 path = "src/main.rs"
 
 [dependencies]
+tempfile = "3"
 rustycast-cues.workspace = true
 rustycast-downloads.workspace = true
 rustycast-dsp.workspace = true
@@ -56,7 +57,6 @@ utoipa-axum = "0.3"
 [dev-dependencies]
 rustycast-downloads = { workspace = true, features = ["fake"] }
 rusqlite.workspace = true
-tempfile = "3"
 tokio-tungstenite = "0.29"
 
 [lints]

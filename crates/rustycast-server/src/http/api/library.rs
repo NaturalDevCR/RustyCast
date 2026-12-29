@@ -31,7 +31,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(rename))
         .routes(routes!(rename_many))
         .routes(routes!(waveform))
-        .routes(routes!(structure))
+        .routes(routes!(structure, correct_structure, select_analysis))
         .routes(routes!(audio))
         .routes(routes!(sound))
         .merge(
@@ -119,7 +119,70 @@ async fn structure(
     app.blocking(move |a| {
         auth.hears(a, &[id])?;
         a.store.track(id)?;
-        ApiResult::Ok(Json(a.store.structure(id)?))
+        ApiResult::Ok(Json(library::deep::view(a, id)?))
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct Corrections {
+    marks: Vec<rustycast_cues::Mark>,
+}
+
+/// Replace the track's section corrections. An empty list restores the current detector.
+#[utoipa::path(put,path="/tracks/{track}/structure",tag="library",params(("track"=i64,Path)),responses((status=OK,body=rustycast_cues::Structure)))]
+async fn correct_structure(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(mut edit): Json<Corrections>,
+) -> ApiResult<Json<rustycast_cues::Structure>> {
+    change(app, auth, vec![id], "track.sections", id.to_string(), move |a| {
+        let duration = a
+            .store
+            .track(id)?
+            .duration
+            .ok_or_else(|| ApiError::conflict("the track has not been analyzed yet"))?;
+        edit.marks.sort_by(|a, b| a.time.total_cmp(&b.time));
+        if edit.marks.len() > 64
+            || edit.marks.iter().any(|m| {
+                !(0.0..duration).contains(&f64::from(m.time))
+                    || m.kind == Some(rustycast_cues::SectionKind::LeadIn)
+            })
+            || edit.marks.windows(2).any(|p| p[1].time - p[0].time < 0.75)
+        {
+            return Err(ApiError::invalid(
+                "use up to 64 marks within the song, at least 0.75 seconds apart",
+            ));
+        }
+        a.store.mark_sections(id, &edit.marks)?;
+        Ok(Json(library::deep::view(a, id)?))
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct AnalysisMode {
+    deep: bool,
+}
+
+/// Start deep analysis or select a cached result. Poll GET while processing is true.
+#[utoipa::path(post,path="/tracks/{track}/structure",tag="library",params(("track"=i64,Path)),responses((status=OK,body=rustycast_cues::Structure)))]
+async fn select_analysis(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(mode): Json<AnalysisMode>,
+) -> ApiResult<Json<rustycast_cues::Structure>> {
+    auth.need(Role::Manager)?;
+    app.blocking(move |a| {
+        auth.owns(a, &[id])?;
+        library::deep::select(a, id, mode.deep)?;
+        a.library_changed();
+        auth.audit(a, "track.analysis_mode", id.to_string());
+        ApiResult::Ok(Json(library::deep::view(a, id)?))
     })
     .await
 }

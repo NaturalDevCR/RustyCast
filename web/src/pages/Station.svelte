@@ -286,6 +286,8 @@
               {#if u.entry}
                 <span class="block text-xs text-accent">
                   {t('entry.at', { section: t(`entry.${u.entry}`), time: clock(u.cue_in) })}
+                  {#if u.transition_confidence != null}
+                    · {t('entry.transition', { p: Math.round(u.transition_confidence * 100) })}{/if}
                 </span>
               {/if}
             </div>

@@ -952,6 +952,7 @@ fn transition(end: f32, tail: Option<f32>, cfg: EntrySettings) -> Decision {
         phrase: true,
         confidence: 0.9,
         vocal_in: Some(16.),
+        ..Default::default()
     };
     c.entries = vec![
         Section { time: 12., energy: 8., confidence: 0.2, ..rhythm },
@@ -997,4 +998,94 @@ fn a_vocal_tail_prefers_a_lead_in_before_the_verse() {
     let cfg = EntrySettings { mode: EntryMode::Smart, avoid_vocals: true, ..Default::default() };
     assert_eq!(transition(8., Some(0.), cfg).entry.unwrap().time, 24.);
     assert_eq!(transition(8., Some(9.), cfg).entry.unwrap().time, 40.);
+}
+
+#[test]
+fn a_voice_must_not_be_cut_and_a_lead_in_tracks_the_actual_overlap() {
+    use rustycast_cues::{Section, SectionKind};
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1);
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    c.mix = Mix {
+        reliable_beats: true,
+        energy_start: Some(2.),
+        vocal_in: Some(31.7),
+        ..Default::default()
+    };
+    let verse = Section {
+        time: 32.,
+        kind: SectionKind::Verse,
+        energy: 8.,
+        soft_intro: true,
+        pulse: true,
+        phrase: true,
+        confidence: 1.,
+        vocal_in: Some(0.),
+        ..Default::default()
+    };
+    c.entries = vec![verse].into();
+    let simulate = |p: Playlist, fade: f32| {
+        let mut r = rules(vec![p]);
+        r.crossfade = fade;
+        r.dj.entry.mode = EntryMode::Smart;
+        let mut sim = Sim::new(r, monday());
+        let mut q = pick(1, 99);
+        q.track.mix = Mix { energy_end: Some(8.), ..Default::default() };
+        sim.inputs.queue.push_back(q);
+        sim.step();
+        sim.step();
+        sim.log[1].1.entry.map(|s| s.time)
+    };
+    assert_eq!(simulate(p.clone(), 4.), None);
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    let mut map = rustycast_cues::Structure {
+        bars: vec![22., 24., 26., 28., 30.],
+        sections: vec![verse],
+        vocals: vec![[31.7, 52.]],
+        energy: vec![7.; 15],
+        ..Default::default()
+    };
+    map.add_pickups(0.);
+    c.entries = map.sections.into();
+    assert_eq!(simulate(p.clone(), 4.), Some(28.));
+    assert_eq!(simulate(p.clone(), 8.), Some(24.));
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    c.mix.evidence = Some(rustycast_cues::Evidence { tempo: 0.95, bar: 0.05, voice: 0.9 });
+    assert_eq!(simulate(p, 4.), None);
+}
+
+#[test]
+fn a_loud_body_cannot_hide_a_quiet_opening_in_the_twenty_second_average() {
+    use rustycast_cues::{Profile, Section, SectionKind};
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1);
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    let loud = Profile { energy: 8., ..Default::default() };
+    let quiet = Profile { energy: 2., ..Default::default() };
+    c.mix = Mix {
+        reliable_beats: true,
+        energy_start: Some(8.),
+        opening: Some(quiet),
+        ..Default::default()
+    };
+    c.entries = vec![Section {
+        time: 12.,
+        kind: SectionKind::Rhythm,
+        energy: 8.,
+        pulse: true,
+        soft_intro: true,
+        confidence: 1.,
+        phrase: true,
+        profile: Some(loud),
+        ..Default::default()
+    }]
+    .into();
+    let mut r = rules(vec![p]);
+    r.crossfade = 4.;
+    r.dj.entry.mode = EntryMode::Smart;
+    let mut sim = Sim::new(r, monday());
+    let mut q = pick(1, 99);
+    q.track.mix = Mix { energy_end: Some(8.), exit: Some(loud), ..Default::default() };
+    sim.inputs.queue.push_back(q);
+    sim.step();
+    sim.step();
+    assert_eq!(sim.log[1].1.entry.map(|e| e.time), Some(12.));
 }

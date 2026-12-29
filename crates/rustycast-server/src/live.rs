@@ -136,6 +136,7 @@ pub struct UpcomingTrack {
     /// Effective start in file time. The library cue is never overwritten.
     pub cue_in: f64,
     pub entry: Option<rustycast_cues::SectionKind>,
+    pub transition_confidence: Option<f32>,
     pub preview: Option<TransitionPreview>,
     pub reason: rustycast_scheduler::Reason,
     /// Expected start, in seconds since 1970.
@@ -409,11 +410,12 @@ fn load_rules(
             jingle: p.settings.jingle,
             moods: p.settings.moods,
             tracks: store
-                .candidates_with_entries(
+                .personalized_candidates(
                     p.id,
                     !p.settings.jingle
                         && station.settings.auto_dj.entry.mode
                             != rustycast_scheduler::EntryMode::Original,
+                    station.settings.auto_dj.entry.learn,
                 )?
                 .into(),
         });
@@ -1082,6 +1084,7 @@ impl Live {
             result.push(UpcomingTrack {
                 cue_in,
                 entry: d.entry.map(|e| e.kind),
+                transition_confidence: d.entry.and_then(|e| e.transition),
                 preview,
                 reason: d.reason,
                 at: at.as_second(),

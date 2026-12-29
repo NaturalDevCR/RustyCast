@@ -2297,8 +2297,10 @@ export interface paths {
         };
         /** Estimated musical sections, local energy and voice intervals, in file time. */
         get: operations["library_structure"];
-        put?: never;
-        post?: never;
+        /** Replace the track's section corrections. An empty list restores the current detector. */
+        put: operations["library_correct_structure"];
+        /** Start deep analysis or select a cached result. Poll GET while processing is true. */
+        post: operations["library_select_analysis"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2572,6 +2574,9 @@ export interface components {
         };
         /** @enum {string} */
         AlertKind: "media_unavailable" | "station_silent" | "station_restarted" | "track_failed" | "geoip_missing" | "undeclared_proxy" | "port_unavailable" | "raw_audio_refused" | "disk_low" | "backup_failed" | "downloads_failing";
+        AnalysisMode: {
+            deep: boolean;
+        };
         /** @description How far the analysis of songs is. */
         AnalysisProgress: {
             /** @description Files that are being read now. Empty for users who are limited to some stations. */
@@ -2663,6 +2668,7 @@ export interface components {
              *       "avoid_vocals": false,
              *       "follow_energy": true,
              *       "keep_matching": true,
+             *       "learn": false,
              *       "max_skip": 45,
              *       "mode": "original",
              *       "soft_intros_only": false
@@ -2806,6 +2812,9 @@ export interface components {
             /** @description Which song of the preview, counted from 0. */
             song: number;
             title: string;
+        };
+        Corrections: {
+            marks: components["schemas"]["Mark"][];
         };
         /** @enum {string} */
         CountryMode: "off" | "allow" | "block";
@@ -3291,6 +3300,8 @@ export interface components {
             follow_energy: boolean;
             /** @default true */
             keep_matching: boolean;
+            /** @default false */
+            learn: boolean;
             /**
              * Format: int32
              * @default 45
@@ -3582,6 +3593,14 @@ export interface components {
             /** @enum {string} */
             type: "splits";
         };
+        Evidence: {
+            /** Format: float */
+            bar: number;
+            /** Format: float */
+            tempo: number;
+            /** Format: float */
+            voice: number;
+        };
         Exclude: {
             /** Format: int64 */
             track: number;
@@ -3816,6 +3835,11 @@ export interface components {
              * @description `null` means until it is canceled.
              */
             until?: number | null;
+        };
+        Mark: {
+            kind?: components["schemas"]["SectionKind"] | null;
+            /** Format: float */
+            time: number;
         };
         Meters: {
             /** Format: float */
@@ -4513,6 +4537,26 @@ export interface components {
             code: string;
             message: string;
         };
+        /**
+         * @description Two-second measurements. Each dimension is relative to this recording (0..1),
+         *     except for movement (-1..1) and the calibrated energy (1..10).
+         */
+        Profile: {
+            /** Format: float */
+            bass: number;
+            /** Format: float */
+            density: number;
+            /** Format: float */
+            energy: number;
+            /** Format: float */
+            level: number;
+            /** Format: float */
+            movement: number;
+            /** Format: float */
+            rhythm: number;
+            /** Format: float */
+            voice: number;
+        };
         Progress: {
             /**
              * Format: double
@@ -4714,12 +4758,16 @@ export interface components {
              */
             energy: number;
             kind: components["schemas"]["SectionKind"];
+            manual?: boolean;
             phrase: boolean;
+            profile?: components["schemas"]["Profile"] | null;
             pulse: boolean;
             /** @description A sustained change from a quiet or bass-light introduction. */
             soft_intro: boolean;
             /** Format: float */
             time: number;
+            /** Format: float */
+            transition?: number | null;
             /**
              * Format: float
              * @description Seconds until likely vocals, relative to this point.
@@ -4727,7 +4775,7 @@ export interface components {
             vocal_in?: number | null;
         };
         /** @enum {string} */
-        SectionKind: "intro" | "instrumental" | "rhythm" | "build" | "verse" | "chorus" | "break" | "drop" | "outro";
+        SectionKind: "speech" | "lead_in" | "pre_chorus" | "bridge" | "intro" | "instrumental" | "rhythm" | "build" | "verse" | "chorus" | "break" | "drop" | "outro";
         /** @description Minutes that must pass before something is heard again. */
         Separation: {
             /**
@@ -5256,6 +5304,7 @@ export interface components {
              *         "avoid_vocals": false,
              *         "follow_energy": true,
              *         "keep_matching": true,
+             *         "learn": false,
              *         "max_skip": 45,
              *         "mode": "original",
              *         "soft_intros_only": false
@@ -5430,12 +5479,42 @@ export interface components {
             url: string;
         };
         Structure: {
-            /** @description Energy per four seconds from the beginning of the file. */
+            /** @default false */
+            available: boolean;
+            /** @default [] */
+            bars: number[];
+            /** @default false */
+            cached: boolean;
+            /** @default false */
+            deep: boolean;
+            /**
+             * @description Energy per four seconds from the beginning of the file.
+             * @default []
+             */
             energy: number[];
-            /** @description Starts of four-bar groups, including near the exit. */
+            /** @default null */
+            evidence: components["schemas"]["Evidence"] | null;
+            /** @default false */
+            failed: boolean;
+            /** @default [] */
+            marks: components["schemas"]["Mark"][];
+            /**
+             * @description Starts of four-bar groups, including near the exit.
+             * @default []
+             */
             phrases: number[];
+            /** @default false */
+            processing: boolean;
+            /** @default [] */
+            profiles: components["schemas"]["Profile"][];
+            /** @default [] */
             sections: components["schemas"]["Section"][];
-            /** @description Estimated voice activity as half-open time intervals. */
+            /** @default [] */
+            speech: number[][];
+            /**
+             * @description Estimated voice activity as half-open time intervals.
+             * @default []
+             */
             vocals: number[][];
         };
         SystemInfo: {
@@ -5785,6 +5864,8 @@ export interface components {
             title: string;
             /** Format: int64 */
             track: number;
+            /** Format: float */
+            transition_confidence?: number | null;
         };
         UploadState: {
             id: string;
@@ -9838,6 +9919,56 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Structure"];
+                };
+            };
+        };
+    };
+    library_correct_structure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Corrections"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Structure"];
+                };
+            };
+        };
+    };
+    library_select_analysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalysisMode"];
+            };
+        };
         responses: {
             200: {
                 headers: {

@@ -74,6 +74,18 @@ test('a detected verse can be auditioned and set as the start', async () => {
   // The 14-second tones are too short for automatic structure analysis.
   const url = '**/api/v1/tracks/*/structure'
   const json: components['schemas']['Structure'] = {
+    available: false,
+    deep: false,
+    cached: false,
+    processing: false,
+    failed: false,
+    profiles: [
+      { energy: 2, rhythm: 0.2, bass: 0.3, voice: 0.1, level: 0.45, density: 0.4, movement: -0.5 },
+    ],
+    bars: [],
+    marks: [],
+    speech: [],
+    evidence: { tempo: 0.8, bar: 0.6, voice: 0.88 },
     energy: [2, 7, 8, 6],
     phrases: [4],
     vocals: [[4, 10]],
@@ -94,6 +106,13 @@ test('a detected verse can be auditioned and set as the start', async () => {
   await page.getByLabel('Search by title').fill('')
   await button(/^Tone 262/).dblclick()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Detector confidence')).toBeVisible()
+  await dialog.getByText('Energy profile', { exact: true }).click()
+  await dialog.getByRole('button', { name: /^Energy trend/ }).click()
+  await expect(dialog.getByRole('button', { name: /^Energy trend/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await dialog.getByRole('button', { name: /^Verse at/ }).click()
   const start = dialog.getByRole('spinbutton', { name: /1. Start/ })
   await expect(start).not.toHaveValue('4')
@@ -101,6 +120,24 @@ test('a detected verse can be auditioned and set as the start', async () => {
   await expect(start).toHaveValue('4')
   await dialog.getByRole('button', { name: 'Close' }).click()
   await page.unroute(url)
+})
+
+test('a section correction survives reopening and can be removed', async () => {
+  const track = button(/^Tone 262/)
+  await track.dblclick()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Correct sections', { exact: true }).click()
+  await dialog.getByLabel('Position (seconds)').fill('4.25')
+  await dialog.getByLabel('Section type').selectOption('verse')
+  await dialog.getByRole('button', { name: 'Save correction' }).click()
+  const remove = dialog.getByRole('button', { name: /Remove correction.*4.25/ })
+  await expect(remove).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await track.dblclick()
+  await dialog.getByText('Correct sections', { exact: true }).click()
+  await remove.click()
+  await expect(remove).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close' }).click()
 })
 
 test('a song can be heard from any place', async () => {
@@ -656,6 +693,9 @@ test('the auto-DJ mixes by tempo and key', async () => {
   const entry = page.getByRole('combobox', { name: /^Start mode/ })
   await expect(entry).toHaveValue('original')
   await entry.selectOption('smart')
+  const learn = page.getByRole('checkbox', { name: /^Learn from corrections/ })
+  await expect(learn).not.toBeChecked()
+  await learn.check()
   const limit = page.getByRole('slider', { name: /^Maximum to skip/ })
   const vocals = page.getByRole('checkbox', { name: 'Avoid overlapping voices' })
   await expect(limit).toHaveValue('45')
@@ -701,6 +741,7 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(bass).toBeChecked()
   await expect(planning).toHaveValue('8')
   await expect(entry).toHaveValue('smart')
+  await expect(learn).toBeChecked()
   await expect(limit).toHaveValue('35')
   await expect(vocals).toBeChecked()
   await expect(album).toHaveValue('20')

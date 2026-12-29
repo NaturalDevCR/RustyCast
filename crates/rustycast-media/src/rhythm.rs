@@ -21,7 +21,7 @@ use crate::resample::Resampler;
 use crate::{AnalysisError, MusicalKey};
 
 /// Increases when the results change enough to go through the library again.
-pub const RHYTHM_VERSION: i64 = 3;
+pub const RHYTHM_VERSION: i64 = 4;
 
 /// Below these confidences a value is likely to be wrong.
 pub const DOUBTFUL_BPM: f32 = 0.17;

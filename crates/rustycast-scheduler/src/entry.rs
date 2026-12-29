@@ -24,6 +24,7 @@ pub struct EntrySettings {
     pub align_phrases: bool,
     pub keep_matching: bool,
     pub avoid_vocals: bool,
+    pub learn: bool,
 }
 
 impl Default for EntrySettings {
@@ -36,6 +37,7 @@ impl Default for EntrySettings {
             align_phrases: true,
             keep_matching: true,
             avoid_vocals: false,
+            learn: false,
         }
     }
 }
@@ -56,13 +58,20 @@ pub(crate) fn vocal_clash(r: &Rules, a: Mix, b: Mix) -> bool {
     a.continuous
         && cfg.mode != EntryMode::Original
         && cfg.avoid_vocals
-        && overlap(a, b.vocal_in, r.crossfade)
+        && overlap(a, b.vocal_in, fade(r, a))
+}
+
+fn fade(r: &Rules, a: Mix) -> f32 {
+    a.overlap.unwrap_or(r.crossfade).min(r.crossfade).max(0.)
 }
 
 pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
     let cfg = r.dj.entry;
     let original = Start { mix: c.mix, ..Default::default() };
+    let fade = fade(r, a);
     if cfg.mode == EntryMode::Original
+        || fade <= 0.
+        || c.mix.evidence.is_some_and(|e| e.tempo < 0.17 || (cfg.align_phrases && e.bar < 0.3))
         || !a.continuous
         || c.entries.is_empty()
         || !c.mix.reliable_beats
@@ -74,8 +83,17 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
     let Some(target) = a.energy_end.or_else(|| (!cfg.follow_energy).then_some(initial)) else {
         return original;
     };
+    // Balance the immediate attack against the longer window after it.
+    let local = |energy, p: Option<rustycast_cues::Profile>| {
+        p.map_or(energy, |p| 0.55 * energy + 0.45 * p.energy)
+    };
+    let initial = local(initial, c.mix.opening);
+    let target = local(target, a.exit);
     let difference = |energy: f32| if cfg.follow_energy { (target - energy).abs() } else { 0. };
-    let gap = difference(initial);
+    let texture = |profile| {
+        if cfg.follow_energy { a.exit.zip(profile).map_or(0., |(x, y)| x.distance(y)) } else { 0. }
+    };
+    let gap = difference(initial) + texture(c.mix.opening);
     let clash = vocal_clash(r, a, c.mix);
     if cfg.follow_energy && cfg.keep_matching && gap <= 1.5 && !clash {
         return original;
@@ -85,7 +103,24 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
     if !cfg.follow_energy || !cfg.keep_matching {
         score += 1.5;
     }
-    for &point in c.entries.iter() {
+    for mut point in c.entries.iter().copied() {
+        let pickup = point.kind == SectionKind::LeadIn;
+        let sung = matches!(
+            point.kind,
+            SectionKind::Verse | SectionKind::Chorus | SectionKind::PreChorus | SectionKind::LeadIn
+        );
+        if sung && !point.manual && c.mix.evidence.is_some_and(|e| e.voice < 0.58) {
+            continue;
+        }
+        // Prefer the downbeat that leaves just enough space for the outgoing fade.
+        let offset = point.vocal_in.unwrap_or_default() - fade;
+        if pickup
+            && (!(-0.45..=2.1).contains(&offset)
+                || cfg.mode == EntryMode::Conservative && !point.soft_intro)
+        {
+            continue;
+        }
+
         let skip = point.time - c.mix.start;
         if !(4.0..=f32::from(cfg.max_skip)).contains(&skip)
             || skip > c.seconds * 0.45
@@ -93,17 +128,35 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
             || c.mix.mix_at.is_some_and(|m| m - skip < 12.)
             || point.confidence < 0.55
             || (cfg.align_phrases && !point.phrase)
-            || matches!(point.kind, SectionKind::Intro | SectionKind::Break | SectionKind::Outro)
+            || matches!(
+                point.kind,
+                SectionKind::Speech
+                    | SectionKind::Intro
+                    | SectionKind::Break
+                    | SectionKind::Bridge
+                    | SectionKind::Outro
+            )
             || (cfg.soft_intros_only && !point.soft_intro)
-            || (cfg.avoid_vocals && overlap(a, point.vocal_in, r.crossfade))
+            || (cfg.avoid_vocals && overlap(a, point.vocal_in, fade))
         {
             continue;
         }
         // Never jump over an already sung line just to reach a louder chorus.
-        if c.mix.vocal_in.is_some_and(|v| skip > v + 1.0) {
+        if c.mix.first_line.or(c.mix.vocal_in).is_some_and(|v| skip > v + 0.01) {
             continue;
         }
-        let diff = difference(point.energy);
+        let diff = difference(local(point.energy, point.profile)) + texture(point.profile);
+        let confidence = c.mix.evidence.map_or(point.confidence, |e| {
+            let voice = if sung && !point.manual { e.voice } else { 1. };
+            let bar = if cfg.align_phrases { e.bar } else { 1. };
+            (point.confidence * 0.45 + e.tempo * 0.2 + bar * 0.15 + voice * 0.2
+                - diff.min(5.) * 0.04)
+                .clamp(0., 1.)
+        });
+        if confidence < 0.5 {
+            continue;
+        }
+        point.transition = Some(confidence);
         let penalty = match cfg.mode {
             EntryMode::Original => unreachable!(),
             EntryMode::Conservative => {
@@ -117,7 +170,7 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
                 1.0
             }
             EntryMode::Smart => {
-                if !point.soft_intro && !point.pulse && point.kind != SectionKind::Verse {
+                if !point.soft_intro && !point.pulse && !sung {
                     continue;
                 } else {
                     0.55
@@ -131,13 +184,22 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
                 }
             }
         };
-        let value = diff + penalty + (1. - point.confidence) * 0.5 + skip / 180.;
+        let timing = if pickup {
+            offset.abs() * 0.75 - 0.8
+        } else if sung && point.vocal_in.is_some_and(|v| v < fade * 0.5) {
+            0.55
+        } else {
+            0.
+        };
+        let value = diff + penalty + (1. - confidence) * 0.5 + skip / 180. + timing;
         if value < score {
             score = value;
             let mut mix = c.mix;
             mix.energy_start = Some(point.energy);
+            mix.opening = point.profile;
             mix.mix_at = mix.mix_at.map(|m| m - skip);
             mix.vocal_in = point.vocal_in;
+            mix.first_line = mix.first_line.map(|t| (t - skip).max(0.));
             mix.start = point.time;
             best = Start { section: Some(point), skip, mix };
         }

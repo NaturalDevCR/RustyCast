@@ -276,12 +276,14 @@ fn the_forecast_uses_the_verse_length_and_exposes_the_transition_for_preview() {
             confidence: 1.,
             soft_intro: true,
             vocal_in: Some(0.),
+            ..Default::default()
         };
         let structure = Structure {
             sections: vec![section],
             phrases: vec![32., 108.],
             vocals: vec![[32., 55.]],
             energy: vec![2., 2., 2.],
+            ..Default::default()
         };
         let a = AnalysisResult {
             duration: 120.,
@@ -325,4 +327,74 @@ fn the_forecast_uses_the_verse_length_and_exposes_the_transition_for_preview() {
     assert_eq!(next["preview"]["from_track"], q[3]["track"]);
     assert_eq!(next["preview"]["from_time"], 108.);
     assert_eq!(next["at"].as_i64().unwrap() - q[3]["at"].as_i64().unwrap(), 76);
+}
+
+#[test]
+fn corrected_sections_are_validated_and_can_be_undone() {
+    let s = Server::new();
+    let admin = s.admin();
+    s.wait("analysis", || {
+        let stats = s.api(&admin, "GET", "/library", Value::Null).ok();
+        stats["tracks"] == 6 && stats["pending"] == 0
+    });
+    let songs = s.api(&admin, "GET", "/tracks", Value::Null).ok();
+    let id = songs["tracks"][0]["id"].as_i64().unwrap();
+    let path = format!("/tracks/{id}/structure");
+    let put = |marks: Value| s.api(&admin, "PUT", &path, json!({"marks":marks}));
+    assert_eq!(put(json!([{"time":-2,"kind":"verse"}])).status, 422);
+    assert_eq!(put(json!([{"time":90000,"kind":"rhythm"}])).status, 422);
+    let data = put(json!([{"time":0.2,"kind":"rhythm"}])).ok();
+    assert_eq!(data["sections"][0]["manual"], true);
+    assert_eq!(s.api(&admin, "GET", &path, Value::Null).ok()["marks"][0]["time"], json!(0.2));
+    assert_eq!(put(json!([])).ok()["marks"], json!([]));
+}
+
+#[test]
+fn deep_analysis_declines_short_files_and_standard_still_works() {
+    let s = Server::new();
+    let admin = s.admin();
+    s.wait("analysis", || {
+        let stats = s.api(&admin, "GET", "/library", Value::Null).ok();
+        stats["tracks"] == 6 && stats["pending"] == 0
+    });
+    let id = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0]["id"].as_i64().unwrap();
+    let path = format!("/tracks/{id}/structure");
+    assert_eq!(s.api(&admin, "POST", &path, json!({"deep":true})).status, 422);
+    assert_eq!(s.api(&admin, "POST", &path, json!({"deep":false})).ok()["deep"], false);
+}
+
+#[test]
+#[ignore = "requires local model caches and a controlled WAV with speech at 20 seconds"]
+fn separate_and_compare_local_models() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("media")).unwrap();
+    let path = dir.path().join("media/probe.wav");
+    std::fs::copy(std::env::var("RUSTYCAST_TEST_DEEP_WAV").unwrap(), &path).unwrap();
+    let s = Server::open(dir);
+    let admin = s.admin();
+    let start = Instant::now();
+    let id = loop {
+        let song = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"][0].clone();
+        if song["analysis"] == "done" {
+            break song["id"].as_i64().unwrap();
+        }
+        assert!(start.elapsed() < Duration::from_secs(120));
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let url = format!("/tracks/{id}/structure");
+    let fast = s.api(&admin, "GET", &url, Value::Null).ok();
+    println!("standard voice {} sections {}", fast["vocals"], fast["sections"]);
+    let select = |deep| s.api(&admin, "POST", &url, json!({"deep":deep})).ok();
+    let mut result = select(true);
+    assert_eq!(result["processing"], true);
+    while result["processing"] == true {
+        assert!(start.elapsed() < Duration::from_secs(600));
+        std::thread::sleep(Duration::from_millis(500));
+        result = s.api(&admin, "GET", &url, Value::Null).ok();
+    }
+    assert_eq!(result["deep"], true);
+    println!("deep voice {} sections {}", result["vocals"], result["sections"]);
+    assert!((result["vocals"][0][0].as_f64().unwrap() - 20.).abs() < 0.6);
+    assert_eq!(select(false)["sections"], fast["sections"]);
+    assert_eq!(select(true)["sections"], result["sections"]);
 }
