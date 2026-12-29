@@ -65,7 +65,11 @@ pub(crate) fn earliest(track: &TrackRequest, crossfade: f64) -> Option<f64> {
 
 /// `None` means that the usual crossfade is better.
 pub fn beat_match(before: &TrackRequest, next: &TrackRequest, crossfade: f64) -> Option<BeatMatch> {
-    if !before.crossfade || !next.crossfade {
+    if !before.crossfade
+        || !next.crossfade
+        || before.smart.is_some_and(|a| a.dry_end)
+        || before.direct_beat(next)
+    {
         return None;
     }
     let (old, new) = (before.beats.as_ref()?, next.beats.as_ref()?);
@@ -124,6 +128,15 @@ pub fn beat_match(before: &TrackRequest, next: &TrackRequest, crossfade: f64) ->
         .filter(|s| (s - target).abs() <= MAX_SHIFT)
         .min_by(|a, b| preference(*a).total_cmp(&preference(*b)))?;
 
+    // Moving the overlap earlier can reintroduce a vocal clash despite the
+    // scheduler's choice of an instrumental pickup.
+    if let Some((a, b)) = before.smart.zip(next.smart)
+        && let Some((tail, lead)) = a.vocal_tail.zip(b.vocal_in)
+        && start + lead / speed < end - tail
+        && lead / speed < secs
+    {
+        return None;
+    }
     // A tempo that changes meanwhile would pull the beats apart.
     let old = times(&old.grid, start, start + secs, false);
     let new: Vec<f64> = times(&new.grid, next.cue_in, next.cue_in + secs * speed, false)

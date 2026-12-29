@@ -11901,6 +11901,40 @@
           "outro"
         ]
       },
+      "Selection": {
+        "type": "object",
+        "description": "The conditions considered when drawing this song, before later changes in\nthe forecast. A target is a preference, never a claim of an exact match.",
+        "required": [
+          "tempo",
+          "key",
+          "energy_fit"
+        ],
+        "properties": {
+          "energy": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "energy_fit": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "boolean"
+          },
+          "target": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "tempo": {
+            "type": "boolean"
+          }
+        }
+      },
       "Separation": {
         "type": "object",
         "description": "Minutes that must pass before something is heard again.",
@@ -14590,10 +14624,22 @@
           }
         }
       },
+      "TransitionKind": {
+        "type": "string",
+        "enum": [
+          "clean",
+          "on_beat",
+          "blend",
+          "quick"
+        ]
+      },
       "TransitionPreview": {
         "type": "object",
         "description": "Positions for auditioning an upcoming transition locally in the panel.",
         "required": [
+          "kind",
+          "fade_in",
+          "fade_out",
           "from_track",
           "from_time",
           "overlap",
@@ -14606,6 +14652,14 @@
           "bass_swap": {
             "type": "boolean"
           },
+          "fade_in": {
+            "type": "number",
+            "format": "double"
+          },
+          "fade_out": {
+            "type": "number",
+            "format": "double"
+          },
           "from_gain": {
             "type": "number",
             "format": "float"
@@ -14617,6 +14671,9 @@
           "from_track": {
             "type": "integer",
             "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TransitionKind"
           },
           "overlap": {
             "type": "number",
@@ -14651,6 +14708,7 @@
         "type": "object",
         "description": "An entry of the upcoming queue.",
         "required": [
+          "selection",
           "cue_in",
           "reason",
           "at",
@@ -14745,6 +14803,9 @@
           "seconds": {
             "type": "number",
             "format": "double"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/Selection"
           },
           "source": {
             "$ref": "#/components/schemas/Source"

@@ -768,6 +768,13 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(song.getByTitle('BPM')).toHaveText('124')
   await expect(song.getByTitle('A minor')).toHaveText('8A (A minor)')
   await expect(song.getByTitle('Energy')).toHaveText('E7')
+  await expect(
+    page
+      .locator('ol > li')
+      .filter({ hasText: /Clean handoff|Crossfade|On the beat/ })
+      .first(),
+  ).toBeVisible()
+  await expect(page.getByText('Scheduled energy target')).toHaveCount(0)
   const preview = page.getByRole('button', { name: /^Preview transition into/ }).nth(1)
   await preview.click()
   await expect(button('Stop preview')).toBeVisible()
@@ -801,18 +808,31 @@ test('the auto-DJ mixes by tempo and key', async () => {
     .click()
   await correctAll({})
   await correct({ bpm: 123.6, key: '8A', energy: 6.8 })
-  // The songs of this test have no beats, so the answer is changed.
+  // These short tones lack a grid. Exercise a matched pair under an energy curve.
   await page.route('**/api/v1/stations/*/queue*', async (route) => {
     const answer = await route.fetch()
     const songs = await answer.json()
     await route.fulfill({
       response: answer,
-      json: songs.map((x: object, i: number) => ({ ...x, beat_match: i === 1 })),
+      json: songs.map((x: object, i: number) =>
+        i === 1
+          ? {
+              ...x,
+              beat_match: true,
+              reason: 'harmony',
+              energy: 7.2,
+              selection: { energy: 7.2, target: 7.5, tempo: true, key: true, energy_fit: false },
+            }
+          : { ...x, beat_match: false },
+      ),
     })
   })
   await page.reload()
   const signs = page.locator('ol > li').getByTitle('Comes in with matched beats')
   await expect(signs).toHaveCount(1)
+  await expect(page.locator('ol > li').nth(1)).toContainText(
+    'Energy 7.2 · Target 7.5 · Tempo and key fit',
+  )
   await expect(
     page
       .locator('ol > li')

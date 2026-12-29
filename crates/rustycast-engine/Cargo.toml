@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 utoipa.workspace = true
+rustycast-cues.workspace = true
 rustycast-dsp.workspace = true
 rustycast-media.workspace = true
 bytes.workspace = true

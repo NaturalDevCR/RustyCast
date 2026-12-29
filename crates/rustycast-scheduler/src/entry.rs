@@ -27,6 +27,12 @@ pub struct EntrySettings {
     pub learn: bool,
 }
 
+impl EntryMode {
+    pub fn adaptive(self) -> bool {
+        matches!(self, Self::Smart | Self::Dj)
+    }
+}
+
 impl Default for EntrySettings {
     fn default() -> Self {
         Self {
@@ -62,6 +68,9 @@ pub(crate) fn vocal_clash(r: &Rules, a: Mix, b: Mix) -> bool {
 }
 
 fn fade(r: &Rules, a: Mix) -> f32 {
+    if r.dj.entry.mode.adaptive() && a.dry_end {
+        return 0.;
+    }
     a.overlap.unwrap_or(r.crossfade).min(r.crossfade).max(0.)
 }
 
@@ -70,7 +79,8 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
     let original = Start { mix: c.mix, ..Default::default() };
     let fade = fade(r, a);
     if cfg.mode == EntryMode::Original
-        || fade <= 0.
+        || r.crossfade <= 0.
+        || (fade <= 0. && !a.dry_end)
         || c.mix.evidence.is_some_and(|e| e.tempo < 0.17 || (cfg.align_phrases && e.bar < 0.3))
         || !a.continuous
         || c.entries.is_empty()
@@ -137,7 +147,11 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
                     | SectionKind::Outro
             )
             || (cfg.soft_intros_only && !point.soft_intro)
-            || (cfg.avoid_vocals && overlap(a, point.vocal_in, fade))
+            // A direct vocal on top of the outgoing voice is worse than keeping
+            // the intro. The strict setting also excludes smaller overlaps.
+            || (overlap(a, point.vocal_in, fade)
+                && (cfg.avoid_vocals || cfg.mode.adaptive() &&
+                    point.vocal_in.is_some_and(|v| v<fade*0.5)))
         {
             continue;
         }
@@ -184,7 +198,29 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
                 }
             }
         };
-        let timing = if pickup {
+        let beat_start = point.pulse
+            && point.phrase
+            && point.confidence >= 0.75
+            && matches!(point.kind, SectionKind::Rhythm | SectionKind::Drop | SectionKind::LeadIn);
+        // Compare the handoff as well as the energy at the cue. A word
+        // starting at the cue would be lost under a sustained loud ending.
+        if cfg.mode.adaptive()
+            && fade > 0.5
+            && !a.fading_end
+            && a.exit.is_some_and(|p| p.level >= 0.72)
+            && point.vocal_in.is_some_and(|v| v < 0.25)
+        {
+            continue;
+        }
+        let clean_attack = cfg.mode.adaptive()
+            && a.smart().direct_beat(rustycast_cues::SmartMix {
+                beat_start,
+                vocal_in: point.vocal_in.map(f64::from),
+                ..Default::default()
+            });
+        let timing = if clean_attack {
+            -0.75
+        } else if pickup {
             offset.abs() * 0.75 - 0.8
         } else if sung && point.vocal_in.is_some_and(|v| v < fade * 0.5) {
             0.55
@@ -197,6 +233,7 @@ pub(crate) fn choose(r: &Rules, a: Mix, c: &Candidate) -> Start {
             let mut mix = c.mix;
             mix.energy_start = Some(point.energy);
             mix.opening = point.profile;
+            mix.beat_start = beat_start;
             mix.mix_at = mix.mix_at.map(|m| m - skip);
             mix.vocal_in = point.vocal_in;
             mix.first_line = mix.first_line.map(|t| (t - skip).max(0.));

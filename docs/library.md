@@ -136,7 +136,7 @@ You can also set a separation in minutes for the same album or genre. Zero turns
 
 ### Auto-DJ planning
 
-In the station settings, **Auto-DJ planning** controls how far ahead the auto-DJ looks when it has a choice. **Up next** shows the reason for each selection.
+In the station settings, **Auto-DJ planning** controls how far ahead the auto-DJ looks when it has a choice. **Up next** shows why a song was selected and how it will come in. A song can fit the tempo, key and energy at the same time. When an energy curve influences the choice, the row shows the energy used for scheduling and the target at the planned start. For example, **Energy 7.2 · Target 7.5 · Tempo and key fit** means the song is close to the target. There is nothing waiting for analysis. Manual queue items, requests and fixed-order lists keep their own reasons.
 
 - **Songs to consider** starts at 5 and goes up to 10. Set it to 1 to choose a single song. With harmonic mixing, beat matching, an active energy curve or an approaching hourly target, the auto-DJ looks for a sequence of compatible songs in the selected playlist. It can save a song that connects two different tempos for later in the round. For large playlists it compares a sample of possible continuations. It only commits to the next song, so the queue, requests and schedule can still change.
 - **Energy by time of day** sets a target for each song. For example, a curve from 4 at 20:00 to 8 at 23:00 aims for 6 at 21:30. The station’s time zone applies. A curve can run past midnight or descend. When two curves overlap, the first one wins.
@@ -167,6 +167,20 @@ Open a song to listen from a section. Managers can mark a verse, rhythm change o
 
 **Deep · experimental** runs on demand after [local model setup](installation.md#optional-deep-analysis). It separates vocals and estimates sections independently. Compare it with Standard on a difficult song. The server saves the results for that recording so you can switch back and forth without repeating the separation. Your corrections apply in both modes. Listen before making a permanent cue, especially with sound effects, spoken intros and backing vocals.
 
+### Smart transitions
+
+With **Smart** or **DJ** and a crossfade above zero, the auto-DJ considers the entry and the ending together. The crossfade setting limits how long a regular blend can last. A natural ending, an upcoming lyric or a short song may call for less time. Check the second line of the explanation in **Up next**.
+
+| Transition | What to listen for |
+| --- | --- |
+| Clean handoff | The first track ends sharply. Its last hit and natural pause are preserved, with a brief ramp to avoid a click. |
+| On the beat | The outgoing song already fades away. A confident instrumental downbeat can come in at full strength while the old tail fades out. The new kick keeps its bass. |
+| Crossfade | One track fades out while the other rises over the available overlap. Where possible the fade finishes just before the new vocal. The row shows the fade duration, beat alignment and bass exchange when used. |
+
+The detector uses the automatic mix point, the measured drop in level and the timing of voices and downbeats. It can move the entry to an earlier instrumental bar or keep the intro to avoid cutting into a lyric. A manually set mix point or end is excluded from automatic ending classification. A manual start always takes precedence. **Original** and **Conservative** keep their previous transition behaviour, including **Quick start** at an unmatched mix point.
+
+Use the headphones to compare the planned transition before broadcast. The preview uses the same fade times, equal-power curves and bass handoff. Browser playback and the station’s processing can still sound different. No extra analysis pass or model installation is required for these transitions.
+
 ### Songs that fit together
 
 Turn on **Mix by tempo, key and energy** in the settings of a station, under **Auto-DJ and playback**, and its auto-DJ prefers songs that fit the one before. It is off at first.
@@ -191,7 +205,7 @@ The song on air shows its tempo, key and energy below its title. So does **Up ne
 
 ### Matching beats
 
-With **Swap bass during crossfades**, the bass of the first song gives way to the second around the middle of the overlap. This is optional and works independently of beat matching. It leaves skips, jingles and fades under 0.2 seconds alone.
+With **Swap bass during crossfades**, the bass of the first song gives way to the second around the middle of the overlap. This is optional and works independently of beat matching. It leaves skips, jingles, clean handoffs, direct downbeat entries and fades under 0.2 seconds alone.
 
 When **Match beats** is on, the auto-DJ prefers pairs with reliable beats, compatible keys and a tempo difference within 6%, allowing half and double tempo. The mixer checks the actual beat grids before playing the pair.
 
@@ -206,9 +220,9 @@ Beats are matched if all of this is true:
 - The tempo of both is steady during the mix.
 - The crossfade lasts at least one bar, about 2 seconds. 8 seconds or more sound best.
 
-Otherwise the usual crossfade is used, as well as after a jingle or when you skip a song.
+Smart transitions can also decline a beat match to protect a sharp ending, preserve a strong downbeat or prevent a vocal clash. Jingles and skips follow their own timing.
 
-- The mix lasts as long as the crossfade, rounded to whole beats. If the bars of both songs are clear, they begin together.
+- The speed match lasts for the crossfade rounded to whole beats. The volume ramps can finish sooner to protect the first line. If the bars of both songs are clear, they begin together.
 - It *ends* near the automatic mix point, so that both songs are still at full level. If you set a mix point by hand, the mix *begins* near it.
 - **Up next** has a sign next to songs that are going to come in with matched beats.
 

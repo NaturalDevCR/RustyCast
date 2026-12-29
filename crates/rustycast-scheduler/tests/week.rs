@@ -1089,3 +1089,98 @@ fn a_loud_body_cannot_hide_a_quiet_opening_in_the_twenty_second_average() {
     sim.step();
     assert_eq!(sim.log[1].1.entry.map(|e| e.time), Some(12.));
 }
+
+#[test]
+fn an_energy_schedule_keeps_other_musical_reasons_visible() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 2, 2);
+    for track in std::sync::Arc::make_mut(&mut p.tracks) {
+        track.mix = Mix { energy: Some(7.2), bpm: Some(120.), key: Some(14), ..Default::default() };
+    }
+    let mut r = rules(vec![p]);
+    r.harmonic = Some(0.06);
+    r.dj.energy = vec![EnergyCurve { window: window(&[1], "22:00", "02:00"), start: 4., end: 8. }];
+    let mut sim = Sim::new(r, monday() + 22.hours());
+    sim.step();
+    sim.step();
+    assert_eq!(sim.log[1].1.reason, Reason::Harmony);
+    let info = sim.log[1].1.selection;
+    assert!(info.key && info.tempo && !info.energy_fit);
+    assert_eq!(info.energy, Some(7.2));
+    assert!((info.target.unwrap() - 4.04).abs() < 0.02);
+    assert!(!sim.log[0].1.selection.tempo);
+}
+
+#[test]
+fn smart_avoids_starting_a_verse_on_top_of_another_voice_even_without_the_strict_filter() {
+    let smart = EntrySettings { mode: EntryMode::Smart, ..Default::default() };
+    assert_eq!(transition(8., Some(0.), smart).entry.unwrap().time, 24.);
+}
+
+#[test]
+fn smart_prefers_a_clean_beat_after_a_fade_and_leaves_room_for_a_first_word() {
+    use rustycast_cues::{Profile, Section, SectionKind};
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1);
+    let c = &mut std::sync::Arc::make_mut(&mut p.tracks)[0];
+    c.mix = Mix {
+        reliable_beats: true,
+        energy_start: Some(2.),
+        vocal_in: Some(40.),
+        ..Default::default()
+    };
+    let rhythm = Section {
+        time: 24.,
+        kind: SectionKind::Rhythm,
+        energy: 7.,
+        pulse: true,
+        phrase: true,
+        confidence: 0.95,
+        soft_intro: true,
+        vocal_in: Some(16.),
+        ..Default::default()
+    };
+    let verse =
+        Section { time: 40., kind: SectionKind::Verse, energy: 8., vocal_in: Some(0.), ..rhythm };
+    let choose = |fading_end, points: Vec<Section>| {
+        let mut list = p.clone();
+        std::sync::Arc::make_mut(&mut list.tracks)[0].entries = points.into();
+        let mut r = rules(vec![list]);
+        r.crossfade = 4.;
+        r.dj.entry.mode = EntryMode::Smart;
+        let mut sim = Sim::new(r, monday());
+        let mut q = pick(1, 99);
+        q.track.mix = Mix {
+            energy_end: Some(8.),
+            fading_end,
+            exit: Some(Profile {
+                energy: 8.,
+                level: if fading_end { 0.4 } else { 0.9 },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        sim.inputs.queue.push_back(q);
+        sim.step();
+        sim.step();
+        sim.log[1].1
+    };
+    assert!(choose(true, vec![rhythm, verse]).mix.beat_start);
+    assert!(choose(false, vec![verse]).entry.is_none());
+}
+
+#[test]
+fn the_explanation_does_not_promise_beat_matching_on_a_direct_start() {
+    let mut p = playlist(1, PlaylistKind::Rotation { weight: 1 }, 1, 1);
+    let common = Mix { bpm: Some(120.), key: Some(0), reliable_beats: true, ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.tracks)[0].mix = Mix { beat_start: true, ..common };
+    let mut r = rules(vec![p]);
+    r.crossfade = 4.;
+    r.beat_match = true;
+    r.dj.entry.mode = EntryMode::Smart;
+    let mut sim = Sim::new(r, monday());
+    let mut q = pick(1, 99);
+    q.track.mix = Mix { fading_end: true, overlap: Some(4.), ..common };
+    sim.inputs.queue.push_back(q);
+    sim.step();
+    sim.step();
+    assert_ne!(sim.log[1].1.reason, Reason::Beats);
+}

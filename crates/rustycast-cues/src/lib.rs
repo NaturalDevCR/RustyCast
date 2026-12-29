@@ -313,3 +313,25 @@ fn a_short_spoken_tag_does_not_mask_the_first_verse_or_allow_cutting_it() {
     assert!(map.sections.iter().any(|s| s.kind == SectionKind::LeadIn && s.time == 28.));
     assert!(!map.sections.iter().any(|s| s.kind == SectionKind::LeadIn && s.time == 4.));
 }
+
+/// Cues that affect both the choice of entry and the live mix.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmartMix {
+    pub dry_end: bool,
+    pub fading_end: bool,
+    pub beat_start: bool,
+    pub overlap: Option<f64>,
+    pub vocal_in: Option<f64>,
+    pub vocal_tail: Option<f64>,
+}
+
+impl SmartMix {
+    /// A direct downbeat needs a verified decay, no outgoing vocal in the
+    /// overlap, and space after the attack before another voice starts.
+    pub fn direct_beat(self, next: Self) -> bool {
+        self.fading_end
+            && self.vocal_tail.is_none_or(|t| t >= self.overlap.unwrap_or(0.))
+            && next.beat_start
+            && next.vocal_in.is_none_or(|v| v >= 2.)
+    }
+}

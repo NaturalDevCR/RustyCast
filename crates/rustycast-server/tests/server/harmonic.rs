@@ -326,6 +326,13 @@ fn the_forecast_uses_the_verse_length_and_exposes_the_transition_for_preview() {
     assert_eq!(next["beat_match"], true);
     assert_eq!(next["preview"]["from_track"], q[3]["track"]);
     assert_eq!(next["preview"]["from_time"], 108.);
+    // The verse starts immediately. The speed match lasts eight seconds
+    // but a full eight-second fade would bury the first line.
+    assert_eq!(next["preview"]["overlap"], 8.);
+    assert_eq!(next["preview"]["fade_in"], 0.25);
+    assert_eq!(next["preview"]["fade_out"], 0.25);
+    assert_eq!(next["preview"]["kind"], "blend");
+    assert_eq!(next["selection"]["tempo"], true);
     assert_eq!(next["at"].as_i64().unwrap() - q[3]["at"].as_i64().unwrap(), 76);
 }
 
