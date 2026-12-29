@@ -61,7 +61,7 @@ fn dense(x: &[f32], weights: &mut Weights, inputs: usize, outputs: usize) -> Vec
     out
 }
 
-fn classify(mel: &[f32]) -> f32 {
+fn classify(mel: &[f32]) -> [f32; 2] {
     let mut weights = Weights::new();
     // First convolution uses stride two and TensorFlow SAME padding on even sizes.
     let mut patches = Vec::with_capacity(48 * 32 * 9);
@@ -133,7 +133,8 @@ fn classify(mel: &[f32]) -> f32 {
     }
     let scores = dense(&pool, &mut weights, channels, CLASSES);
     debug_assert!(weights.0.is_empty());
-    EVEN.iter().map(|&(class, even)| scores[class] - even).fold(-LIMIT, f32::max).min(LIMIT)
+    let [sing, rap, speech] = EVEN.map(|(index, even)| (scores[index] - even).clamp(-LIMIT, LIMIT));
+    [sing.max(rap), speech]
 }
 
 // 25 ms periodic Hann window, 10 ms stride, 64 triangular mel bands.
@@ -154,7 +155,7 @@ fn mel_filter() -> Vec<Vec<(usize, f32)>> {
 }
 
 /// A score per 960 ms. A voice is more likely than not from 128 on.
-pub fn detect(pcm: &[f32], cancelled: &impl Fn() -> bool) -> Vec<u8> {
+pub fn detect(pcm: &[f32], cancelled: &impl Fn() -> bool) -> Detection {
     let fft = FftPlanner::new().plan_fft_forward(512);
     let filters = mel_filter();
     let window: Vec<_> = (0..400).map(|n| 0.5 - 0.5 * (TAU * n as f32 / 400.).cos()).collect();
@@ -162,15 +163,10 @@ pub fn detect(pcm: &[f32], cancelled: &impl Fn() -> bool) -> Vec<u8> {
     let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
     let mut mags = [0.; 257];
     let mut mel = Vec::with_capacity(96 * 64);
-    let mut evidence = Vec::new();
-    let total = pcm.len().div_ceil(SAMPLES);
-    for idx in 0..total {
-        if cancelled() {
-            return vec![];
-        }
+    let mut evaluate = |sample: usize| {
         mel.clear();
         for frame in 0..96 {
-            let base = idx * SAMPLES + frame * 160;
+            let base = sample + frame * 160;
             spectrum.fill(Complex32::default());
             for (k, &v) in pcm[base.min(pcm.len())..].iter().take(400).enumerate() {
                 spectrum[k].re = v * window[k];
@@ -183,9 +179,97 @@ pub fn detect(pcm: &[f32], cancelled: &impl Fn() -> bool) -> Vec<u8> {
                 mel.push((0.001 + band.iter().map(|&(k, g)| mags[k] * g).sum::<f32>()).ln());
             }
         }
-        evidence.push(classify(&mel));
+        classify(&mel)
+    };
+    let mut evidence = Vec::new();
+    for sample in (0..pcm.len()).step_by(SAMPLES) {
+        if cancelled() {
+            return Detection::default();
+        }
+        evidence.push(evaluate(sample));
     }
-    smooth(&evidence)
+    let (song, all) = tracks(&evidence);
+    let mut detected = Detection { song, ..Default::default() };
+    let mut i = 0;
+    let duration = pcm.len() as f32 / 16000.;
+    while i < all.len() {
+        if all[i] < 128 {
+            i += 1;
+            continue;
+        }
+        let first = i;
+        while i < all.len() && all[i] >= 128 {
+            i += 1;
+        }
+        if i - first < 2 {
+            continue;
+        }
+        let mut start = first as f32 * HOP_SECONDS;
+        let end = (i as f32 * HOP_SECONDS).min(duration);
+        // Spend the extra inference on early entries only. Later verses are not auto-cues.
+        if start > 0. && start < 110. && detected.intervals.len() < 4 {
+            let sung = detected.song[first..i].iter().any(|&v| v >= 128);
+            start = refine(start, |center| {
+                if cancelled() {
+                    return -LIMIT;
+                }
+                let [music, talk] =
+                    evaluate(((center - HOP_SECONDS / 2.).max(0.) * 16000.) as usize);
+                if sung { music } else { music.max(talk) }
+            })
+            .clamp(detected.intervals.last().map_or(0., |v| v[1]), end);
+        }
+        if end - start >= 0.5 {
+            if detected.intervals.is_empty() {
+                detected.confidence =
+                    all[first..i].iter().take(4).copied().max().unwrap_or(0) as f32 / 255.;
+            }
+            detected.intervals.push([start, end]);
+        }
+        if cancelled() {
+            return Detection::default();
+        }
+    }
+    detected
+}
+
+#[derive(Default)]
+pub struct Detection {
+    pub song: Vec<u8>,
+    pub intervals: Vec<[f32; 2]>,
+    pub confidence: f32,
+}
+
+// Preserve speech for overlap protection. Only melodic vocals and rap label sections.
+fn tracks(input: &[[f32; 2]]) -> (Vec<u8>, Vec<u8>) {
+    let sung: Vec<_> = input
+        .iter()
+        .map(|[song, speech]| (song - 0.45 * (speech - song).max(0.)).max(-LIMIT))
+        .collect();
+    let all: Vec<_> = input.iter().map(|[song, speech]| song.max(*speech)).collect();
+    (smooth(&sung), smooth(&all))
+}
+
+// Two consecutive positive windows suppress isolated transients. Leave a slight
+// margin on the early side so a consonant before a downbeat stays audible.
+fn refine(coarse: f32, mut score: impl FnMut(f32) -> f32) -> f32 {
+    let mut last = None;
+    let mut silent = false;
+    for step in -8..=8 {
+        let center = coarse + step as f32 * 0.12;
+        let current = score(center);
+        if current < 0. {
+            silent = true;
+            last = None;
+        } else if let Some(previous) = last {
+            if silent {
+                return previous;
+            }
+        } else {
+            last = Some(center);
+        }
+    }
+    coarse
 }
 
 // A sung phrase is longer than one window, so every score weighs its neighbours too.
@@ -251,4 +335,16 @@ mod tests {
         assert_eq!(smooth(&[-3.; 4]), [1; 4]);
         assert!(smooth(&[]).is_empty());
     }
+}
+
+#[test]
+fn a_spoken_tag_is_not_the_first_sung_line() {
+    let mut windows = vec![[-3., -3.]; 20];
+    windows[1..5].fill([-3., 3.]);
+    windows[10..18].fill([3., -3.]);
+    let (song, all) = tracks(&windows);
+    assert!(entrance(&all).unwrap() < 2.);
+    assert!(entrance(&song).unwrap() > 8.);
+    let t = refine(10., |at| if at < 9.84 { -3. } else { 3. });
+    assert!((t - 9.84).abs() < 0.14);
 }

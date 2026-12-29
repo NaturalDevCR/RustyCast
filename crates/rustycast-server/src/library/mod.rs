@@ -1,6 +1,7 @@
 //! The music collection: files on disk and what the database knows about them.
 
 mod analyze;
+pub(crate) mod deep;
 mod files;
 mod progress;
 mod scan;

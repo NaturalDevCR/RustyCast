@@ -215,7 +215,7 @@ pub(crate) fn separation_tags(r: &Row) -> rusqlite::Result<rustycast_scheduler::
 /// What `mix` needs.
 pub(crate) fn mix_columns(with_structure: bool) -> String {
     let structure = if with_structure {
-        "(SELECT data FROM track_structure WHERE track=t.id AND t.analysis='done')"
+        "(SELECT coalesce(edited,data) FROM track_structure WHERE track=t.id AND t.analysis='done')"
     } else {
         "NULL"
     };
@@ -245,24 +245,39 @@ fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
     let vocal_tail = until.and_then(|end| {
         structure.vocals.iter().rev().find(|v| v[0] < end).map(|v| (end - v[1]).max(0.))
     });
+    let mix_point: Option<f32> = r.get("mix_point")?;
+    let overlap = mix_point.zip(until).map(|(point, end)| (end - from - point).max(0.));
+    let exit_at = mix_point.map(|p| from + p).or_else(|| until.map(|end| (end - 2.).max(from)));
+    structure.add_pickups(from);
     if r.get::<_, bool>("manual_start")? {
         structure.sections.clear();
     }
     if let Some((manual, auto)) = manual.zip(auto) {
+        for profile in &mut structure.profiles {
+            profile.energy = (profile.energy + manual - auto).clamp(1., 10.);
+        }
         for point in &mut structure.sections {
+            if let Some(profile) = &mut point.profile {
+                profile.energy = (profile.energy + manual - auto).clamp(1., 10.);
+            }
             point.energy = (point.energy + manual - auto).clamp(1., 10.);
         }
     }
     let tempo = tempo(r)?;
     Ok((
         Mix {
+            evidence: structure.evidence,
+            opening: structure.profile(from),
+            exit: exit_at.and_then(|at| structure.profile(at)),
+            overlap,
             start: from,
             vocal_in,
+            first_line: structure.first_line(from),
             vocal_tail,
             continuous: false,
             reliable_beats: reliable_tempo(&tempo) && r.get("has_grid")?,
             energy: value,
-            mix_at: r.get("mix_point")?,
+            mix_at: mix_point,
             bpm: r.get("mix_bpm")?,
             key: r.get("mix_key")?,
             energy_start: start,
@@ -501,10 +516,15 @@ fn write_rhythm(
             r.energy.map(|e| e.end)
         ],
     )?)?;
-    t.execute(
-        "INSERT OR REPLACE INTO track_structure (track,data) VALUES (?1,?2)",
-        params![id, Json(&r.structure)],
-    )?;
+    // Reanalysis of the same file keeps both user corrections and model output.
+    t.execute("DELETE FROM track_structure WHERE track=?1 AND identity IS NOT (SELECT content_hash FROM track WHERE id=?1)",[id])?;
+    let edited:bool=t.query_row(
+        "INSERT INTO track_structure (track,data,identity) VALUES (?1,?2,(SELECT content_hash FROM track WHERE id=?1))
+         ON CONFLICT(track) DO UPDATE SET data=excluded.data RETURNING marks!='[]' OR model IS NOT NULL",
+        params![id, Json(&r.structure)],|r|r.get(0))?;
+    if edited {
+        crate::guidance::rebuild(t, id)?;
+    }
     let points = r.grid.anchors().iter().flat_map(|a| [a.time, a.bpm]);
     let grid: Vec<u8> = points.flat_map(f32::to_le_bytes).collect();
     t.execute(
@@ -595,6 +615,7 @@ impl Store {
     /// Updates tags without asking for a new analysis, because the audio is the same.
     pub fn save_tags(&self, id: i64, f: &FileInfo, content_hash: &[u8]) -> Result<()> {
         self.write(|t| {
+            t.execute("UPDATE track_structure SET identity=?2 WHERE track=?1", params![id,content_hash])?;
             found(t.execute(
                 "UPDATE track SET size = ?2, mtime = ?3, title = ?4, artist = ?5, album = ?6, genre = ?7,
                  year = ?8, has_artwork = ?9, content_hash = ?10, tag_bpm = ?11, tag_key = ?12
@@ -825,7 +846,7 @@ impl Store {
 
     pub fn structure(&self, id: i64) -> Result<Structure> {
         self.read(|c|{
-            let data = c.prepare_cached("SELECT data FROM track_structure s JOIN track t ON s.track=t.id WHERE t.id=?1 AND t.analysis='done'")?
+            let data = c.prepare_cached("SELECT coalesce(s.edited,s.data) FROM track_structure s JOIN track t ON s.track=t.id WHERE t.id=?1 AND t.analysis='done'")?
                 .query_row([id],|r|r.get::<_,Json<Structure>>(0)).optional()?;
             Ok(data.map(|v|v.0).unwrap_or_default())
         })
@@ -1209,11 +1230,32 @@ impl Store {
         playlist: i64,
         with_structure: bool,
     ) -> Result<Vec<Candidate>> {
+        self.personalized_candidates(playlist, with_structure, false)
+    }
+
+    pub fn personalized_candidates(
+        &self,
+        playlist: i64,
+        with_structure: bool,
+        learn: bool,
+    ) -> Result<Vec<Candidate>> {
+        let learn = learn && with_structure;
+        let examples = if learn {
+            "(SELECT data FROM track_structure WHERE track=t.id AND marks!='[]')"
+        } else {
+            "NULL"
+        };
+        let corrections = if learn {
+            "(SELECT marks FROM track_structure WHERE track=t.id AND marks!='[]')"
+        } else {
+            "NULL"
+        };
+        let mut calibration = crate::guidance::Calibration::default();
         self.read(|c| {
             let mut s = c.prepare_cached(&format!(
                 "SELECT t.id, t.artist, t.title, m.weight,
                     coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0) - coalesce(t.cue_in, t.auto_cue_in, 0.0),
-                    {}
+                    {}, {examples} AS example, {corrections} AS corrections
                  FROM ({}) m JOIN track t ON t.id = m.id WHERE {PLAYABLE}
                  ORDER BY m.position, t.path",
                 mix_columns(with_structure),
@@ -1221,7 +1263,13 @@ impl Store {
             ))?;
             let rows = s.query_map([playlist], |r| {
                 let (mix,entries)=mix_and_entries(r)?;
-                Ok(Candidate {
+                let manual:Option<f32>=r.get("energy")?;
+                if learn {
+                    let raw=r.get::<_,Option<Json<Structure>>>("example")?.map(|v|v.0).unwrap_or_default();
+                    let marks=r.get::<_,Option<Json<Vec<rustycast_cues::Mark>>>>("corrections")?.map(|v|v.0).unwrap_or_default();
+                    calibration.observe(r.get("auto_energy")?,manual,&marks,&raw.sections);
+                }
+                Ok((Candidate {
                     entries,
                     tags: separation_tags(r)?,
                     id: r.get(0)?,
@@ -1230,9 +1278,13 @@ impl Store {
                     weight: r.get(3)?,
                     seconds: r.get(4)?,
                     mix,
-                })
+                },manual.is_some()))
             })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let rows=rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows.into_iter().map(|(mut track,manual)|{
+                if learn {calibration.adjust(&mut track,manual);}
+                track
+            }).collect())
         })
     }
 

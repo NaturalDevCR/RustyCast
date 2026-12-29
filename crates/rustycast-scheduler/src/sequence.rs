@@ -62,6 +62,13 @@ pub(crate) fn explain(r: &Rules, a: Mix, b: Mix, now: Timestamp) -> Reason {
 
 fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
     let mut score = if crate::entry::vocal_clash(r, a, b) { 50 } else { 0 };
+    if r.dj.entry.mode != crate::EntryMode::Original
+        && r.dj.entry.follow_energy
+        && a.continuous
+        && let Some((exit, opening)) = a.exit.zip(b.opening)
+    {
+        score += (exit.distance(opening) * 4.).round() as u32;
+    }
     let mut reason = Reason::Rotation;
     if let Some(tolerance) = r.harmonic {
         let tempo = a.tempo_fits(&b, tolerance);

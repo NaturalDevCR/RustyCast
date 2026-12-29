@@ -102,11 +102,11 @@ Keys are written as DJs do, with a number from 1 to 12 and a letter: A for minor
 
 ### Energy
 
-The upgrade adds a table for song structure. Keep a [database backup](installation.md#backups) from before the upgrade if you may need to go back. Refreshing the analysis of a large library can take time and use extra CPU, even with smart starts turned off. Voice detection runs locally with the bundled YAMNet model.
+The upgrade extends the song structure table and refreshes the automatic analysis. Keep a [database backup](installation.md#backups) from before the upgrade if you may need to go back. Refreshing the analysis of a large library can take time and use extra CPU, even with smart starts turned off. Voice detection runs locally with the bundled YAMNet model.
 
 Energy runs from 1 for a very calm song to 10. RustyCast measures attacks, treble, peaks, repeated bass pulses and the level of each passage relative to the recording. It combines the whole song with a typical energetic passage to reduce the influence of long fades and brief drops. Increasing the file volume alone should leave the score unchanged.
 
-Open a song to see the first and last 20 seconds rated separately. The chart shows the automatic estimate every four seconds and marks likely vocal passages. Each section shows the energy of its first eight seconds. A manual correction to the whole song shifts both ends and the section scores used in scheduling by the same amount. The estimates can still be wrong.
+Open a song to see the first and last 20 seconds rated separately. The chart shows the automatic estimate every four seconds and marks likely vocal passages. Open **Energy profile** for two-second measurements of rhythm, bass, voice, density, level and energy trend. Select a point to listen. A quiet opening can sound very different from the average of the first 20 seconds. Smart starts consider both. Standard analysis measures the first eight seconds of each section. Manual and deep section markers use the local two-second reading. A manual correction to the whole song shifts both ends and the section scores used in scheduling by the same amount. The estimates can still be wrong.
 
 ### Moods
 
@@ -155,9 +155,17 @@ Under **Auto-DJ and playback**, choose how much of a song the auto-DJ can skip d
 
 The skip limit defaults to 45 seconds and can be set from 0 to 90. The auto-DJ always leaves at least 20 seconds and skips at most 45% of the playable song. It needs a reliable beat and a planned overlap. Manual starts, queued tracks, listener requests, jingles and the first song after a jingle keep their usual starts. A choice applies to one transition and leaves the library cue unchanged.
 
-**Align musical phrases** limits entries to four-bar boundaries. With **Match beats**, it also favours matching phrases at the exit where the tempos allow it. **Avoid overlapping voices** favours entries with enough instrumental space while the previous voice fades. These are estimates. A backing vocal can look like a verse and a quiet singer may go undetected.
+For songs from 30 seconds to 10 minutes, **Standard** looks for speech, singing and rap locally, then checks the first few vocal entrances again at 120 ms steps. It combines changes in harmony, level and rhythm with the vocal passages. A repeated sung progression is stronger evidence for a chorus than loudness alone. Labels like verse, pre-chorus and bridge are estimates. The percentages indicate the strength of the evidence for tempo, bar, voice and individual sections.
 
-Open a song to listen from a section. Use its flag and save to make that start permanent. **Up next** shows the selected section and time when the auto-DJ skips ahead. Use the headphones to audition a transition locally without affecting the broadcast. Browser timing, playback speed, filters and levels approximate the on-air mix.
+The auto-DJ can choose an earlier downbeat so the first sung line arrives near the end of the actual overlap. A brief spoken tag before the first line still counts when checking for overlapping voices. If there is no convincing entry, the usual cue stays in effect.
+
+**Align musical phrases** favours starts at four-bar boundaries. A lead-in can begin on an earlier downbeat for an aligned verse or chorus. With **Match beats**, it also favours matching phrases at the exit where the tempos allow it. **Avoid overlapping voices** favours entries with enough instrumental space while the previous voice fades. These are estimates. A backing vocal can look like a verse and a quiet singer may go undetected.
+
+Open a song to listen from a section. Managers can mark a verse, rhythm change or chorus at the playhead, or reject an entry. These edits save immediately, can be removed individually and survive a rescan of the same audio. A mark guides the auto-DJ within its usual limits. Use its flag and save to make that start permanent. **Up next** shows the selected section and time when the auto-DJ skips ahead. Use the headphones to audition a transition locally without affecting the broadcast. Browser timing, playback speed, filters and levels approximate the on-air mix.
+
+**Learn from corrections** is off by default. With smart starts enabled, the auto-DJ can adjust its confidence by up to 15 percentage points after corrections on three songs of a similar entry type in the playlist. Five manual energy scores in the same energy range allow an adjustment of up to one point for other songs. Removing the corrections removes their influence. Manual ratings stay intact.
+
+**Deep · experimental** runs on demand after [local model setup](installation.md#optional-deep-analysis). It separates vocals and estimates sections independently. Compare it with Standard on a difficult song. The server saves the results for that recording so you can switch back and forth without repeating the separation. Your corrections apply in both modes. Listen before making a permanent cue, especially with sound effects, spoken intros and backing vocals.
 
 ### Songs that fit together
 

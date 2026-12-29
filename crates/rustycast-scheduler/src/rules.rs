@@ -82,8 +82,14 @@ impl Tags {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mix {
+    pub evidence: Option<rustycast_cues::Evidence>,
+    pub opening: Option<rustycast_cues::Profile>,
+    pub exit: Option<rustycast_cues::Profile>,
+    /// Audible gap between the mix point and cue-out, before the station limit.
+    pub overlap: Option<f32>,
     pub start: f32,
     pub vocal_in: Option<f32>,
+    pub first_line: Option<f32>,
     /// Seconds of voice-free audio before cue-out.
     pub vocal_tail: Option<f32>,
     /// False at startup, after a jingle or after a gap.

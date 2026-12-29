@@ -43,6 +43,16 @@ After a change to the API, `pnpm run api` in `web` updates the description and t
 
 Texts of the interface are in `web/src/lib/texts.ts`, in English and Spanish.
 
+### Comparing the local detectors
+
+After [optional model setup](installation.md#optional-deep-analysis), use a controlled WAV of 30–600 seconds with clearly audible speech starting at 20 seconds and no earlier voice. The integration test uses a temporary library, prints both maps, checks timing and switches back and forth using the cache.
+
+```bash
+RUSTYCAST_DEEP_PYTHON=/opt/rustycast-deep/bin/python \
+RUSTYCAST_TEST_DEEP_WAV=/absolute/path/to/control.wav \
+cargo test -p rustycast-server --test server separate_and_compare_local_models -- --ignored --nocapture
+```
+
 ## Download module
 
 `RUSTYCAST_RELEASES_URL` replaces `https://api.github.com` as the place where the module looks for releases, and `RUSTYCAST_SITES_URL` the music sites that the server asks without yt-dlp. For work without the Internet there are fake ones. The tools are harmless scripts under their real names, and the songs are tones that last 3 seconds:

@@ -943,7 +943,7 @@ fn a_database_of_version_5_keeps_its_songs() {
     let (id, _) = s.next_without_rhythm(&[]).unwrap().unwrap();
     let t = s.track(id).unwrap();
     assert_eq!((t.manual.cue_in, t.tempo.value, t.key.value), (Some(3.0), None, None));
-    assert_eq!((RHYTHM_VERSION, t.energy), (3, TrackEnergy::default()));
+    assert_eq!((RHYTHM_VERSION, t.energy), (4, TrackEnergy::default()));
 }
 
 #[test]
@@ -1784,6 +1784,7 @@ fn manual_starts_and_energy_corrections_survive_the_new_analysis() {
         phrase: true,
         soft_intro: true,
         vocal_in: Some(0.),
+        ..Default::default()
     };
     result.rhythm.structure.sections.push(point);
     result.rhythm.structure.vocals = vec![[32., 52.], [140., 195.]];
@@ -1816,4 +1817,54 @@ fn manual_starts_and_energy_corrections_survive_the_new_analysis() {
     assert!(track.entries.is_empty());
     assert_eq!(track.mix.energy, Some(6.));
     assert_eq!(s.structure(id).unwrap().sections[0], point);
+}
+
+#[test]
+fn learning_is_bounded_and_does_not_move_manual_energy() {
+    let (_dir, s) = store();
+    let st = s.create_station("learn", "Learn").unwrap().id;
+    let list = s.create_playlist(st, "Songs", &PlaylistSettings::default()).unwrap().id;
+    for n in 0..7 {
+        let path = format!("{n}.wav");
+        let id = s.save_file(&file(&path, "Band", "Track")).unwrap();
+        let mut result = analysis(n + 1);
+        result.rhythm.energy = Some(Energy { whole: 5., start: 4., end: 6. });
+        s.save_analysis(id, &path, &result).unwrap();
+        s.add_playlist_tracks(list, &[id]).unwrap();
+        if n < 6 {
+            s.set_rhythm(id, None, None, Some(8.)).unwrap();
+        }
+    }
+    let raw = s.candidates(list).unwrap();
+    let adjusted = s.personalized_candidates(list, true, true).unwrap();
+    assert_eq!(adjusted[0].mix.energy, Some(8.));
+    assert_eq!(raw[6].mix.energy, Some(5.));
+    assert!((5.1..=6.).contains(&adjusted[6].mix.energy.unwrap()));
+}
+
+#[test]
+fn deep_results_and_corrections_are_reversible_and_cache_is_tied_to_audio() {
+    use rustycast_cues::{Deep, Mark, SectionKind};
+    let (_dir, s) = store();
+    let id = s.save_file(&file("song.wav", "Band", "Test")).unwrap();
+    s.save_analysis(id, "song.wav", &analysis(1)).unwrap();
+    let mark = Mark { time: 12., kind: Some(SectionKind::Rhythm) };
+    let model = Deep {
+        vocals: vec![[20., 41.]],
+        sections: vec![Mark { time: 20., kind: Some(SectionKind::Verse) }],
+        bars: vec![20.],
+    };
+    s.mark_sections(id, &[mark]).unwrap();
+    let hash = s.audio_identity(id).unwrap();
+    s.use_model(id, &hash, true, Some(&model)).unwrap();
+    assert_eq!(s.structure(id).unwrap().sections.len(), 2);
+    s.use_model(id, &hash, false, None).unwrap();
+    let first = s.structure(id).unwrap();
+    assert!(first.cached && !first.deep && first.sections.len() == 1);
+    s.save_analysis(id, "song.wav", &analysis(1)).unwrap();
+    s.use_model(id, &hash, true, None).unwrap();
+    assert_eq!(s.structure(id).unwrap().vocals, model.vocals);
+    s.save_analysis(id, "song.wav", &analysis(2)).unwrap();
+    assert!(s.use_model(id, &hash, true, Some(&model)).is_err());
+    assert!(!s.structure(id).unwrap().cached);
 }

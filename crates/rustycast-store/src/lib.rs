@@ -4,6 +4,7 @@ mod connections;
 mod db;
 mod downloads;
 mod folders;
+mod guidance;
 mod library;
 mod listeners;
 mod model;

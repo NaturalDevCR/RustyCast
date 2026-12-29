@@ -415,6 +415,7 @@ impl Planner {
         mix: Timestamp,
         end: Timestamp,
     ) -> Option<Forecast> {
+        self.state.last_mix.overlap = Some(end.duration_since(mix).as_secs_f64().max(0.) as f32);
         if mix == end {
             self.state.last_mix.continuous = false;
         }

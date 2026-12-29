@@ -67,6 +67,7 @@
     {#if dj.entry.follow_energy}
       <Check label={t('entry.keep')} bind:checked={dj.entry.keep_matching} />
     {/if}
+    <Check label={t('entry.learn')} hint={t('entry.learn_hint')} bind:checked={dj.entry.learn} />
     <Check label={t('entry.vocals')} bind:checked={dj.entry.avoid_vocals} />
     <Check
       label={t('entry.phrases')}

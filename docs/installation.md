@@ -53,6 +53,7 @@ Most settings are in the panel. These few are needed before it starts, in `confi
 | `mdns = false` | `RUSTYCAST_MDNS` | `true`, announces the server on the network |
 | | `RUSTYCAST_DATA_DIR` | `data`; the installers set it |
 | | `RUSTYCAST_LOG` | `info` |
+| | `RUSTYCAST_DEEP_PYTHON` | unset, [deep analysis](#optional-deep-analysis) disabled |
 
 Afterwards, `sudo systemctl restart rustycast`.
 
@@ -105,3 +106,22 @@ Run these commands on the server like the one above, with the same `runuser … 
 
 - `rustycast reset-password <name>` prints a new password.
 - `rustycast reset-access` removes the rules about who may open the panel. Restart the service afterwards.
+
+## Optional deep analysis
+
+The standard detector is built in. The experimental detector uses [Demucs](https://github.com/facebookresearch/demucs) and [All-In-One](https://github.com/mir-aidj/all-in-one) on the server CPU. Review their terms and the model terms before use. The models and Python dependencies are separate from the RustyCast distribution.
+
+From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup uses the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
+
+```sh
+sh deploy/setup-deep.sh /opt/rustycast-deep
+```
+
+The script prepares the weights inside the environment and checks their SHA-256 digests. Keep that directory readable and executable by the server. Keep FFmpeg on the service PATH. For systemd, add the following with `sudo systemctl edit rustycast` and restart the service when convenient.
+
+```ini
+[Service]
+Environment=RUSTYCAST_DEEP_PYTHON=/opt/rustycast-deep/bin/python
+```
+
+Open a song and choose **Deep** under **Energy and sections**. Only one job runs at a time. Analysis uses local files and cached weights. The temporary audio tracks are discarded after the job. If setup is incomplete or the job fails or exceeds 30 minutes, the previous map remains available. Check the server log and run `/opt/rustycast-deep/bin/python -I crates/rustycast-server/src/library/deep.py --prepare` from the source checkout to verify the installation. Remove the environment setting and restart to disable new jobs. Cached maps remain usable.

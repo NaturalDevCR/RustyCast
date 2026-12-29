@@ -3,6 +3,11 @@
  * that changes. A test compares this list with the source code of the server.
  */
 export const messages: Record<string, string> = {
+  'recording changed during analysis': 'La grabación cambió durante el análisis',
+  'interrupted or timed out': 'El proceso se interrumpió o agotó el tiempo de espera',
+  'worker exited with {}, check Python packages and model cache':
+    'El proceso terminó con {}. Revisa los paquetes de Python y la caché de modelos',
+  'invalid section map': 'El mapa de secciones no es válido',
   // Names, files and folders
   'the name must have 1 to 60 characters': 'El nombre debe tener de 1 a 60 caracteres',
   'the description is too long': 'La descripción es demasiado larga',
@@ -53,6 +58,12 @@ export const messages: Record<string, string> = {
   'the tags could not be written: {}': 'No se pudieron guardar las etiquetas: {}',
   'the cover could not be written: {}': 'No se pudo guardar la carátula: {}',
   'this image cannot be used: {}': 'Esta imagen no se puede usar: {}',
+  'deep analysis needs a song between 30 seconds and 10 minutes':
+    'El análisis profundo requiere una canción de entre 30 segundos y 10 minutos',
+  'deep analysis is already running': 'Ya hay un análisis profundo en curso',
+  'deep analysis is not configured': 'El análisis profundo no está configurado',
+  'use up to 64 marks within the song, at least 0.75 seconds apart':
+    'Usa hasta 64 marcas dentro de la canción, separadas por al menos 0,75 segundos',
   'the track has not been analyzed yet': 'La canción todavía no se ha analizado',
   'the points must be in order: start, mix, end':
     'Los puntos deben estar en orden: inicio, mezcla, final',

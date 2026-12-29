@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Flag, ImageUp, Pause, Play, Trash2 } from '@lucide/svelte'
+  import { ImageUp, Pause, Play, Trash2 } from '@lucide/svelte'
   import { onDestroy, untrack } from 'svelte'
   import { api, ok, send, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
@@ -12,6 +12,7 @@
   import Field from '../ui/Field.svelte'
   import { outline, wave } from '../ui/waves'
   import TrackMoods from './TrackMoods.svelte'
+  import TrackAnalysis from './TrackAnalysis.svelte'
   import TrackRhythm from './TrackRhythm.svelte'
 
   let {
@@ -318,64 +319,18 @@
           </button>
         {/each}
       </div>
-      {#if structure?.energy.length}
-        <div class="grid gap-2 rounded-lg border border-line p-3">
-          <h3>{t('entry.profile')}</h3>
-          <div class="relative flex h-14 items-end gap-px pb-2" aria-hidden="true">
-            {#each structure.energy as e, i (i)}
-              <div
-                class="min-w-0 grow rounded-t-sm bg-accent/75"
-                style:height="{e * 10}%"
-                title="{clock(i * 4)} · E{e}"
-              ></div>
-            {/each}
-            {#each structure.vocals as v, i (i)}
-              <div
-                class="absolute bottom-0 h-1 rounded bg-ink"
-                style:left="{(v[0]! / length) * 100}%"
-                style:width="{((Math.min(length, v[1]!) - v[0]!) / length) * 100}%"
-              ></div>
-            {/each}
-            {#if position}
-              <div
-                class="absolute inset-y-0 w-px bg-ink"
-                style:left="{(position / length) * 100}%"
-              ></div>
-            {/if}
-          </div>
-          <p class="hint">{t('entry.profile_hint')}</p>
-          <div class="flex flex-wrap gap-2">
-            {#each structure.sections as section (section.time)}
-              {const label = $derived(
-                t('entry.at', {
-                  section: t(`entry.${section.kind}`),
-                  time: clock(section.time),
-                }),
-              )}
-              <div class="flex items-center rounded-md border border-line">
-                <button
-                  type="button"
-                  class="btn btn-quiet"
-                  disabled={section.time >= cue('cue_out')}
-                  onclick={() => play(section.time)}
-                >
-                  <Play size={14} />{label} · E{section.energy}
-                </button>
-                {#if manager && section.confidence >= 0.55 && section.time + 0.1 < cue('mix_at')}
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    title={t('entry.use')}
-                    aria-label="{t('entry.use')} · {label}"
-                    onclick={() => set('cue_in', section.time)}
-                  >
-                    <Flag size={14} />
-                  </button>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        </div>
+      {#if structure && (manager || structure.energy.length || structure.sections.length)}
+        <TrackAnalysis
+          bind:map={structure}
+          track={track.id}
+          {manager}
+          {length}
+          {position}
+          {play}
+          until={cue('cue_out')}
+          mix={cue('mix_at')}
+          setStart={(time) => set('cue_in', time)}
+        />
       {/if}
       <div class="grid gap-4 sm:grid-cols-4">
         {#each MARKS as m, i (m)}
