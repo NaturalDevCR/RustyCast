@@ -120,6 +120,7 @@ fn the_queue_says_where_beats_will_match() {
                 key_confidence: 0.5,
                 grid: Grid::new(vec![Anchor { time: 0.1, bpm }]),
                 bar_confidence: 0.5,
+                structure: Default::default(),
                 energy: Some(if i == 3 {
                     Energy { whole: 3.0, start: 2.0, end: 2.5 }
                 } else {
@@ -240,6 +241,7 @@ fn planning_settings_are_checked_saved_and_explained() {
     list["settings"]["kind"] = json!({"type":"manual"});
     s.api(&admin, "PUT", &format!("/stations/{id}/playlists/{list_id}"), list).ok();
     body["settings"]["auto_dj"] = json!({
+        "entry":station["settings"]["auto_dj"]["entry"],
         "lookahead":8, "align_hour":true, "bass_swap":true,
         "use_votes":true,"minimum_votes":4, "emergency_playlist":list_id,
         "energy":[{"start":4.0,"end":11.0,"window":{"from":"20:00","to":"23:00","days":[]}}]
@@ -254,4 +256,73 @@ fn planning_settings_are_checked_saved_and_explained() {
     let q = s.api(&admin, "GET", &format!("/stations/{id}/queue?count=3"), Value::Null).ok();
     assert_eq!(q[1]["reason"], "emergency", "{q}");
     assert_eq!(q[1]["source"]["type"], "emergency");
+}
+
+#[test]
+fn the_forecast_uses_the_verse_length_and_exposes_the_transition_for_preview() {
+    use rustycast_cues::{Section, SectionKind, Structure};
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let songs = s.api(&admin, "GET", "/tracks", Value::Null).ok()["tracks"].clone();
+    for (i, t) in songs.as_array().unwrap().iter().enumerate() {
+        let track = t["id"].as_i64().unwrap();
+        let section = Section {
+            time: 32.,
+            kind: SectionKind::Verse,
+            energy: 8.,
+            pulse: true,
+            phrase: true,
+            confidence: 1.,
+            soft_intro: true,
+            vocal_in: Some(0.),
+        };
+        let structure = Structure {
+            sections: vec![section],
+            phrases: vec![32., 108.],
+            vocals: vec![[32., 55.]],
+            energy: vec![2., 2., 2.],
+        };
+        let a = AnalysisResult {
+            duration: 120.,
+            lufs: Some(-14.),
+            true_peak: -1.,
+            cue: CuePoints { cue_in: Some(0.), cue_out: Some(120.), mix_at: Some(116.) },
+            waveform: vec![],
+            fingerprint: vec![],
+            content_hash: vec![i as u8; 32],
+            rhythm: Rhythm {
+                bpm: Some(120.),
+                bpm_confidence: 0.9,
+                grid: Grid::steady(120., 0.),
+                key: MusicalKey::parse("8A"),
+                bar_confidence: 0.6,
+                energy: Some(Energy { whole: 7., start: 2., end: 8. }),
+                structure,
+                ..Default::default()
+            },
+            tag_bpm: None,
+            tag_key: None,
+        };
+        s.app.store.save_analysis(track, t["path"].as_str().unwrap(), &a).unwrap();
+        let url = format!("/tracks/{track}/structure");
+        assert_eq!(s.api(&admin, "GET", &url, Value::Null).ok()["sections"][0]["kind"], "verse");
+    }
+    let path = format!("/stations/{id}/settings");
+    let mut body = s.api(&admin, "GET", &path, Value::Null).ok();
+    body["settings"]["auto_dj"]["entry"] = json!({"mode":"smart","max_skip":91});
+    assert_eq!(s.api(&admin, "PUT", &path, body.clone()).status, 422);
+    body["settings"]["auto_dj"]["entry"]["max_skip"] = json!(45);
+    body["settings"]["crossfade_secs"] = json!(8.0);
+    body["settings"]["beat_match"] = json!(true);
+    s.api(&admin, "PUT", &path, body).ok();
+    let q = s.api(&admin, "GET", &format!("/stations/{id}/queue?count=6"), Value::Null).ok();
+    let next = &q[4];
+    assert_eq!(next["entry"], "verse", "{q}");
+    assert_eq!(next["cue_in"], 32.);
+    assert_eq!(next["seconds"], 88.);
+    assert_eq!(next["beat_match"], true);
+    assert_eq!(next["preview"]["from_track"], q[3]["track"]);
+    assert_eq!(next["preview"]["from_time"], 108.);
+    assert_eq!(next["at"].as_i64().unwrap() - q[3]["at"].as_i64().unwrap(), 76);
 }

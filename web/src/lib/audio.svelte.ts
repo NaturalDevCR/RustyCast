@@ -1,7 +1,34 @@
 import type { S } from './api'
+import { audition } from './transition'
+import { toasts } from './toast.svelte'
+import { t } from './i18n.svelte'
 
 /** Listens to a station, or to a single track, inside the panel. */
 class Monitor {
+  preview = $state<string | null>(null)
+  #endPreview?: () => void
+
+  stopPreview() {
+    this.#endPreview?.()
+    this.#endPreview = undefined
+    this.preview = null
+  }
+
+  togglePreview(key: string, song: S['UpcomingTrack']) {
+    if (this.preview === key) return this.stopPreview()
+    this.stop()
+    this.preview = key
+    const finish = (error: boolean) => {
+      this.stopPreview()
+      if (error) toasts.show(t('entry.failed'), true)
+    }
+    try {
+      this.#endPreview = audition(song, finish)
+    } catch {
+      finish(true)
+    }
+  }
+
   station = $state<number | null>(null)
   track = $state<{ id: number; label: string } | null>(null)
   waiting = $state(false)
@@ -30,6 +57,7 @@ class Monitor {
   }
 
   #play(url: string) {
+    this.stopPreview()
     this.position = this.duration = 0
     this.#audio.src = url
     this.waiting = true
@@ -58,6 +86,7 @@ class Monitor {
   }
 
   stop() {
+    this.stopPreview()
     this.station = null
     this.track = null
     this.waiting = false

@@ -19,6 +19,8 @@ const BACK_SECS: f64 = 20.0;
 /// What has to be known about a song to match its beats. Only for songs with a reliable beat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Beats {
+    /// Estimated phrase boundaries, in source seconds. Empty when alignment is off.
+    pub phrases: Vec<f32>,
     pub grid: Grid,
     /// Whether the first beat of every bar is known.
     pub bars: bool,
@@ -105,14 +107,22 @@ pub fn beat_match(before: &TrackRequest, next: &TrackRequest, crossfade: f64) ->
     // The first beat of the new song meets the beat that keeps the start closest to its place.
     let first = *times(&new.grid, next.cue_in, next.cue_in + secs, bars).first()?;
     let lead = (first - next.cue_in) / speed;
+    // When both tracks have a trustworthy phrase, prefer its first beat over
+    // a closer bar. Stay inside the usual timing tolerance and honour manual exits.
+    let aligned = bars
+        && old.mix_at.is_none()
+        && new.phrases.iter().any(|&p| (f64::from(p) - first).abs() <= APART);
+    let preference = |t: f64| {
+        let phrase =
+            aligned && old.phrases.iter().any(|&p| (f64::from(p) - t - lead).abs() <= APART);
+        (t - target).abs() + if aligned && !phrase { MAX_SHIFT + 1. } else { 0. }
+    };
     let start = times(&old.grid, before.cue_in, end, bars)
         .into_iter()
         .map(|b| b - lead)
         .filter(|s| *s >= before.cue_in && s + secs <= end + 0.05)
-        .min_by(|a, b| (a - target).abs().total_cmp(&(b - target).abs()))?;
-    if (start - target).abs() > MAX_SHIFT {
-        return None;
-    }
+        .filter(|s| (s - target).abs() <= MAX_SHIFT)
+        .min_by(|a, b| preference(*a).total_cmp(&preference(*b)))?;
 
     // A tempo that changes meanwhile would pull the beats apart.
     let old = times(&old.grid, start, start + secs, false);
@@ -142,6 +152,7 @@ mod tests {
     /// 200 seconds with an automatic mix point at 190.
     fn song(bpm: f32, offset: f32) -> TrackRequest {
         let beats = Beats {
+            phrases: vec![],
             grid: Grid::new(vec![Anchor { time: offset, bpm }]),
             bars: true,
             key: key("8A"),
@@ -160,6 +171,16 @@ mod tests {
     fn change(mut track: TrackRequest, f: impl FnOnce(&mut Beats)) -> TrackRequest {
         f(track.beats.as_mut().unwrap());
         track
+    }
+
+    #[test]
+    fn a_phrase_beats_a_nearer_bar_unless_the_exit_is_manual() {
+        let a = change(song(120., 0.), |b| b.phrases = vec![184.]);
+        let mut b = change(song(120., 0.), |b| b.phrases = vec![16.]);
+        b.cue_in = 16.;
+        assert_eq!(beat_match(&a, &b, 8.).unwrap().start, 184.);
+        let manual = change(a, |b| b.mix_at = Some(182.));
+        assert_eq!(beat_match(&manual, &b, 8.).unwrap().start, 182.);
     }
 
     #[test]

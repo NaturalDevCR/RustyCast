@@ -216,6 +216,9 @@ fn check_settings(app: &App, id: i64, s: &StationSettings) -> ApiResult<()> {
     if !(1..=10).contains(&dj.lookahead) || !(1..=10000).contains(&dj.minimum_votes) {
         return bad("choose 1 to 10 songs and 1 to 10000 votes");
     }
+    if dj.entry.max_skip > 90 {
+        return bad("skip at most 90 seconds");
+    }
     if dj.energy.len() > 50 {
         return bad("too many energy curves");
     }

@@ -83,6 +83,8 @@ pub struct NowPlaying {
     pub artwork: Option<String>,
     /// Seconds from the beginning of the file.
     pub position: f64,
+    /// Actual entry chosen for this play, in file seconds.
+    pub cue_in: f64,
     pub duration: Option<f64>,
     pub bpm: Option<f64>,
     /// For example `8A`.
@@ -116,9 +118,25 @@ pub struct StreamInfo {
     pub url: String,
 }
 
+/// Positions for auditioning an upcoming transition locally in the panel.
+#[derive(Clone, Debug, Serialize, ToSchema)]
+pub struct TransitionPreview {
+    pub from_track: i64,
+    pub from_time: f64,
+    pub overlap: f64,
+    pub speed: f64,
+    pub bass_swap: bool,
+    pub from_gain: f32,
+    pub to_gain: f32,
+}
+
 /// An entry of the upcoming queue.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct UpcomingTrack {
+    /// Effective start in file time. The library cue is never overwritten.
+    pub cue_in: f64,
+    pub entry: Option<rustycast_cues::SectionKind>,
+    pub preview: Option<TransitionPreview>,
     pub reason: rustycast_scheduler::Reason,
     /// Expected start, in seconds since 1970.
     pub at: i64,
@@ -390,7 +408,14 @@ fn load_rules(
             interrupt: p.settings.interrupt,
             jingle: p.settings.jingle,
             moods: p.settings.moods,
-            tracks: store.candidates(p.id)?.into(),
+            tracks: store
+                .candidates_with_entries(
+                    p.id,
+                    !p.settings.jingle
+                        && station.settings.auto_dj.entry.mode
+                            != rustycast_scheduler::EntryMode::Original,
+                )?
+                .into(),
         });
     }
     let clockwheels = store.clockwheels(station.id)?.into_iter().filter(|w| w.enabled);
@@ -960,6 +985,7 @@ impl Live {
         let mut delay = StartDelay::default();
         let mut before = None;
         let mut on_air = None;
+        let mut previous_id = None;
         if let Some(engine) = self.engine() {
             let now = engine.now().borrow().clone();
             if let Some(track) = &now.track {
@@ -967,7 +993,10 @@ impl Live {
                 let left = lock(&self.current)
                     .as_ref()
                     .filter(|c| c.instance == track.id)
-                    .and_then(|c| c.now.duration)
+                    .and_then(|c| {
+                        previous_id = Some(c.now.track);
+                        c.now.duration
+                    })
                     .map(|end| end - now.position);
                 delay = track.next_start(
                     now.position,
@@ -1010,29 +1039,50 @@ impl Live {
             };
             let Ok(track) = app.store.track(d.track) else { break };
             let seconds = f64::from(d.seconds).clamp(1.0, 36_000.0);
-            let cue = track.cue();
-            let cue_in = cue.cue_in.unwrap_or_default();
-            let next = if settings.beat_match {
-                self.request(&app, 0, track.clone(), d.jingle)
-            } else {
-                TrackRequest {
-                    cue_in,
-                    mix_at: cue.mix_at,
-                    crossfade: !d.jingle,
-                    ..Default::default()
-                }
-            };
-            // Once both songs are known, use the same beat as the mixer for the displayed time.
+            let next = self.request(&app, 0, track.clone(), d);
+            let cue_in = next.cue_in;
+            // Once both songs are known use the same match as playback.
             let matched = before.as_ref().and_then(|(b, position)| {
                 let m = beat_match(b, &next, settings.crossfade_secs)?;
-                (m.start >= *position).then(|| Duration::from_secs_f64(m.start - position))
+                (m.start >= *position).then_some(m)
             });
-            if let Some(wait) = matched {
-                at = previous + wait;
+            if let (Some(m), Some((_, position))) = (matched, &before) {
+                at = previous + Duration::from_secs_f64(m.start - position);
             }
+            let preview = before.as_ref().and_then(|(old, position)| {
+                if !old.crossfade || !next.crossfade {
+                    return None;
+                }
+                let overlap = matched.map_or_else(
+                    || {
+                        delay
+                            .end
+                            .saturating_sub(delay.mix)
+                            .as_secs_f64()
+                            .min(settings.crossfade_secs)
+                    },
+                    |m| m.secs,
+                );
+                if overlap < 0.1 {
+                    return None;
+                }
+                Some(TransitionPreview {
+                    from_track: previous_id?,
+                    from_time: matched.map_or(position + delay.mix.as_secs_f64(), |m| m.start),
+                    overlap,
+                    speed: matched.map_or(1., |m| m.speed),
+                    bass_swap: settings.auto_dj.bass_swap && overlap >= 0.2,
+                    from_gain: old.gain_db,
+                    to_gain: next.gain_db,
+                })
+            });
             delay = next.next_start(cue_in, Some(seconds), settings.crossfade_secs);
-            before = settings.beat_match.then(|| (Arc::new(next), cue_in));
+            previous_id = Some(d.track);
+            before = Some((Arc::new(next), cue_in));
             result.push(UpcomingTrack {
+                cue_in,
+                entry: d.entry.map(|e| e.kind),
+                preview,
                 reason: d.reason,
                 at: at.as_second(),
                 track: d.track,
@@ -1201,13 +1251,14 @@ impl Live {
             }
         };
         let now = NowPlaying {
+            position: entry_time(&play.track, d),
+            cue_in: entry_time(&play.track, d),
             history,
             track: d.track,
             title: play.track.title,
             artist: play.track.artist,
             album: play.track.album,
             artwork: play.track.has_artwork.then(|| artwork_url(d.track)),
-            position: play.track.manual.cue_in.or(play.track.auto.cue_in).unwrap_or(0.0),
             duration: play.track.duration,
             bpm: play.track.tempo.value,
             key: play.track.key.value.map(String::from),
@@ -1253,9 +1304,10 @@ impl Live {
     }
 
     /// Everything the engine has to know about a track.
-    fn request(&self, app: &App, id: i64, track: Track, jingle: bool) -> TrackRequest {
+    fn request(&self, app: &App, id: i64, track: Track, d: Decision) -> TrackRequest {
         let settings = &self.station().settings;
         let cue = track.cue();
+        let jingle = d.jingle;
         // A track without analysis is left to the AGC.
         let gain = track.lufs.map_or(0.0, |lufs| (settings.target_lufs - lufs).clamp(-24.0, 12.0));
         let beats = || {
@@ -1265,8 +1317,18 @@ impl Live {
                 None
             })?;
             let e = track.energy;
-            let energy = e.value.zip(e.start).zip(e.end);
+            let energy = e.value.zip(d.entry.map(|point| point.energy).or(e.start)).zip(e.end);
+            let cfg = settings.auto_dj.entry;
+            let phrases = if cfg.mode != rustycast_scheduler::EntryMode::Original
+                && cfg.align_phrases
+                && beats.bars
+            {
+                app.store.structure(track.id).unwrap_or_default().phrases
+            } else {
+                Vec::new()
+            };
             Some(Beats {
+                phrases,
                 grid: beats.grid,
                 bars: beats.bars,
                 key,
@@ -1278,11 +1340,11 @@ impl Live {
             id,
             path: app.config.media_dir.join(&track.path),
             gain_db: gain + track.gain_db,
-            cue_in: cue.cue_in.unwrap_or(0.0),
+            cue_in: entry_time(&track, d),
             cue_out: cue.cue_out,
             mix_at: cue.mix_at,
             crossfade: !jingle,
-            beats: if jingle { None } else { beats() },
+            beats: if jingle || !settings.beat_match { None } else { beats() },
             title: track.title,
             artist: (!track.artist.is_empty()).then_some(track.artist),
         }
@@ -1334,6 +1396,15 @@ fn start_times(at: Timestamp, delay: StartDelay) -> (Timestamp, Timestamp) {
     (at + delay.mix, at + delay.end)
 }
 
+fn entry_time(track: &Track, d: Decision) -> f64 {
+    track
+        .manual
+        .cue_in
+        .or_else(|| d.entry.map(|point| f64::from(point.time)))
+        .or(track.auto.cue_in)
+        .unwrap_or_default()
+}
+
 fn artwork_url(track: i64) -> String {
     format!("/api/v1/tracks/{track}/artwork")
 }
@@ -1362,7 +1433,7 @@ impl TrackSource for ProgramSource {
             None
         })?;
         app.emit(Event::Queue { station: live.id });
-        Some(live.request(&app, id, play.track, play.decision.jingle))
+        Some(live.request(&app, id, play.track, play.decision))
     }
 
     fn track_failed(&mut self, request: &TrackRequest, reason: &str) {

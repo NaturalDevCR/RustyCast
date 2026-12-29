@@ -39,9 +39,26 @@ fn measure(sound: &[Sound]) -> [f32; 3] {
 const BASE: f32 = 3.912;
 const WEIGHTS: [f32; 3] = [3.336, 2.372, -0.332];
 
-fn rate(sound: &[Sound]) -> f32 {
+// Keep the calibrated attack/treble/crest estimate. Count low-frequency *pulses*
+// instead of a constant bass note. Weight the sustained level relative to this
+// recording, so turning the file up or down cannot manufacture energy.
+pub(super) fn rate(sound: &[Sound]) -> f32 {
+    if sound.is_empty() {
+        return 1.0;
+    }
+    let mean = sound.iter().map(|s| s.power).sum::<f32>() / sound.len() as f32;
+    let kicks = sound
+        .chunks(20)
+        .filter(|w| {
+            let (min, max) =
+                w.iter().fold((f32::MAX, 0f32), |(lo, hi), s| (lo.min(s.bass), hi.max(s.bass)));
+            max > 0.12 && max > 4. * min
+        })
+        .count();
+    let drive = kicks as f32 / sound.len().div_ceil(20) as f32;
+    let level = (mean.max(0.001).log10() * 1.2).clamp(-3., 0.3);
     let sum: f32 = measure(sound).iter().zip(WEIGHTS).map(|(x, w)| x * w).sum();
-    ((BASE + sum).clamp(1., 10.) * 10.).round() / 10.
+    ((BASE + sum + level + drive * 0.9).clamp(1., 10.) * 10.).round() / 10.
 }
 
 /// A larger step from one song to the next is a break.
@@ -68,10 +85,36 @@ impl Energy {
         let first = seconds.iter().position(|p| *p > level * BEGUN)? * SECOND;
         let last = (seconds.iter().rposition(|p| *p > level * ENDING)? + 1) * SECOND;
         let last = last.min(sound.len()).max(first + 1);
+        // Give the body of the song a vote independent of brief drops and long fades.
+        let body = &sound[first..last];
+        let mut blocks: Vec<_> =
+            body.chunks(4 * SECOND).filter(|w| w.len() >= 2 * SECOND).map(rate).collect();
+        blocks.sort_by(f32::total_cmp);
+        let all = rate(body);
+        let typical = blocks.get(blocks.len() * 3 / 5).copied().unwrap_or(all);
         Some(Self {
-            whole: rate(&sound[first..last]),
+            whole: ((0.65 * all + 0.35 * typical) * 10.).round() / 10.,
             start: rate(&sound[first..(first + EDGE).min(last)]),
             end: rate(&sound[last.saturating_sub(EDGE).max(first)..last]),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sustained_bass_is_not_a_drum_pattern() {
+        let mut frames =
+            vec![Sound { power: 1., bass: 0.25, peak: 2., attack: 1., treble: 0.6 }; 4 * SECOND];
+        let steady = rate(&frames);
+        frames[0].bass = 0.;
+        assert!((rate(&frames) - steady).abs() < 0.2);
+        // Identical average bass power, with repeated pulses instead of a drone.
+        for (i, frame) in frames.iter_mut().enumerate() {
+            frame.bass = if i % 20 < 10 { 0.5 } else { 0. };
+        }
+        assert!(rate(&frames) > steady + 0.5);
     }
 }

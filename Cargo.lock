@@ -2085,6 +2085,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustycast-cues"
+version = "0.14.0"
+dependencies = [
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "rustycast-downloads"
 version = "0.14.0"
 dependencies = [
@@ -2148,6 +2156,7 @@ dependencies = [
  "rubato 5.1.1",
  "rustfft",
  "rusty-chromaprint",
+ "rustycast-cues",
  "rustycast-dsp",
  "serde",
  "symphonia",
@@ -2163,6 +2172,7 @@ name = "rustycast-scheduler"
 version = "0.14.0"
 dependencies = [
  "jiff",
+ "rustycast-cues",
  "serde",
  "serde_json",
  "utoipa",
@@ -2190,6 +2200,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustix",
+ "rustycast-cues",
  "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",
@@ -2220,6 +2231,7 @@ version = "0.14.0"
 dependencies = [
  "jiff",
  "rusqlite",
+ "rustycast-cues",
  "rustycast-downloads",
  "rustycast-dsp",
  "rustycast-engine",

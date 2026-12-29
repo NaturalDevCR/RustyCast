@@ -31,6 +31,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(rename))
         .routes(routes!(rename_many))
         .routes(routes!(waveform))
+        .routes(routes!(structure))
         .routes(routes!(audio))
         .routes(routes!(sound))
         .merge(
@@ -103,6 +104,22 @@ async fn track(
     app.blocking(move |a| {
         auth.hears(a, &[id])?;
         ApiResult::Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+/// Estimated musical sections, local energy and voice intervals, in file time.
+#[utoipa::path(get, path = "/tracks/{track}/structure", tag = "library", params(("track" = i64, Path)),
+    responses((status = OK, body = rustycast_cues::Structure)))]
+async fn structure(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<rustycast_cues::Structure>> {
+    app.blocking(move |a| {
+        auth.hears(a, &[id])?;
+        a.store.track(id)?;
+        ApiResult::Ok(Json(a.store.structure(id)?))
     })
     .await
 }

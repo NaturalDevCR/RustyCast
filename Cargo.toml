@@ -9,6 +9,7 @@ license = "MIT"
 repository = "https://github.com/NaturalDevCR/RustyCast"
 
 [workspace.dependencies]
+rustycast-cues = { path = "crates/rustycast-cues" }
 rustfft = "6.4"
 rustycast-dsp = { path = "crates/rustycast-dsp" }
 rustycast-media = { path = "crates/rustycast-media" }

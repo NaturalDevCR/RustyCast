@@ -2288,6 +2288,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/{track}/structure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Estimated musical sections, local energy and voice intervals, in file time. */
+        get: operations["library_structure"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/{track}/tags": {
         parameters: {
             query?: never;
@@ -2640,6 +2657,18 @@ export interface components {
             emergency_playlist: number | null;
             /** @default [] */
             energy: components["schemas"]["EnergyCurve"][];
+            /**
+             * @default {
+             *       "align_phrases": true,
+             *       "avoid_vocals": false,
+             *       "follow_energy": true,
+             *       "keep_matching": true,
+             *       "max_skip": 45,
+             *       "mode": "original",
+             *       "soft_intros_only": false
+             *     }
+             */
+            entry: components["schemas"]["EntrySettings"];
             /**
              * Format: int32
              * @description One means only the next song.
@@ -3251,6 +3280,27 @@ export interface components {
             folders?: string[];
             tracks?: number[];
         };
+        /** @enum {string} */
+        EntryMode: "original" | "conservative" | "smart" | "dj";
+        EntrySettings: {
+            /** @default true */
+            align_phrases: boolean;
+            /** @default false */
+            avoid_vocals: boolean;
+            /** @default true */
+            follow_energy: boolean;
+            /** @default true */
+            keep_matching: boolean;
+            /**
+             * Format: int32
+             * @default 45
+             */
+            max_skip: number;
+            /** @default original */
+            mode: components["schemas"]["EntryMode"];
+            /** @default false */
+            soft_intros_only: boolean;
+        };
         EqBand: {
             dynamic?: components["schemas"]["EqDynamics"];
             enabled: boolean;
@@ -3705,7 +3755,7 @@ export interface components {
             pending: number;
             /**
              * Format: int64
-             * @description Analyzed, but still without tempo and key.
+             * @description Playable tracks awaiting updated musical analysis.
              */
             rhythm_pending: number;
             /** Format: double */
@@ -4055,6 +4105,11 @@ export interface components {
             artwork?: string | null;
             /** Format: double */
             bpm?: number | null;
+            /**
+             * Format: double
+             * @description Actual entry chosen for this play, in file seconds.
+             */
+            cue_in: number;
             /** Format: double */
             duration?: number | null;
             /**
@@ -4647,6 +4702,32 @@ export interface components {
             /** @description At most 20. */
             rules: components["schemas"]["TrackRule"][];
         };
+        Section: {
+            /**
+             * Format: float
+             * @description Confidence in the boundary, not the semantic label.
+             */
+            confidence: number;
+            /**
+             * Format: float
+             * @description Energy during the first few bars here, on the same scale as the whole song.
+             */
+            energy: number;
+            kind: components["schemas"]["SectionKind"];
+            phrase: boolean;
+            pulse: boolean;
+            /** @description A sustained change from a quiet or bass-light introduction. */
+            soft_intro: boolean;
+            /** Format: float */
+            time: number;
+            /**
+             * Format: float
+             * @description Seconds until likely vocals, relative to this point.
+             */
+            vocal_in?: number | null;
+        };
+        /** @enum {string} */
+        SectionKind: "intro" | "instrumental" | "rhythm" | "build" | "verse" | "chorus" | "break" | "drop" | "outro";
         /** @description Minutes that must pass before something is heard again. */
         Separation: {
             /**
@@ -5170,6 +5251,15 @@ export interface components {
              *       "bass_swap": false,
              *       "emergency_playlist": null,
              *       "energy": [],
+             *       "entry": {
+             *         "align_phrases": true,
+             *         "avoid_vocals": false,
+             *         "follow_energy": true,
+             *         "keep_matching": true,
+             *         "max_skip": 45,
+             *         "mode": "original",
+             *         "soft_intros_only": false
+             *       },
              *       "lookahead": 5,
              *       "minimum_votes": 5,
              *       "use_votes": false
@@ -5338,6 +5428,15 @@ export interface components {
             output: string;
             /** @description Relative to the server unless a public address is configured. */
             url: string;
+        };
+        Structure: {
+            /** @description Energy per four seconds from the beginning of the file. */
+            energy: number[];
+            /** @description Starts of four-bar groups, including near the exit. */
+            phrases: number[];
+            sections: components["schemas"]["Section"][];
+            /** @description Estimated voice activity as half-open time intervals. */
+            vocals: number[][];
         };
         SystemInfo: {
             cores: number;
@@ -5629,6 +5728,22 @@ export interface components {
             tracks: number;
             value: string;
         };
+        /** @description Positions for auditioning an upcoming transition locally in the panel. */
+        TransitionPreview: {
+            bass_swap: boolean;
+            /** Format: float */
+            from_gain: number;
+            /** Format: double */
+            from_time: number;
+            /** Format: int64 */
+            from_track: number;
+            /** Format: double */
+            overlap: number;
+            /** Format: double */
+            speed: number;
+            /** Format: float */
+            to_gain: number;
+        };
         UndoNames: {
             /** @description As `/tracks/names` answered them. */
             names: components["schemas"]["Renamed"][];
@@ -5647,14 +5762,21 @@ export interface components {
             /** Format: double */
             bpm?: number | null;
             /**
+             * Format: double
+             * @description Effective start in file time. The library cue is never overwritten.
+             */
+            cue_in: number;
+            /**
              * Format: float
              * @description From 1 (very calm) to 10.
              */
             energy?: number | null;
+            entry?: components["schemas"]["SectionKind"] | null;
             jingle: boolean;
             /** @description For example `8A`. */
             key?: string | null;
             playlist: string;
+            preview?: components["schemas"]["TransitionPreview"] | null;
             reason: components["schemas"]["ChoiceReason"];
             relaxed: components["schemas"]["Relaxed"];
             /** Format: double */
@@ -9702,6 +9824,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SplitView"];
+                };
+            };
+        };
+    };
+    library_structure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Structure"];
                 };
             };
         };

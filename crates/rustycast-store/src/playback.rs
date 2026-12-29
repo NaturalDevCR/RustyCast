@@ -152,7 +152,7 @@ fn facts() -> String {
     format!(
         "t.id, t.artist, t.title, coalesce(t.cue_out, t.auto_cue_out, t.duration, 180.0)
              - coalesce(t.cue_in, t.auto_cue_in, 0.0), {}",
-        mix_columns()
+        mix_columns(true)
     )
 }
 

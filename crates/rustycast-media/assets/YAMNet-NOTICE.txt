@@ -1,0 +1,5 @@
+YAMNet, Copyright 2019 The TensorFlow Authors. Licensed under the Apache License 2.0.
+https://github.com/tensorflow/models/tree/master/research/audioset/yamnet
+https://storage.googleapis.com/audioset/yamnet.h5
+RustyCast uses the weights converted by The J (589c2e4, scripts/yamnet.py)
+with folded batch normalization and nine selected audio classes. Inference runs locally.

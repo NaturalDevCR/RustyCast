@@ -18,6 +18,7 @@ The interface becomes part of the executable, so build `web` first. For work on 
 | --- | --- |
 | `crates/rustycast-dsp` | Equalizer, dynamics, limiter, meters. No input or output |
 | `crates/rustycast-media` | Decoders, tags, analysis, cue points, fingerprints |
+| `crates/rustycast-cues` | Musical sections, phrase boundaries, energy profiles and vocal intervals |
 | `crates/rustycast-scheduler` | Decides what plays next. Pure functions with a simulated clock in the tests |
 | `crates/rustycast-engine` | One thread per station: mixes, applies the effects, encodes, distributes |
 | `crates/rustycast-downloads` | Finds, checks, installs and runs the tools of the [download module](downloads.md), reads links, downloads and converts songs, and keeps cookies. Knows nothing about HTTP or the database |

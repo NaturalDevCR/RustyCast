@@ -37,12 +37,12 @@ fn hour(rules: &Rules, now: Timestamp) -> Option<(f32, Timestamp)> {
     Some((left as f32, then))
 }
 
-fn span(c: &Candidate, fade: f32) -> f32 {
-    let length = c.seconds.clamp(1.0, 36_000.0);
+fn span(seconds: f32, mix: Mix, fade: f32) -> f32 {
+    let length = seconds.clamp(1.0, 36_000.0);
     if fade <= 0.0 {
         return length;
     }
-    c.mix.mix_at.unwrap_or(length - fade.min(length / 2.0)).clamp(0.5, length)
+    mix.mix_at.unwrap_or(length - fade.min(length / 2.0)).clamp(0.5, length)
 }
 
 fn beat_pair(a: Mix, b: Mix, fade: f32) -> bool {
@@ -61,7 +61,7 @@ pub(crate) fn explain(r: &Rules, a: Mix, b: Mix, now: Timestamp) -> Reason {
 }
 
 fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
-    let mut score = 0;
+    let mut score = if crate::entry::vocal_clash(r, a, b) { 50 } else { 0 };
     let mut reason = Reason::Rotation;
     if let Some(tolerance) = r.harmonic {
         let tempo = a.tempo_fits(&b, tolerance);
@@ -136,10 +136,15 @@ pub(crate) fn shortlist(
     let deadline = hour(r, now)
         .filter(|(left, _)| pool.iter().any(|i| p.tracks[*i].seconds * depth as f32 >= *left))
         .map(|(left, at)| (left, hourly_jingle(at)));
-    if r.harmonic.is_none() && !r.beat_match && energy.is_none() && deadline.is_none() {
+    if (!r.dj.entry.avoid_vocals || r.dj.entry.mode == crate::EntryMode::Original)
+        && r.harmonic.is_none()
+        && !r.beat_match
+        && energy.is_none()
+        && deadline.is_none()
+    {
         return (pool, Reason::Rotation);
     }
-    let first = |i: usize| cost(r, last, p.tracks[i].mix, energy);
+    let first = |i: usize| cost(r, last, crate::entry::choose(r, last, &p.tracks[i]).mix, energy);
     let best = pool.iter().map(|&i| first(i).0).min().unwrap_or_default();
     // Keep every equally good first choice for weighted draws if there is no better sequence.
     let mut choices: Vec<_> = pool.iter().copied().filter(|&i| first(i).0 == best).collect();
@@ -157,13 +162,19 @@ pub(crate) fn shortlist(
     for step in 0..depth {
         let mut paths = Vec::new();
         for path in &beam {
-            let previous = if step == 0 { last } else { p.tracks[path.indices[step - 1]].mix };
+            let previous = if step == 0 {
+                last
+            } else {
+                Mix { continuous: true, ..p.tracks[path.indices[step - 1]].mix }
+            };
             let at = now + SignedDuration::from_millis((path.elapsed * 1000.0) as i64);
             let goal = target(r, at);
             let candidates = if step == 0 { &pool[..] } else { &pool[..pool.len().min(SAMPLE)] };
             for &idx in candidates {
                 let c = &p.tracks[idx];
-                let change = cost(r, previous, c.mix, goal).0;
+                let start = crate::entry::choose(r, previous, c);
+                let seconds = c.seconds - start.skip;
+                let change = cost(r, previous, start.mix, goal).0;
                 if step == 0 && deadline.is_none() && change > best {
                     continue;
                 }
@@ -174,9 +185,9 @@ pub(crate) fn shortlist(
                 next.indices[step] = idx;
                 next.starts[step] = path.elapsed;
                 next.cost += change;
-                next.elapsed += span(c, r.crossfade);
+                next.elapsed += span(seconds, start.mix, r.crossfade);
                 if let Some((left, jingle)) = deadline {
-                    let end = if jingle { path.elapsed + c.seconds } else { next.elapsed };
+                    let end = if jingle { path.elapsed + seconds } else { next.elapsed };
                     let error = end - left;
                     if error >= 0.0 {
                         finishes.push((error, next.cost, next.indices[0]));
