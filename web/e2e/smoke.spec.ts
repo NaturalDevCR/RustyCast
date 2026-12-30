@@ -41,6 +41,52 @@ test('the first visit creates the administrator', async () => {
   await expect(page.getByText('There are no stations yet')).toBeVisible()
 })
 
+test('migration previews both admin login methods before replacement', async () => {
+  const actions: string[] = []
+  const endpoint = '**/api/v1/migration'
+  await page.route(endpoint, async (route) => {
+    const body = route.request().postDataJSON()
+    actions.push(body.action)
+    if (body.action === 'probe') {
+      expect(body.credential).toBe('test-only')
+      expect(body.method).toBe(actions.length === 2 ? 'key' : 'password')
+      if (body.method === 'password') expect(body.name).toBe('source-admin')
+      await route.fulfill({
+        json: { phase: 'preview', address: '10.0.0.2', code: 'temporary', total: 2000000 },
+      })
+    } else if (body.action === 'pull') {
+      expect(body).toEqual({
+        action: 'pull',
+        address: '10.0.0.2',
+        code: 'temporary',
+        replace: true,
+      })
+      await route.fulfill({ json: { phase: 'copying', bytes: 100000, total: 2000000 } })
+    } else {
+      await route.fulfill({ json: { phase: 'idle' } })
+    }
+  })
+  await page.goto('/admin/migration')
+  for (const method of ['key', 'password']) {
+    await page.getByLabel('Access to the source').selectOption(method)
+    await page.getByLabel('HTTPS address').fill('https://radio.example.com')
+    if (method === 'password') await page.getByLabel('User', { exact: true }).fill('source-admin')
+    await page.locator('input[type=password]').fill('test-only')
+    await button('Check connection and space').click()
+    await expect(page.getByText(/There is enough space/)).toBeVisible()
+    if (method === 'key') await button('Cancel').click()
+  }
+  await button('Stop source and replace data').click()
+  expect(actions).not.toContain('pull')
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Stop source and replace data' })
+    .click()
+  await expect(page.getByText('Copying files')).toBeVisible()
+  await page.unroute(endpoint)
+  await page.goto('/')
+})
+
 test('music is uploaded and analyzed', async () => {
   await go('Music library')
   const files = [220, 262, 330, 392, 440, 523].map((hz) => ({
@@ -2311,6 +2357,7 @@ test('all pages open, in both languages', async () => {
     'API keys',
     'Webhooks',
     'Backups',
+    'Migration',
     'Log',
     'System',
   ]

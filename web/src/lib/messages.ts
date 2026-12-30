@@ -3,6 +3,10 @@
  * that changes. A test compares this list with the source code of the server.
  */
 export const messages: Record<string, string> = {
+  'Linux migration helper unavailable': 'No está disponible el servicio de migración de Linux',
+  'migration request too long': 'La solicitud de migración es demasiado larga',
+  'migration helper did not reply': 'El servicio de migración no respondió',
+  'confirm replacement first': 'Confirma primero el reemplazo de los datos',
   'recording changed during analysis': 'La grabación cambió durante el análisis',
   'interrupted or timed out': 'El proceso se interrumpió o agotó el tiempo de espera',
   'the external Python environment is managed outside RustyCast':

@@ -610,6 +610,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prepare a one-time export, preview an incoming migration, or replace this installation. */
+        post: operations["administration_migration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/modules/deep": {
         parameters: {
             query?: never;
@@ -3975,6 +3992,8 @@ export interface components {
             name: string;
             password: string;
         };
+        /** @enum {string} */
+        LoginMethod: "code" | "key" | "password";
         Manual: {
             /**
              * Format: int32
@@ -4017,6 +4036,49 @@ export interface components {
             output_peak_db: number;
             /** Format: float */
             short_term_lufs: number;
+        };
+        /** @description Use a private IPv4 address with a pairing code, or an HTTPS origin with admin credentials. */
+        MigrationRequest: {
+            /** @enum {string} */
+            action: "status";
+        } | {
+            /** @enum {string} */
+            action: "offer";
+        } | {
+            /** @enum {string} */
+            action: "probe";
+            address: string;
+            credential: string;
+            method: components["schemas"]["LoginMethod"];
+            name?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "pull";
+            address: string;
+            code: string;
+            replace: boolean;
+        };
+        MigrationStatus: {
+            /** @default null */
+            address: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            bytes: number | null;
+            /** @default null */
+            code: string | null;
+            /** @default null */
+            error: string | null;
+            /** @default  */
+            phase: string;
+            /** @default null */
+            rollback: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            total: number | null;
         };
         ModuleSettings: {
             /** @default null */
@@ -7140,6 +7202,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    administration_migration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MigrationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationStatus"];
+                };
             };
         };
     };

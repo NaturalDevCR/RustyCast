@@ -1,8 +1,10 @@
 # Move RustyCast from an LXC to a VM
 
-This procedure replaces the RustyCast data on a VM that already has the [Linux installation](installation.md#linux). It also works between two Linux servers. The example uses container **101**, a VM at **192.168.1.30** and the VM account **debian** with SSH and sudo access. Substitute your own values.
+This procedure replaces the RustyCast data on a VM that already has the [Linux installation](installation.md#linux). It also works between two Linux servers. The manual example uses container **101**, a VM at **192.168.1.30** and the VM account **debian** with SSH and sudo access. Substitute your own values.
 
 The source stops broadcasting during export and stays stopped on success. Schedule time for the copy, transfer and verification. The VM keeps running until the new data has passed verification. Keep the LXC intact and powered off after the transfer. The two installations share their server ID, accounts, credentials and scheduled jobs.
+
+Use the [panel](#migrate-from-the-vm-panel) to pull the installation directly, or use the [manual export](#export-on-the-proxmox-host) to transport a file.
 
 ## What moves
 
@@ -29,6 +31,21 @@ ssh -t debian@192.168.1.30 'sudo install -m 755 migrate.py /usr/local/sbin/rusty
 ```
 
 Verify the SSH host key against the VM console before sending any files. The archive contains executable modules, passwords or password hashes, active sessions and private cookies. **Treat it as a secret.** Use a trusted source, protected storage and SSH. The checksum detects transfer errors. It does not authenticate the sender or encrypt the archive.
+
+## Migrate from the VM panel
+
+Use this method on two trusted Linux installations running the same RustyCast release, starting with 0.20. The source must support migration too. A 0.19 server needs an upgrade or the [manual export](#export-on-the-proxmox-host) below. You need administrator access to both RustyCast panels. Use HTTPS for both panels to protect credentials and pairing codes.
+
+1. Follow [Prepare both guests](#prepare-both-guests). Install Python 3.11+, OpenSSL and CA certificates on each guest. Run the Linux installer for the installed release again if **Administration → Migration** reports an unavailable helper. Verify that `systemctl is-active rustycast-migrate.socket` prints `active` on each host.
+2. Allow the VM to reach the LXC on TCP **18443** over a private IPv4 network (10/8, 172.16/12 or 192.168/16). Restrict the port to the VM. The transfer service listens temporarily during pairing. Use the actual LXC address, even if the normal panel is behind a separate reverse proxy.
+3. On the VM open **Administration → Migration → Import to this server** and choose one of the following methods.
+   - **One-time code** works without a trusted HTTPS certificate on the LXC. On the LXC open **Administration → Migration → Generate code**. Enter the LXC's private IPv4 address and the code on the VM. Anyone who obtains the code and can reach that port can stop the source and copy its data. The code can start one transfer and expires after ten minutes.
+   - **Administrator API key** or **Administrator name and password** lets the VM request the code automatically. Enter the source HTTPS origin, for example `https://radio.example.com:8443`. It must resolve directly to the LXC's private IPv4 address and present a certificate trusted by the VM. Redirects are rejected. RustyCast uses the key or a temporary login session to request the offer. A dedicated migration key can be revoked on the VM after the transfer because API keys travel with the database.
+4. Select **Check connection and space**. Check the address and estimated size. The source keeps running until you confirm **Stop source and replace data**. Cancelling the preview lets the offer expire. Wait for expiry before requesting another one.
+5. Allow time for the entire library to cross the network with the source stopped. The VM streams a tar archive over TLS directly into a temporary directory. It checks the pinned certificate before sending the pairing secret, then verifies SHA256, SQLite, counts and active tracks before activation. No archive is stored in the browser. The VM keeps its own listen address and port. Close the browser if needed and return to the Migration tab to check progress.
+6. Sign back in with the LXC account. Save the [rollback ID](#roll-back) from the Migration tab before rebooting the VM. Check stations, schedules, EQ, music and external connections. Power off the old LXC and disable its automatic startup. The migration stops the source service and leaves the original data intact. It does not change Proxmox settings.
+
+If the copy breaks before the source commits the handoff, the helper attempts to restart the source and discards the incomplete VM copy. Start a new transfer to retry. If activation fails after handoff, the VM attempts to restore its previous data and the source stays stopped. Check both services before restarting either one. Use `journalctl -u 'rustycast-migrate@*' -u rustycast` for diagnostics. If you need to disable panel migration, run `sudo systemctl disable --now rustycast-migrate.socket` outside a migration. The command-line utility is independent.
 
 ## Export on the Proxmox host
 
@@ -97,4 +114,4 @@ To abandon the move and resume broadcasting from the LXC, stop the migrated serv
 
 ## Fixture tests
 
-From a checkout, run `python3 -B deploy/linux/test_migrate.py`. Tests use a temporary directory, the repository's SQLite schema and simulated service control. They cover committed WAL data, station and schedule counts, internal and external media, modules, private permissions, rollback on failed health checks, manual rollback, dry runs, corrupt archives and unsafe paths. Linux exercises the actual directory exchange.
+From a checkout, run `python3 -B deploy/linux/test_migrate.py`. Tests use a temporary directory, the repository's SQLite schema and simulated service control. They cover committed WAL data, station and schedule counts, internal and external media, modules, private permissions, rollback on failed health checks, manual rollback, dry runs, corrupt archives and unsafe paths. Linux exercises the actual directory exchange. Run `python3 -B deploy/linux/test_transfer.py` on Linux for the HTTPS credential exchange, one-time TLS transfer, size and integrity checks and interrupted handoff. These tests simulate service management.

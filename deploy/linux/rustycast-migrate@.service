@@ -1,0 +1,15 @@
+[Unit]
+Description=RustyCast migration helper
+
+[Service]
+ExecStart=/usr/local/sbin/rustycast-migrate --panel
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+UMask=0077

@@ -1,0 +1,13 @@
+[Unit]
+Description=RustyCast local migration control
+
+[Socket]
+ListenStream=/run/rustycast-migrate.sock
+SocketUser=root
+SocketGroup=rustycast
+SocketMode=0660
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

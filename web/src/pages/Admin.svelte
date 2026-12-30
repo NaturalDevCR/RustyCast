@@ -8,6 +8,7 @@
   import Backups from './admin/Backups.svelte'
   import Audit from './admin/Audit.svelte'
   import Keys from './admin/Keys.svelte'
+  import Migration from './admin/Migration.svelte'
   import Modules from './admin/Modules.svelte'
   import Server from './admin/Server.svelte'
   import System from './admin/System.svelte'
@@ -22,6 +23,7 @@
     keys: Keys,
     webhooks: Webhooks,
     backups: Backups,
+    migration: Migration,
     audit: Audit,
   }
   type Tab = keyof typeof tabs

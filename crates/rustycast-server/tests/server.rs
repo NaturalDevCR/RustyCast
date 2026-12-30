@@ -321,6 +321,24 @@ fn snapcast_gets_audio_and_a_refused_address_is_reported() {
 }
 
 #[test]
+fn migration_accepts_admin_keys_and_sessions_but_requires_confirmation() {
+    let server = Server::new();
+    let admin = server.admin();
+    let key =
+        server.api(&admin, "POST", "/api-keys", json!({"name":"transfer","role":"admin"})).ok();
+    let token = key["key"].as_str().unwrap();
+    let bearer = Client::default().with("authorization", &format!("Bearer {token}"));
+    for client in [&admin, &bearer] {
+        let call = |body| server.api(client, "POST", "/migration", body);
+        // A temporary installation must never connect to the host's systemd socket.
+        assert_eq!(call(json!({"action":"status"})).ok()["phase"], "unavailable");
+        assert_eq!(call(json!({"action":"offer"})).status, 503);
+        let pull = json!({"action":"pull","address":"10.0.0.1","code":"test","replace":false});
+        assert_eq!(call(pull).status, 422);
+    }
+}
+
+#[test]
 fn accounts_sessions_and_roles() {
     let s = Server::new();
     let nobody = Client::default();
@@ -399,6 +417,7 @@ fn accounts_sessions_and_roles() {
         ("GET", "/settings".into(), Value::Null, [false; 4]),
         ("GET", "/webhooks".into(), Value::Null, [false; 4]),
         ("POST", "/backups".into(), Value::Null, [false; 4]),
+        ("POST", "/migration".into(), json!({"action": "offer"}), [false; 4]),
         ("DELETE", format!("/stations/{id}"), Value::Null, [false; 4]),
     ];
     for (method, path, body, allowed) in table {

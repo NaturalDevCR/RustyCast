@@ -21,7 +21,7 @@ Then set `media_dir` as described below. In a container without privileges, the 
 
 ### Moving to a VM
 
-Use [rustycast-migrate](migration.md) to copy stations, settings, programs, library files and the rest of the installation. The destination needs its own Linux installation of RustyCast. A database backup alone leaves the music behind.
+On the destination open [Administration → Migration](migration.md#migrate-from-the-vm-panel) or use [rustycast-migrate](migration.md) to copy stations, settings, programs, library files and the rest of the installation. The destination needs its own Linux installation of RustyCast. A database backup alone leaves the music behind.
 
 ## Linux
 

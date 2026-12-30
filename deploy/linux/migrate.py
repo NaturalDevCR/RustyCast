@@ -266,41 +266,46 @@ def unpack(args, stage, user):
         digest = hashlib.file_digest(source, "sha256").hexdigest()
         require(digest == args.sha256.lower(), "SHA256 mismatch. Check the original export")
         source.seek(0)
-        with tarfile.open(fileobj=source, mode="r|", bufsize=1024**2) as tar:
-            header = tar.next()
-            require(header and header.name == "migration.json" and header.isfile()
-                    and header.size <= 65536, "Missing migration manifest")
-            meta = json.load(tar.extractfile(header))
-            require(meta["format"] == 1 and meta["machine"] == platform.machine(),
-                    "Unsupported archive format or different CPU architecture")
-            log(f"Exported SQLite counts: {meta['counts']}")
-            seen = set()
-            size = 0
-            while (entry := tar.next()) is not None:
-                rel = Path(entry.name).relative_to("data")
-                require(rel.parts and ".." not in rel.parts and str(rel) not in TRANSIENT
-                        and rel not in seen and (entry.isdir() or entry.isreg())
-                        and not entry.issparse(), f"Unsafe archive entry: {entry.name!r}")
-                seen.add(rel)
-                size += entry.size
-                if stage is None:
-                    continue
-                target = stage / rel
-                if entry.isdir():
-                    target.mkdir()
-                else:
-                    with target.open("xb") as out:
-                        shutil.copyfileobj(tar.extractfile(entry), out, 1024**2)
-                    target.chmod(0o700 if entry.mode & 0o111 else 0o600)
-                    os.utime(target, (entry.mtime, entry.mtime))
-                os.chown(target, user.pw_uid, user.pw_gid)
+        extract(source, stage, user, args.listen)
+
+
+def extract(source, stage, user, listen, limit=None):
+    with tarfile.open(fileobj=source, mode="r|", bufsize=1024**2) as tar:
+        header = tar.next()
+        require(header and header.name == "migration.json" and header.isfile()
+                and header.size <= 65536, "Missing migration manifest")
+        meta = json.load(tar.extractfile(header))
+        require(meta["format"] == 1 and meta["machine"] == platform.machine(),
+                "Unsupported archive format or different CPU architecture")
+        log(f"Exported SQLite counts: {meta['counts']}")
+        seen = set()
+        size = 0
+        while (entry := tar.next()) is not None:
+            rel = Path(entry.name).relative_to("data")
+            require(rel.parts and ".." not in rel.parts and str(rel) not in TRANSIENT
+                    and rel not in seen and (entry.isdir() or entry.isreg())
+                    and not entry.issparse(), f"Unsafe archive entry: {entry.name!r}")
+            seen.add(rel)
+            size += entry.size
+            require(entry.size >= 0 and (limit is None or size <= limit), "Unexpected archive size")
+            if stage is None:
+                continue
+            target = stage / rel
+            if entry.isdir():
+                target.mkdir()
+            else:
+                with target.open("xb") as out:
+                    shutil.copyfileobj(tar.extractfile(entry), out, 1024**2)
+                target.chmod(0o700 if entry.mode & 0o111 else 0o600)
+                os.utime(target, (entry.mtime, entry.mtime))
+            os.chown(target, user.pw_uid, user.pw_gid)
     require(Path(DB) in seen, "Missing database")
-    log(f"Verified SHA256, {len(seen)} entries, {size:,} bytes")
+    log(f"Read archive, {len(seen)} entries, {size:,} bytes")
     if stage is None:
         return
     changes = meta["changes"]
-    if args.listen:
-        changes["listen"] = args.listen
+    if listen:
+        changes["listen"] = listen
     settings = config(stage) | changes
     if changes:
         require(all(k in SETTINGS and type(v) is SETTINGS[k] for k, v in settings.items()),
@@ -351,12 +356,16 @@ def activate(previous):
     log("RustyCast is healthy. The previous installation is saved for rollback.")
 
 
-def restore(args, user):
-    require(args.dry_run or args.replace, "Use --dry-run first or --replace to activate the copy")
+def check_mounts():
     with MOUNTS.open(encoding="utf-8") as mounts:
         for line in mounts:
             mount = Path(line.split()[4])
             require(not mount.is_relative_to(DATA), f"Destination contains a mount: {mount}")
+
+
+def restore(args, user):
+    require(args.dry_run or args.replace, "Use --dry-run first or --replace to activate the copy")
+    check_mounts()
     if args.command == "rollback":
         require(re.fullmatch("[a-z0-9_]+", args.id), "Invalid rollback ID")
         root = DATA.parent / (PREFIX + args.id)
@@ -383,6 +392,12 @@ def restore(args, user):
 
 
 def main():
+    if sys.argv[1:] == ["--panel"]:
+        # Only import the root-installed companion, even if invoked from a writable directory.
+        sys.path.insert(0, "/usr/local/lib/rustycast")
+        import transfer
+        transfer.panel(sys.modules[__name__])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(required=True, dest="command")
     for name in ("export", "import", "rollback"):

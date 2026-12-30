@@ -1117,6 +1117,36 @@
         }
       }
     },
+    "/api/v1/migration": {
+      "post": {
+        "tags": [
+          "administration"
+        ],
+        "summary": "Prepare a one-time export, preview an incoming migration, or replace this installation.",
+        "operationId": "administration_migration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/modules/deep": {
       "get": {
         "tags": [
@@ -9974,6 +10004,14 @@
           }
         }
       },
+      "LoginMethod": {
+        "type": "string",
+        "enum": [
+          "code",
+          "key",
+          "password"
+        ]
+      },
       "Manual": {
         "type": "object",
         "required": [
@@ -10103,6 +10141,152 @@
           "short_term_lufs": {
             "type": "number",
             "format": "float"
+          }
+        }
+      },
+      "MigrationRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "status"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "offer"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "credential",
+              "method",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "probe"
+                ]
+              },
+              "address": {
+                "type": "string"
+              },
+              "credential": {
+                "type": "string"
+              },
+              "method": {
+                "$ref": "#/components/schemas/LoginMethod"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "code",
+              "replace",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "pull"
+                ]
+              },
+              "address": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "replace": {
+                "type": "boolean"
+              }
+            }
+          }
+        ],
+        "description": "Use a private IPv4 address with a pairing code, or an HTTPS origin with admin credentials."
+      },
+      "MigrationStatus": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null,
+            "minimum": 0
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "phase": {
+            "type": "string",
+            "default": ""
+          },
+          "rollback": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null,
+            "minimum": 0
           }
         }
       },
