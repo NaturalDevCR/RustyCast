@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import hmac
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -28,6 +29,9 @@ from urllib.parse import urlsplit
 PORT = 18443
 STATUS = Path("/run/rustycast-migrate.json")
 LAN = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+PROTOCOL = 3
+DB_BLOCK = 64 * 1024
+DB_BATCH = 64
 BLOCK = 1024 * 1024
 TTL = 600
 
@@ -94,7 +98,7 @@ def listen_sync(m, control, changes, pair):
                 try:
                     with context.wrap_socket(raw, server_side=True) as conn, conn.makefile("rwb") as wire:
                         req = receive(wire)
-                        if req.get("protocol") != 2 or not hmac.compare_digest(
+                        if not hmac.compare_digest(
                                 pair["secret"], req.get("secret", "")):
                             continue
                         if req.get("action") == "unpair":
@@ -105,16 +109,19 @@ def listen_sync(m, control, changes, pair):
                             except OSError:
                                 pass  # Revocation still takes effect after a lost acknowledgement.
                             return
-                        if req.get("action") != "refresh":
+                        # A file-only grant from an older version cannot read a live database.
+                        if (req.get("action") != "refresh" or req.get("protocol") != PROTOCOL
+                                or pair.get("protocol") != PROTOCOL):
                             continue
                         conn.settimeout(600)
                         media = m.media_path(m.config(m.DATA) | changes)
                         roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
-                        send(wire, machine=platform.machine(), protocol=2)
+                        send(wire, machine=platform.machine(), protocol=PROTOCOL)
                         _, files = live_list(m, roots, wire)
                         if receive(wire).get("ready") is not True:
                             continue
                         send_live(wire, files)
+                        live_database(m, wire)
                         if receive(wire).get("copied") is True:
                             send(wire, prepared=True)
                 except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
@@ -125,6 +132,7 @@ def listen_sync(m, control, changes, pair):
 def refresh_once(m, pair, reply):
     request = {"action": "refresh", "address": pair["address"], "code": pair["code"]}
     try:
+        check(pair.get("protocol") == PROTOCOL, "Prepare again to authorize database synchronization")
         transfer_job(m, request, reply)
     except Exception as error:
         pair["sync_error"] = str(error)[:300]
@@ -297,6 +305,72 @@ class Receiver:
         return meta
 
 
+def send_database(wire, snapshot):
+    """Send a standalone SQLite snapshot, reusing equal blocks at the same offsets."""
+    size = snapshot.stat().st_size
+    send(wire, database_bytes=size)
+    digest = hashlib.sha256()
+    with snapshot.open("rb") as source:
+        for start in range(0, size, DB_BATCH * DB_BLOCK):
+            blocks = [source.read(DB_BLOCK) for _ in range(start, min(size, start + DB_BATCH * DB_BLOCK), DB_BLOCK)]
+            send(wire, hashes=[hashlib.sha256(block).hexdigest() for block in blocks])
+            need = receive(wire)["need"]
+            check(isinstance(need, list) and len(need) == len(blocks), "Invalid database request")
+            for block, wanted in zip(blocks, need):
+                digest.update(block)
+                if wanted:
+                    wire.write(block)
+            wire.flush()
+    send(wire, sha256=digest.hexdigest())
+
+
+def live_database(m, wire):
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / m.DB
+        m.snapshot_database(snapshot)
+        send_database(wire, snapshot)
+
+
+def receive_database(wire, previous, target, control, final=False):
+    """Always reconstruct in a separate file. Never read the VM's running database."""
+    size = receive(wire)["database_bytes"]
+    check(type(size) is int and 0 < size < shutil.disk_usage(target.parent).free,
+          "Insufficient space for database snapshot")
+    digest = hashlib.sha256()
+    phase = "syncing" if final else "database"
+    last = 0
+    try:
+        old = os.fdopen(os.open(previous, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except FileNotFoundError:
+        old = io.BytesIO()
+    with old, target.open("xb") as out:
+        for start in range(0, size, DB_BATCH * DB_BLOCK):
+            if time.monotonic() - last >= 2:
+                send(control, phase=phase, bytes=start, total=size)
+                last = time.monotonic()
+            offsets = range(start, min(size, start + DB_BATCH * DB_BLOCK), DB_BLOCK)
+            hashes = receive(wire)["hashes"]
+            check(isinstance(hashes, list) and len(hashes) == len(offsets), "Invalid database block list")
+            blocks = []
+            for offset, expected in zip(offsets, hashes):
+                length = min(DB_BLOCK, size - offset)
+                block = old.read(length)
+                blocks.append(block if len(block) == length and hashlib.sha256(block).hexdigest() == expected else None)
+            send(wire, need=[block is None for block in blocks])
+            for offset, block in zip(offsets, blocks):
+                if block is None:
+                    length = min(DB_BLOCK, size - offset)
+                    block = wire.read(length)
+                    check(len(block) == length, "Truncated database transfer")
+                digest.update(block)
+                out.write(block)
+        check(hmac.compare_digest(digest.hexdigest(), receive(wire)["sha256"]),
+              "Database checksum mismatch")
+        out.flush()
+        os.fsync(out.fileno())
+    return size
+
+
 def stamp(st):
     return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode]
 
@@ -325,7 +399,7 @@ def live_list(m, roots, wire):
         except FileNotFoundError:
             continue
         total += st.st_size + 2048
-        if not stat.S_ISREG(st.st_mode) or str(rel) == m.CONFIG:
+        if not stat.S_ISREG(st.st_mode):
             continue
         key = file_key(server, rel, st)
         result[key] = (path, st)
@@ -478,14 +552,16 @@ def offer(m, control, changes):
                         continue
                     check(time.monotonic() < deadline, "Offer expired")
                     conn.settimeout(600)
-                    if req.get("protocol") != 2:
+                    if req.get("protocol") != PROTOCOL:
                         continue
-                    send(wire, machine=platform.machine(), protocol=2)
+                    send(wire, machine=platform.machine(), protocol=PROTOCOL)
                     server, files = live_list(m, roots, wire)
                     if req.get("action") not in ("prepare", "pull") or receive(wire).get("ready") is not True:
                         continue
                     listener.close()
                     send_live(wire, files)
+                    if req["action"] == "prepare":
+                        live_database(m, wire)
                     check(receive(wire).get("copied") is True, "Live copy interrupted")
                     if req["action"] == "prepare":
                         if req.get("recurring") is True:
@@ -508,7 +584,8 @@ def offer(m, control, changes):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         media = m.media_path(m.config(m.DATA) | changes)
                         roots = m.sources(changes, media if not media.is_relative_to(m.DATA) else None)
-                        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB, reference)
+                        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB, reference,
+                                        send_db=lambda path: send_database(wire, path))
                         wire.write(bytes(4))
                         send(wire, sha256=digest)
                         check(receive(wire).get("verified") is True, "Destination did not verify")
@@ -538,14 +615,14 @@ def incoming(m, control, request, stage, user):
               "Pairing certificate mismatch")
         with conn.makefile("rwb") as wire:
             recurring = request["action"] == "prepare" and bool(request.get("minutes"))
-            send(wire, secret=secret, action=request["action"], protocol=2, recurring=recurring)
+            send(wire, secret=secret, action=request["action"], protocol=PROTOCOL, recurring=recurring)
             if request["action"] == "unpair":
                 check(receive(wire).get("revoked") is True, "Source did not confirm revocation")
                 send(control, phase="revoked")
                 return
             conn.settimeout(600 if copy else 100)
             info = receive(wire)
-            check(info["machine"] == platform.machine() and info["protocol"] == 2,
+            check(info["machine"] == platform.machine() and info["protocol"] == PROTOCOL,
                   "Incompatible source")
             cache = cache_dir(m)
             total, files, ready = compare(wire, cache)
@@ -562,14 +639,21 @@ def incoming(m, control, request, stage, user):
             send(wire, ready=True)
             cached = receive_live(wire, cache, files, ready, control, total, phase)
             if request["action"] in ("prepare", "refresh"):
-                send(wire, copied=True)
-                result = receive(wire)
-                check(result.get("prepared") is True, "Live copy interrupted")
+                # Preserve the last verified database even if the connection fails after
+                # transferring the last block. This directory is on the same filesystem.
+                with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                    db = Path(tmp) / m.DB
+                    size = receive_database(wire, cache / m.DB, db, control)
+                    m.inventory(db)
+                    send(wire, copied=True)
+                    result = receive(wire)
+                    check(result.get("prepared") is True, "Live copy interrupted")
+                    db.replace(cache / m.DB)
                 if recurring:
                     token = result.get("token", "")
                     check(re.fullmatch("[0-9a-f]{48}", token), "Source does not support recurring copies")
                     send(control, phase="schedule", code=f"{fingerprint}.{token}")
-                send(control, phase="prepared", bytes=cached, address=ip)
+                send(control, phase="prepared", bytes=cached + size, address=ip)
                 return
             check(all(intact(cache / k, v) for k, v in ready.items()),
                   "Files changed during the live copy. Retry synchronization")
@@ -582,8 +666,10 @@ def incoming(m, control, request, stage, user):
                 check(key in ready and intact(cache / key, ready.pop(key)), "Invalid cached file")
                 os.link(cache / key, target, follow_symlinks=False)
 
-            data = Receiver(wire, free, lambda n: send(control, phase="syncing", bytes=n))
-            m.extract(data, stage, user, listen, data.limit, reuse)
+            receive_database(wire, cache / m.DB, stage / m.DB, control, final=True)
+            data = Receiver(wire, shutil.disk_usage(stage).free,
+                            lambda n: send(control, phase="syncing", bytes=n))
+            m.extract(data, stage, user, listen, data.limit, reuse, synced_db=True)
             send(control, phase="verifying")
             data.verify()
             send(wire, verified=True)
@@ -649,7 +735,7 @@ def supervise(m, request, user, changes, root, reply):
                         save(phase=phase)
                         reply(**result)
                     elif phase == "grant":
-                        store_pair(dict(source=True, address=address(result["address"]),
+                        store_pair(dict(source=True, protocol=PROTOCOL, address=address(result["address"]),
                                         secret=result["secret"], pem=result["pem"]))
                         send(control, granted=True)
                     elif phase in ("expired", "released"):
@@ -677,7 +763,7 @@ def supervise(m, request, user, changes, root, reply):
                 elif action == "unpair" and phase == "revoked":
                     return
                 elif action == "prepare" and phase == "schedule":
-                    pair = dict(source=False, address=address(request["address"]), code=result["code"],
+                    pair = dict(source=False, protocol=PROTOCOL, address=address(request["address"]), code=result["code"],
                                 minutes=interval(request["minutes"]), last_sync=int(time.time()))
                     pair["next_sync"] = due(pair)
                     store_pair(pair)
@@ -685,7 +771,7 @@ def supervise(m, request, user, changes, root, reply):
                 elif action in ("prepare", "refresh") and phase == "prepared":
                     save(**result)
                     return
-                elif action in ("pull", "prepare", "refresh") and phase in ("preparing", "copying", "syncing", "verifying"):
+                elif action in ("pull", "prepare", "refresh") and phase in ("preparing", "database", "copying", "syncing", "verifying"):
                     save(**result)
                     reply(**result)
                 elif action == "pull" and phase == "activate":
@@ -814,6 +900,13 @@ def panel(m):
         nonlocal answered
         if not answered:
             answered = True
+            if result.get("phase") == "prepared":
+                try:
+                    db = (cache_dir(m) / m.DB).lstat()
+                    if stat.S_ISREG(db.st_mode):
+                        result.update(database_bytes=db.st_size, database_at=int(db.st_mtime))
+                except FileNotFoundError:
+                    pass
             send(sys.stdout.buffer, **result)
 
     request = receive(sys.stdin.buffer)
@@ -822,7 +915,7 @@ def panel(m):
             report = json.loads(STATUS.read_text()) if STATUS.exists() else {"phase": "idle"}
             if report["phase"] == "idle" and (cache_dir(m) / "index.json").is_file():
                 report = {"phase": "prepared"}
-            if report["phase"] in ("offering", "preparing", "copying", "syncing", "verifying", "activating"):
+            if report["phase"] in ("offering", "preparing", "database", "copying", "syncing", "verifying", "activating"):
                 # If the helper died, let an administrator retry instead of polling forever.
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

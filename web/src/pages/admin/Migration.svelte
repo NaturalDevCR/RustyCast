@@ -18,7 +18,8 @@
   const intervals = [5, 15, 30, 60]
   const phase = $derived(status?.phase)
   const active = $derived(
-    phase === 'preparing' ||
+    phase === 'database' ||
+      phase === 'preparing' ||
       phase === 'copying' ||
       phase === 'syncing' ||
       phase === 'verifying' ||
@@ -102,13 +103,15 @@
     <section class="panel grid gap-3 p-5" aria-live="polite">
       <h2>
         {t(
-          phase === 'copying' || phase === 'preparing'
-            ? 'move.copying'
-            : phase === 'syncing'
-              ? 'move.syncing'
-              : phase === 'verifying'
-                ? 'move.verifying'
-                : 'move.activating',
+          phase === 'database'
+            ? 'move.database'
+            : phase === 'copying' || phase === 'preparing'
+              ? 'move.copying'
+              : phase === 'syncing'
+                ? 'move.syncing'
+                : phase === 'verifying'
+                  ? 'move.verifying'
+                  : 'move.activating',
         )}
       </h2>
       {#if status.bytes != null && status.total}
@@ -117,7 +120,7 @@
       {/if}
       <p>
         {t(
-          phase === 'preparing'
+          phase === 'preparing' || phase === 'database'
             ? 'move.live'
             : phase === 'copying'
               ? 'move.auto'
@@ -205,6 +208,16 @@
     {#if phase === 'prepared'}
       <section class="panel grid gap-3 p-5">
         <h2>{t('move.ready')}{status.bytes ? ' · ' + bytes(status.bytes) : ''}</h2>
+        {#if status.database_at && status.database_bytes}
+          <p class="hint">
+            {t('move.snapshot', {
+              size: bytes(status.database_bytes),
+              when: dateTime(status.database_at),
+            })}
+          </p>
+        {:else}
+          <p class="hint">{t('move.no_snapshot')}</p>
+        {/if}
         {#if !status.sync_peer}<p class="max-w-prose">{t('move.next')}</p>{/if}
         <button class="btn justify-self-start" disabled={busy} onclick={discard}>
           {t('move.discard')}

@@ -1,5 +1,6 @@
 """Exercise the Linux socket helper with two isolated data trees and a real TLS stream."""
 
+from contextlib import ExitStack, closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import ipaddress
@@ -288,6 +289,101 @@ class Transfer(unittest.TestCase):
         self.assertIsNone(t.pairing())
         t.tick(m)
         self.assertFalse(t.cache_dir(m).exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_live_database_includes_committed_wal_and_survives_failed_refresh(self):
+        self.pair_for_sync()
+        self.start_listener()
+        cached = t.cache_dir(m) / m.DB
+        self.assertEqual(cached.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(m.inventory(cached)["playlist_windows"], 2)
+        writer = sqlite3.connect(self.source / m.DB)
+        self.addCleanup(writer.close)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE station SET name='Night FM', settings=?",
+                       (json.dumps({"dsp_schedule": [{}, {}]}),))
+        writer.execute("INSERT INTO setting VALUES ('station_tag', '42')")
+        writer.execute("UPDATE playlist SET settings=?", (json.dumps({"windows": [{}]}),))
+        writer.commit()
+        for suffix in ("-wal", "-shm"):
+            sidecar = self.source / (m.DB + suffix)
+            self.assertGreater(sidecar.stat().st_size, 0)
+            if os.geteuid() == 0:
+                os.chown(sidecar, self.user.pw_uid, self.user.pw_gid)
+        writer.execute("UPDATE station SET name='Uncommitted'")
+        t.store_pair(t.pairing() | {"next_sync": 1})
+        t.tick(m)
+        self.assertNotIn("sync_error", t.pairing())
+        self.assertEqual(m.inventory(cached)["station_dsp_schedule"], 2)
+        self.assertEqual(m.inventory(cached)["playlist_windows"], 1)
+        with closing(sqlite3.connect(cached.as_uri() + "?immutable=1", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT name FROM station").fetchone(), ("Night FM",))
+            self.assertEqual(db.execute("SELECT value FROM setting WHERE key='station_tag'").fetchone(), ("42",))
+        writer.rollback()
+        self.assertFalse(Path(str(cached) + "-wal").exists())
+        good = cached.read_bytes()
+        previous = t.pairing()["last_sync"]
+        writer.execute("UPDATE station SET name='Morning FM'")
+        writer.commit()
+        with patch.object(m, "inventory", side_effect=ValueError("Bad snapshot")):
+            t.job(m, {"action": "refresh"}, lambda **r: None)
+        self.assertEqual(t.pairing()["sync_error"], "Bad snapshot")
+        self.assertEqual(t.pairing()["last_sync"], previous)
+        self.assertEqual(cached.read_bytes(), good)
+        t.job(m, {"action": "refresh"}, lambda **r: None)
+        self.assertNotIn("sync_error", t.pairing())
+        with closing(sqlite3.connect(cached.as_uri() + "?immutable=1", uri=True)) as db:
+            self.assertEqual(db.execute("SELECT name FROM station").fetchone(), ("Morning FM",))
+        self.assertFalse(self.actions)
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+        t.job(m, {"action": "discard"}, lambda **r: None)
+        self.assertFalse(cached.exists())
+
+    def test_database_reuses_equal_blocks_and_handles_resize(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new, target = (Path(tmp) / name for name in ("old", "new", "target"))
+            data = os.urandom((t.DB_BATCH + 2) * t.DB_BLOCK + 57)
+            old.write_bytes(data + b"truncated")
+            edited = bytes([data[0] ^ 1]) + data[1:]
+            new.write_bytes(edited)
+            with ExitStack() as stack:
+                left, right = socket.socketpair()
+                stack.enter_context(left)
+                stack.enter_context(right)
+                left.settimeout(5)
+                right.settimeout(5)
+                src = stack.enter_context(left.makefile("rwb"))
+                dst = stack.enter_context(right.makefile("rwb"))
+                out = io.BytesIO()
+                requests = []
+                original = t.send
+
+                def record(stream, **message):
+                    if "need" in message:
+                        requests.extend(message["need"])
+                    original(stream, **message)
+
+                with patch.object(t, "send", record):
+                    thread = threading.Thread(target=t.send_database, args=(src, new))
+                    thread.start()
+                    t.receive_database(dst, old, target, out)
+                    thread.join()
+            self.assertEqual(target.read_bytes(), edited)
+            self.assertEqual(len(requests), t.DB_BATCH + 3)
+            self.assertEqual(sum(requests), 1)
+            self.assertEqual(old.read_bytes(), data + b"truncated")
+
+    def test_database_rejects_bad_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wire = io.BytesIO()
+            t.send(wire, database_bytes=3)
+            t.send(wire, hashes=["x"])
+            wire.write(b"abc")
+            t.send(wire, sha256="wrong")
+            wire.seek(0)
+            with patch.object(t, "send"), self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                t.receive_database(wire, Path(tmp) / "missing", Path(tmp) / "stage", io.BytesIO())
 
     def assert_source_actions(self, expected):
         for _ in range(100):

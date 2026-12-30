@@ -148,7 +148,7 @@ def files(roots, live=False):
         yield from entries(folder, prefix, live)
 
 
-def inventory(database, media):
+def inventory(database, media=None):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         require(db.execute("PRAGMA integrity_check").fetchone() == ("ok",),
                 "SQLite integrity check failed")
@@ -160,6 +160,9 @@ def inventory(database, media):
         for table, key in (("station", "dsp_schedule"), ("playlist", "windows"), ("clockwheel", "windows")):
             counts[table + "_" + key] = sum(len(json.loads(value).get(key, []))
                                               for value, in db.execute(f"SELECT settings FROM {table}"))
+        # Only the locked final archive has a matching point-in-time file list.
+        if media is None:
+            return counts
         tracks = db.execute("SELECT path FROM track WHERE trashed_at IS NULL AND missing_since IS NULL")
         for (name,) in tracks:
             require(not Path(name).is_absolute() and ".." not in Path(name).parts
@@ -193,15 +196,28 @@ class Writer:
         self.stream.write(block)
 
 
-def pack(output, roots, changes, snapshot, reference=None):
-    # SQLite backup includes committed WAL pages. Only the resulting single file travels.
-    with closing(sqlite3.connect((DATA / DB).as_uri() + "?mode=ro", uri=True)) as src, \
+def snapshot_database(snapshot):
+    # Hold a single SQLite read view during backup only. Committed WAL changes are
+    # included, and the read transaction ends before any network transfer.
+    path = DATA / DB
+    require(not path.is_symlink() and path.is_file(), "Invalid database path")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as src, \
             closing(sqlite3.connect(snapshot)) as dst:
-        src.backup(dst)
+        src.execute("BEGIN")
+        src.execute("SELECT value FROM setting WHERE key='server_id'").fetchone()
+        src.backup(dst, pages=256)
+        src.rollback()
         dst.execute("PRAGMA journal_mode=DELETE")
+
+
+def pack(output, roots, changes, snapshot, reference=None, send_db=None):
+    snapshot_database(snapshot)
     media = roots[-1][0] if len(roots) > 1 else media_path(config(DATA) | changes)
     meta = {"format": 1, "machine": platform.machine(), "changes": changes,
             "counts": inventory(snapshot, media)}
+    # Panel transfers synchronize SQLite separately. CLI archives remain self-contained.
+    if send_db:
+        send_db(snapshot)
     raw = json.dumps(meta).encode()
     writer = Writer(output)
     with tarfile.open(fileobj=writer, mode="w|", dereference=True,
@@ -209,7 +225,8 @@ def pack(output, roots, changes, snapshot, reference=None):
         info = tarfile.TarInfo("migration.json")
         info.size = len(raw)
         tar.addfile(info, io.BytesIO(raw))
-        tar.add(snapshot, "data/" + DB)
+        if not send_db:
+            tar.add(snapshot, "data/" + DB)
         for path, rel in files(roots):
             before = path.stat()
             key = reference(rel, before) if reference else None
@@ -288,7 +305,7 @@ def unpack(args, stage, user):
         extract(source, stage, user, args.listen)
 
 
-def extract(source, stage, user, listen, limit=None, reuse=None):
+def extract(source, stage, user, listen, limit=None, reuse=None, synced_db=False):
     with tarfile.open(fileobj=source, mode="r|", bufsize=1024**2) as tar:
         header = tar.next()
         require(header and header.name == "migration.json" and header.isfile()
@@ -297,7 +314,7 @@ def extract(source, stage, user, listen, limit=None, reuse=None):
         require(meta["format"] == 1 and meta["machine"] == platform.machine(),
                 "Unsupported archive format or different CPU architecture")
         log(f"Exported SQLite counts: {meta['counts']}")
-        seen = set()
+        seen = {Path(DB)} if synced_db else set()
         size = 0
         while (entry := tar.next()) is not None:
             rel = Path(entry.name).relative_to("data")

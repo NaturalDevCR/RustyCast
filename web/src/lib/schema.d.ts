@@ -4089,6 +4089,16 @@ export interface components {
             bytes: number | null;
             /** @default null */
             code: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            database_at: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            database_bytes: number | null;
             /** @default null */
             error: string | null;
             /**

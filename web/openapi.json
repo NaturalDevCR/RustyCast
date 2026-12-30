@@ -10353,6 +10353,23 @@
             ],
             "default": null
           },
+          "database_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "database_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null,
+            "minimum": 0
+          },
           "error": {
             "type": [
               "string",

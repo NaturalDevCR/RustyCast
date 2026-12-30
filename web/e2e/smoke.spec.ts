@@ -70,6 +70,8 @@ test('migration previews both admin login methods before replacement', async () 
           sync_source: false,
           minutes: body.minutes ?? 0,
           last_sync: 100,
+          database_bytes: 64000,
+          database_at: 99,
           next_sync: 200,
         },
       })
@@ -94,12 +96,13 @@ test('migration previews both admin login methods before replacement', async () 
     await button('Check connection and space').click()
     await expect(page.getByText(/There is enough space/)).toBeVisible()
     if (method === 'key') {
-      await expect(page.getByLabel('Update prepared files')).toHaveValue('15')
-      await page.getByLabel('Update prepared files').selectOption('30')
+      await expect(page.getByLabel('Update files and database')).toHaveValue('15')
+      await page.getByLabel('Update files and database').selectOption('30')
       await button('Prepare copy').click()
       await expect(page.getByText(/The source is still broadcasting/)).toBeVisible()
-      await expect(page.getByLabel('Update prepared files')).toHaveValue('30')
-      await page.getByLabel('Update prepared files').selectOption('0')
+      await expect(page.getByText(/Verified database · 64 KB/)).toBeVisible()
+      await expect(page.getByLabel('Update files and database')).toHaveValue('30')
+      await page.getByLabel('Update files and database').selectOption('0')
       await expect(
         page.getByText('Paused', { exact: true }).filter({ visible: true }),
       ).toBeVisible()

@@ -58,6 +58,8 @@ struct MigrationStatus {
     last_sync: Option<i64>,
     next_sync: Option<i64>,
     sync_error: Option<String>,
+    database_bytes: Option<u64>,
+    database_at: Option<i64>,
 }
 
 #[cfg(unix)]
