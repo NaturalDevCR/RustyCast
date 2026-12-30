@@ -430,3 +430,50 @@ fn settings_from_before_dynamics_still_load() {
     }
     assert_eq!(serde_json::from_value::<DspSettings>(json).unwrap(), DspSettings::default());
 }
+
+#[test]
+fn live_analyzers_measure_independent_stages_and_stereo_phase() {
+    let peak = |v: &[f32]| v.iter().copied().fold(-100.0, f32::max);
+    let mut settings = flat();
+    settings.agc.enabled = true;
+    settings.agc.speed_db_per_sec = 12.0;
+    settings.agc.target_lufs = -14.0;
+    settings.eq.enabled = true;
+    (settings.eq.bands[5].freq, settings.eq.bands[5].gain_db) = (1000., -6.);
+    settings.multiband.enabled = true;
+    for band in &mut settings.multiband.bands {
+        band.ratio = 1.0;
+        band.makeup_db = 3.0;
+    }
+    settings.limiter.drive_db = 4.;
+    let mut chain = Chain::new(settings);
+    chain.analyze(true);
+    let mut signal = sine(1000., 0.05, 2.);
+    let mut reference = signal.clone();
+    Chain::new(*chain.settings()).process(&mut reference);
+    chain.process(&mut signal);
+    assert_eq!(signal, reference);
+    let s = chain.spectrum().unwrap();
+    assert_close(peak(&s.agc_input), -26., 0.3, "before automatic gain");
+    assert!(peak(&s.input) > peak(&s.agc_input) + 2.);
+    assert_close(peak(&s.eq_output) - peak(&s.input), -6., 0.3, "after EQ");
+    assert_close(peak(&s.multiband_output) - peak(&s.eq_output), 3., 0.3, "compressor makeup");
+    assert_close(peak(&s.output) - peak(&s.limiter_input), 4., 0.3, "limiter drive");
+    assert_close(s.correlation.unwrap(), 1., 0.001, "mono");
+    assert_close(peak(&s.mid), peak(&s.limiter_input), 0.1, "mid");
+    assert!(peak(&s.side) < -90.);
+    let mut anti = sine(500., 0.1, 1.);
+    for pair in anti.chunks_exact_mut(2) {
+        pair[1] = -pair[0];
+    }
+    let mut chain = Chain::new(flat());
+    chain.analyze(true);
+    assert_eq!(chain.spectrum().unwrap().correlation, None);
+    chain.process(&mut anti);
+    let s = chain.spectrum().unwrap();
+    assert_close(s.correlation.unwrap(), -1., 0.001, "inverted channel");
+    assert_close(peak(&s.side), -20., 0.3, "side");
+    assert!(peak(&s.mid) < -90.);
+    chain.analyze(false);
+    assert!(chain.spectrum().is_none());
+}

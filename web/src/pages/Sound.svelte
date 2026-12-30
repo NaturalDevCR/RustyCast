@@ -13,6 +13,7 @@
   import EqGraph from '../ui/EqGraph.svelte'
   import Field from '../ui/Field.svelte'
   import Meter from '../ui/Meter.svelte'
+  import StageSpectrum, { bandColors, frequencyLabel } from '../ui/StageSpectrum.svelte'
   import Slider from '../ui/Slider.svelte'
 
   let { id }: { id: number } = $props()
@@ -44,7 +45,9 @@
       if (p === params) take(sound)
     })
   })
-  $effect(() => live.meter(id))
+  const spectrum = $derived(analyzer ? live.spectrum : null)
+  const correlation = $derived(spectrum?.correlation)
+  $effect(() => live.meter(id, analyzer))
   onDestroy(() => live.meter(null))
 
   // Keep saves and preset choices ordered with previews. Coalesce slider events while
@@ -226,7 +229,7 @@
       bind:selected
       disabled={locked}
       onchange={changed}
-      spectrum={analyzer ? live.spectrum : null}
+      {spectrum}
       change={m?.eq_change_db}
     />
     {#if d.eq.bands[selected]}
@@ -372,9 +375,9 @@
     </div>
   </section>
 
-  <div class="grid items-start gap-5 lg:grid-cols-2 {d.bypass ? 'opacity-60' : ''}">
-    <section class="panel grid gap-3 p-4">
-      <div class="flex items-center justify-between">
+  <div class="grid gap-5 xl:grid-cols-2">
+    <section class="processor panel" style="--tone:#46e2be">
+      <div class="processor-head">
         <h2>{t('sound.agc')}</h2>
         <Check
           label={t('enabled')}
@@ -383,63 +386,92 @@
           onchange={changed}
         />
       </div>
+      {#if analyzer}
+        <StageSpectrum stage="agc" {spectrum} bypass={d.bypass || !d.agc.enabled} />
+      {/if}
+      <Meter
+        label={t('sound.agc_gain')}
+        value={m?.agc_gain_db}
+        min={-24}
+        max={24}
+        from={0}
+        mark={0}
+      />
+      <div class="grid gap-x-5 gap-y-2 sm:grid-cols-2">
+        <div class="sm:col-span-2">
+          <Slider
+            label={t('sound.target')}
+            bind:value={d.agc.target_lufs}
+            min={-40}
+            max={-8}
+            step={0.5}
+            unit="LUFS"
+            disabled={locked}
+            onchange={changed}
+          />
+        </div>
+        <Slider
+          label={t('sound.boost')}
+          bind:value={d.agc.max_boost_db}
+          min={0}
+          max={24}
+          step={0.5}
+          unit="dB"
+          disabled={locked}
+          onchange={changed}
+        />
+        <Slider
+          label={t('sound.cut')}
+          bind:value={d.agc.max_cut_db}
+          min={0}
+          max={24}
+          step={0.5}
+          unit="dB"
+          disabled={locked}
+          onchange={changed}
+        />
+        <Slider
+          label={t('sound.speed')}
+          bind:value={d.agc.speed_db_per_sec}
+          min={0.1}
+          max={12}
+          step={0.1}
+          unit="dB/s"
+          log
+          disabled={locked}
+          onchange={changed}
+        />
+        <Slider
+          label={t('sound.gate')}
+          bind:value={d.agc.gate_lufs}
+          min={-70}
+          max={-20}
+          step={1}
+          unit="LUFS"
+          disabled={locked}
+          onchange={changed}
+        />
+      </div>
       <p class="hint">{t('sound.agc_hint')}</p>
-      <Slider
-        label={t('sound.target')}
-        bind:value={d.agc.target_lufs}
-        min={-40}
-        max={-8}
-        step={0.5}
-        unit="LUFS"
-        disabled={locked}
-        onchange={changed}
-      />
-      <Slider
-        label={t('sound.boost')}
-        bind:value={d.agc.max_boost_db}
-        min={0}
-        max={24}
-        step={0.5}
-        unit="dB"
-        disabled={locked}
-        onchange={changed}
-      />
-      <Slider
-        label={t('sound.cut')}
-        bind:value={d.agc.max_cut_db}
-        min={0}
-        max={24}
-        step={0.5}
-        unit="dB"
-        disabled={locked}
-        onchange={changed}
-      />
-      <Slider
-        label={t('sound.speed')}
-        bind:value={d.agc.speed_db_per_sec}
-        min={0.1}
-        max={12}
-        step={0.1}
-        unit="dB/s"
-        log
-        disabled={locked}
-        onchange={changed}
-      />
-      <Slider
-        label={t('sound.gate')}
-        bind:value={d.agc.gate_lufs}
-        min={-70}
-        max={-20}
-        step={1}
-        unit="LUFS"
-        disabled={locked}
-        onchange={changed}
-      />
     </section>
-
-    <div class="grid gap-5">
-      <section class="panel grid gap-3 p-4">
+    <section class="processor panel" style="--tone:#ff9569">
+      <div class="processor-head">
         <h2>{t('sound.limiter')}</h2>
+        <span class="inline-flex items-center gap-1.5 text-xs text-good">
+          <span class="size-1.5 rounded-full bg-good"></span>{t('sound.protected')}
+        </span>
+      </div>
+      {#if analyzer}
+        <StageSpectrum stage="limiter" {spectrum} />
+      {/if}
+      <Meter
+        label={t('sound.reduction')}
+        value={m ? -Math.abs(m.limiter_reduction_db) : undefined}
+        min={-18}
+        max={0}
+        from={0}
+      />
+      <div class="grid gap-2">
         <Slider
           label={t('sound.drive')}
           bind:value={d.limiter.drive_db}
@@ -471,17 +503,56 @@
           disabled={locked}
           onchange={changed}
         />
-      </section>
-      <section class="panel grid gap-3 p-4">
-        <div class="flex items-center justify-between">
-          <h2>{t('sound.stereo')}</h2>
-          <Check
-            label={t('enabled')}
-            bind:checked={d.stereo.enabled}
-            disabled={locked}
-            onchange={changed}
-          />
-        </div>
+      </div>
+      <Meter
+        label={t('sound.peak_out')}
+        value={m?.output_peak_db}
+        min={-60}
+        max={0}
+        unit="dBFS"
+        hot={-0.1}
+      />
+    </section>
+  </div>
+
+  <section class="processor panel" style="--tone:#80c5ff">
+    <div class="processor-head">
+      <h2>{t('sound.stereo')}</h2>
+      <Check
+        label={t('enabled')}
+        bind:checked={d.stereo.enabled}
+        disabled={locked}
+        onchange={changed}
+      />
+    </div>
+    <div class="grid items-center gap-5 {analyzer ? 'lg:grid-cols-[1.5fr_1fr]' : ''}">
+      {#if analyzer}
+        <StageSpectrum
+          stage="stereo"
+          {spectrum}
+          mono={d.stereo.enabled && !d.bypass ? d.stereo.mono_below_hz : 0}
+          bypass={d.bypass || !d.stereo.enabled}
+        />
+      {/if}
+      <div class="grid gap-3">
+        {#if analyzer}
+          <div>
+            <div class="flex items-center justify-between gap-2 text-sm">
+              <span class="text-soft">{t('sound.correlation')}</span>
+              <span class={['num', { 'text-bad': correlation != null && correlation < 0 }]}>
+                {correlation == null ? '–' : (correlation > 0 ? '+' : '') + correlation.toFixed(2)}
+              </span>
+            </div>
+            <div class="phase-track">
+              {#if correlation != null}
+                <span style:left="{(correlation + 1) * 50}%"></span>
+              {/if}
+            </div>
+            <div class="num flex justify-between text-xs text-soft">
+              <span>−1</span><span>0</span><span>+1</span>
+            </div>
+          </div>
+        {/if}
         <Slider
           label={t('sound.width')}
           bind:value={d.stereo.width}
@@ -501,12 +572,12 @@
           disabled={locked}
           onchange={changed}
         />
-      </section>
+      </div>
     </div>
-  </div>
+  </section>
 
-  <section class="panel grid gap-4 p-4 {d.bypass ? 'opacity-60' : ''}">
-    <div class="flex items-center justify-between">
+  <section class="processor panel">
+    <div class="processor-head">
       <h2>{t('sound.multiband')}</h2>
       <Check
         label={t('enabled')}
@@ -515,13 +586,30 @@
         onchange={changed}
       />
     </div>
-    <div class="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
+    {#if analyzer}
+      <StageSpectrum
+        stage="multiband"
+        {spectrum}
+        crossovers={d.multiband.crossovers}
+        bypass={d.bypass || !d.multiband.enabled}
+      />
+    {/if}
+    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {#each d.multiband.bands as b, i (i)}
-        <div class="grid content-start gap-2">
-          <h3>{t(`sound.${BANDS[i]!}`)}</h3>
+        <div class="band grid min-w-0 content-start gap-2" style:--tone={bandColors[i]}>
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <h3>{t(`sound.${BANDS[i]!}`)}</h3>
+            <span class="num text-xs text-soft">
+              {frequencyLabel(d.multiband.crossovers[i - 1] ?? 20)}–{frequencyLabel(
+                d.multiband.crossovers[i] ?? 20000,
+              )} Hz
+            </span>
+          </div>
           <Meter
             label={t('sound.reduction')}
-            value={m && d.multiband.enabled ? -Math.abs(m.band_reduction_db[i] ?? 0) : undefined}
+            value={m && d.multiband.enabled && !d.bypass
+              ? -Math.abs(m.band_reduction_db[i] ?? 0)
+              : undefined}
             min={-18}
             max={0}
             from={0}
@@ -608,3 +696,69 @@
     </form>
   </Dialog>
 {/if}
+
+<style>
+  .processor {
+    --tone: #cea4ff;
+    display: grid;
+    min-width: 0;
+    gap: 1rem;
+    padding: 1rem;
+    align-content: start;
+  }
+  .processor-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem;
+    align-items: center;
+    min-height: 2.5rem;
+  }
+  .processor-head h2,
+  .band h3 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .processor-head h2::before,
+  .band h3::before {
+    content: '';
+    width: 4px;
+    height: 1em;
+    background: var(--signal);
+    border-radius: 4px;
+  }
+  .processor,
+  .band {
+    --signal: color-mix(in srgb, var(--tone) 75%, var(--ink));
+    --slider-color: var(--signal);
+  }
+  .band {
+    border: 1px solid var(--line);
+    border-top: 2px solid var(--signal);
+    border-radius: 10px;
+    padding: 12px;
+    background: linear-gradient(color-mix(in srgb, var(--tone) 5%, transparent), transparent 42%);
+  }
+  .processor :global(.bg-accent) {
+    background: var(--signal);
+  }
+  .phase-track {
+    position: relative;
+    margin: 9px 3px 6px;
+    height: 5px;
+    background: linear-gradient(90deg, var(--bad), var(--line) 50%, var(--good));
+    border-radius: 4px;
+  }
+  .phase-track span {
+    position: absolute;
+    top: 50%;
+    width: 5px;
+    height: 15px;
+    transform: translate(-50%, -50%);
+    background: var(--ink);
+    box-shadow: 0 0 0 1px var(--panel);
+    border-radius: 3px;
+    transition: left 80ms linear;
+  }
+</style>

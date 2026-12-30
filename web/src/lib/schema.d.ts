@@ -5297,10 +5297,25 @@ export interface components {
         };
         /** @description Levels in dB. A sine wave at full scale reaches 0. */
         Spectrum: {
-            /** @description Before the equalizer. */
+            /** @description After the high-pass filter, before automatic level control. */
+            agc_input: number[];
+            /**
+             * Format: float
+             * @description L/R normalized cross-correlation over the FFT window. Undefined in silence.
+             */
+            correlation?: number | null;
+            /** @description Before and after the multiband compressor. */
+            eq_output: number[];
+            /** @description After automatic level control, before the equalizer. */
             input: number[];
+            /** @description After stereo processing and the global bypass mix, before the limiter. */
+            limiter_input: number[];
+            /** @description Mid and side spectra at the limiter input, with 0.5 channel normalization. */
+            mid: number[];
+            multiband_output: number[];
             /** @description What listeners hear. */
             output: number[];
+            side: number[];
         };
         SplitChange: {
             options?: components["schemas"]["SplitOptions"] | null;

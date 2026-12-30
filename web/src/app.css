@@ -340,7 +340,7 @@
     border-radius: 2px;
     background: linear-gradient(
       to right,
-      var(--ink) var(--fill, 0%),
+      var(--slider-color, var(--ink)) var(--fill, 0%),
       color-mix(in oklab, var(--ink) 18%, transparent) var(--fill, 0%)
     );
   }
@@ -352,7 +352,7 @@
   input[type='range']::-moz-range-progress {
     height: 4px;
     border-radius: 2px;
-    background: var(--ink);
+    background: var(--slider-color, var(--ink));
   }
   input[type='range']::-webkit-slider-thumb {
     appearance: none;
@@ -360,14 +360,14 @@
     height: 14px;
     margin-top: -5px;
     border-radius: 50%;
-    background: var(--ink);
+    background: var(--slider-color, var(--ink));
   }
   input[type='range']::-moz-range-thumb {
     width: 14px;
     height: 14px;
     border: 0;
     border-radius: 50%;
-    background: var(--ink);
+    background: var(--slider-color, var(--ink));
   }
   input[type='range']:disabled {
     opacity: 0.5;

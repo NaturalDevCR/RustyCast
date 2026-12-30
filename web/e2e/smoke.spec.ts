@@ -950,6 +950,26 @@ test('the sound changes at once and is saved on request', async () => {
   ).toBeVisible()
 })
 
+test('live spectra follow the station and can be switched off together', async () => {
+  const spectra = page.getByRole('img', { name: / · Spectrum$/ })
+  await expect(spectra).toHaveCount(4)
+  for (const processor of ['Automatic level', 'Limiter', 'Stereo image', 'Multiband compressor']) {
+    const view = page.getByRole('img', { name: processor + ' · Spectrum' })
+    await view.scrollIntoViewIfNeeded()
+    await expect(view.getByText('Waiting for audio')).toHaveCount(0)
+    await expect
+      .poll(() => view.locator('canvas').evaluate((c: HTMLCanvasElement) => c.width))
+      .toBeGreaterThan(150)
+  }
+  const toggle = page.getByRole('checkbox', { name: 'Spectrum' })
+  await toggle.uncheck()
+  await expect(spectra).toHaveCount(0)
+  await toggle.check()
+  await expect(spectra).toHaveCount(4)
+  await expect(page.getByText('Waiting for audio')).toHaveCount(0)
+  await expect(page.getByText('not saved')).toHaveCount(0)
+})
+
 test('bands of the equalizer can be dynamic, and a playlist has its own sound', async () => {
   await expect(page.getByText('Before the equalizer')).toBeVisible()
   await page.getByRole('slider', { name: 'Band 4', exact: true }).focus()

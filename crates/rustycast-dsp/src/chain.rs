@@ -106,12 +106,21 @@ impl Chain {
         dry.copy_from_slice(audio);
 
         self.high_pass.process(audio);
+        if let Some(analyzer) = &mut self.analyzer {
+            analyzer.agc_input.add(audio);
+        }
         self.agc.process(audio);
         let mut before = [0.0f32; CHUNK];
         let before = &mut before[..audio.len()];
         before.copy_from_slice(audio);
         self.eq.process(audio, before);
+        if let Some(analyzer) = &mut self.analyzer {
+            analyzer.eq_output.add(audio);
+        }
         self.multiband.process(audio);
+        if let Some(analyzer) = &mut self.analyzer {
+            analyzer.multiband_output.add(audio);
+        }
         self.stereo.process(audio);
 
         if !self.wet.is_settled_at(1.0) {
@@ -123,11 +132,15 @@ impl Chain {
             }
         }
 
+        if let Some(analyzer) = &mut self.analyzer {
+            analyzer.limiter_input.add(audio);
+        }
         self.limiter.process(audio);
         self.output_peak = self.output_peak.max(peak(audio));
         self.loudness.add(audio);
         if let Some(analyzer) = &mut self.analyzer {
-            analyzer.add(before, audio);
+            analyzer.input.add(before);
+            analyzer.output.add(audio);
         }
     }
 
@@ -138,7 +151,7 @@ impl Chain {
         }
     }
 
-    /// Spectrum of the last moments, before the equalizer and after everything.
+    /// Spectra from the same time window at each stage of the chain.
     pub fn spectrum(&mut self) -> Option<Spectrum> {
         self.analyzer.as_mut().map(|a| a.spectrum())
     }
