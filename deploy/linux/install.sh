@@ -83,7 +83,7 @@ install_migrator() {
         if [ -f "$1/rustycast-sync.service" ]; then
           systemctl enable --quiet rustycast-sync.service
           if [ -f /var/lib/.rustycast-sync.json ]; then
-            systemctl start rustycast-sync.service
+            systemctl restart rustycast-sync.service
           fi
         fi
       else
@@ -164,6 +164,7 @@ first_install() { # new directory
 }
 
 main() {
+  action=install
   file=
   version=
   while [ $# -gt 0 ]; do
@@ -173,9 +174,11 @@ main() {
         file=$2
         shift
         ;;
-      --uninstall) action=uninstall ;;
+      --migration-only|--uninstall)
+        [ "$action" = install ] || fail "choose only one installer action"
+        action=${1#--} ;;
       -h | --help)
-        say "Usage: $0 [--file FILE | --uninstall | VERSION]"
+        say "Usage: $0 [--migration-only] [--file FILE | VERSION] or --uninstall"
         exit
         ;;
       v[0-9]*) version=$1 ;;
@@ -217,6 +220,20 @@ main() {
   "$TMP/new/rustycast" --version >/dev/null ||
     fail "this version does not run here. Debian 12, Ubuntu 24.04, or newer is needed"
 
+  if [ "$action" = migration-only ]; then
+    [ -x "$BIN" ] && [ -e "$UNIT" ] && [ -f "$TMP/new/transfer.py" ] ||
+      fail "an existing systemd installation and a migration package are required"
+    installed=$("$BIN" --version)
+    package=$("$TMP/new/rustycast" --version)
+    printf '%s\n' 'rustycast 0.19.0' "$installed" "$package" | sort -V -C ||
+      fail "the migration helper needs RustyCast 0.19 or later and a matching or newer package"
+    if [ ! -x /usr/bin/openssl ] || ! /usr/bin/python3 -I -c 'import tomllib, ssl, sqlite3'; then
+      fail "install Python 3.11+ and OpenSSL first"
+    fi
+    install_migrator "$TMP/new"
+    say "Migration helper updated. The radio service was not restarted."
+    return
+  fi
   if [ -x "$BIN" ] && [ -e "$UNIT" ]; then update "$TMP/new"; else first_install "$TMP/new"; fi
 }
 

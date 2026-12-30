@@ -40,6 +40,7 @@ TTL = 600
 PAIR = Path("/var/lib/.rustycast-sync.json")
 LOCK = Path("/run/rustycast-migrate.lock")
 INTERVALS = (0, 5, 15, 30, 60)
+ACTIVATIONS = ("activate", "activate_prepared")
 
 
 def pairing():
@@ -81,8 +82,8 @@ def public_status(report):
 
 
 def listen_sync(m, control, changes, pair):
-    # This process has dropped privileges. It cannot handle a cutover, even if a
-    # caller with the recurring token asks for one. Ordinary offers use another token.
+    # The recurring grant is read-only. Only the destination administrator can
+    # replace its own data. No network message controls the source radio.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     with tempfile.TemporaryDirectory() as folder:
         pem = Path(folder) / "sync.pem"
@@ -116,11 +117,14 @@ def listen_sync(m, control, changes, pair):
                         conn.settimeout(600)
                         media = m.media_path(m.config(m.DATA) | changes)
                         roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
-                        send(wire, machine=platform.machine(), protocol=PROTOCOL)
-                        _, files = live_list(m, roots, wire)
+                        send(wire, machine=platform.machine(), protocol=PROTOCOL, live_snapshot=True)
+                        server, files = live_list(m, roots, wire)
                         if receive(wire).get("ready") is not True:
                             continue
                         send_live(wire, files)
+                        if req.get("live_snapshot") is True:
+                            send_snapshot(m, wire, control, changes, server, files)
+                            return
                         live_database(m, wire)
                         if receive(wire).get("copied") is True:
                             send(wire, prepared=True)
@@ -381,8 +385,7 @@ def file_key(server, rel, st):
 
 
 def live_list(m, roots, wire):
-    # Metadata only. Files created, removed or replaced during this walk are reconciled
-    # by the authoritative walk under the source lock, after the live pass.
+    # A second walk during activation reconciles changes made during this live pass.
     db = m.DATA / m.DB
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         server = conn.execute("SELECT value FROM setting WHERE key='server_id'").fetchone()[0]
@@ -521,6 +524,32 @@ def receive_live(wire, cache, files, ready, control, total, phase):
     return sum(files[k] for k in ready)
 
 
+def send_snapshot(m, wire, control, changes, server, files):
+    """Export a fresh SQLite read view and file manifest without stopping the radio."""
+    check(receive(wire).get("copied") is True, "Live copy interrupted")
+
+    def reference(rel, st):
+        key = file_key(server, rel, st)
+        return key if key in files else None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        changes = changes.copy()
+        media = m.media_path(m.config(m.DATA) | changes)
+        roots = m.sources(changes, media if not media.is_relative_to(m.DATA) else None)
+        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB, reference,
+                        send_db=lambda path: send_database(wire, path))
+        wire.write(bytes(4))
+        send(wire, sha256=digest)
+        check(receive(wire).get("verified") is True, "Destination did not verify")
+        send(control, phase="revoked")
+        check(receive(control).get("revoked"), "Could not revoke access")
+        try:
+            send(wire, activate=True)
+        except OSError:
+            # The grant is gone. Exit the listener even if the final acknowledgement is lost.
+            return
+
+
 def offer(m, control, changes):
     media = m.media_path(m.config(m.DATA) | changes)
     roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
@@ -554,51 +583,32 @@ def offer(m, control, changes):
                     conn.settimeout(600)
                     if req.get("protocol") != PROTOCOL:
                         continue
-                    send(wire, machine=platform.machine(), protocol=PROTOCOL)
+                    send(wire, machine=platform.machine(), protocol=PROTOCOL, live_snapshot=True)
                     server, files = live_list(m, roots, wire)
-                    if req.get("action") not in ("prepare", "pull") or receive(wire).get("ready") is not True:
+                    if req.get("action") != "prepare" or receive(wire).get("ready") is not True:
                         continue
                     listener.close()
                     send_live(wire, files)
-                    if req["action"] == "prepare":
-                        live_database(m, wire)
-                    check(receive(wire).get("copied") is True, "Live copy interrupted")
-                    if req["action"] == "prepare":
-                        if req.get("recurring") is True:
-                            token = secrets.token_hex(24)
-                            send(control, phase="grant", address=ip, secret=token, pem=pem)
-                            check(receive(control).get("granted"), "Cannot enable synchronization")
-                            send(wire, prepared=True, token=token)
-                        else:
-                            send(wire, prepared=True)
-                        send(control, phase="released")
+                    if req.get("live_snapshot") is True:
+                        send_snapshot(m, wire, control, changes, server, files)
                         return
-
-                    def reference(rel, st):
-                        key = file_key(server, rel, st)
-                        return key if key in files else None
-
-                    send(control, phase="stop")
-                    check(receive(control).get("stopped"), "Cannot stop source")
-                    with (m.DATA / "lock").open("a") as lock, tempfile.TemporaryDirectory() as tmp:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        media = m.media_path(m.config(m.DATA) | changes)
-                        roots = m.sources(changes, media if not media.is_relative_to(m.DATA) else None)
-                        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB, reference,
-                                        send_db=lambda path: send_database(wire, path))
-                        wire.write(bytes(4))
-                        send(wire, sha256=digest)
-                        check(receive(wire).get("verified") is True, "Destination did not verify")
-                        # Commit to leaving the source off before allowing activation on the VM.
-                        send(control, phase="commit")
-                        check(receive(control).get("committed"), "Cutover failed")
-                        send(wire, activate=True)
+                    live_database(m, wire)
+                    check(receive(wire).get("copied") is True, "Live copy interrupted")
+                    if req.get("recurring") is True:
+                        token = secrets.token_hex(24)
+                        send(control, phase="grant", address=ip, secret=token, pem=pem)
+                        check(receive(control).get("granted"), "Cannot enable synchronization")
+                        send(wire, prepared=True, token=token)
+                    else:
+                        send(wire, prepared=True)
+                    send(control, phase="released")
                     return
         send(control, phase="expired")
 
 
 def incoming(m, control, request, stage, user):
-    copy = request["action"] in ("prepare", "pull", "refresh", "unpair")
+    activating = request["action"] in ACTIVATIONS
+    copy = activating or request["action"] in ("prepare", "refresh", "unpair")
     if copy or request["method"] == "code":
         ip = address(request["address"])
         code = request["code" if copy else "credential"]
@@ -615,7 +625,11 @@ def incoming(m, control, request, stage, user):
               "Pairing certificate mismatch")
         with conn.makefile("rwb") as wire:
             recurring = request["action"] == "prepare" and bool(request.get("minutes"))
-            send(wire, secret=secret, action=request["action"], protocol=PROTOCOL, recurring=recurring)
+            # Never send the legacy "pull" command, even to a 0.19.0 source.
+            action = {"activate": "prepare", "activate_prepared": "refresh"}.get(
+                request["action"], request["action"])
+            send(wire, secret=secret, action=action, protocol=PROTOCOL, recurring=recurring,
+                 live_snapshot=activating)
             if request["action"] == "unpair":
                 check(receive(wire).get("revoked") is True, "Source did not confirm revocation")
                 send(control, phase="revoked")
@@ -624,6 +638,9 @@ def incoming(m, control, request, stage, user):
             info = receive(wire)
             check(info["machine"] == platform.machine() and info["protocol"] == PROTOCOL,
                   "Incompatible source")
+            if activating:
+                check(info.get("live_snapshot") is True,
+                      "Update the source migration helper and restart rustycast-sync.service")
             cache = cache_dir(m)
             total, files, ready = compare(wire, cache)
             free = shutil.disk_usage(m.DATA.parent).free
@@ -634,7 +651,7 @@ def incoming(m, control, request, stage, user):
                 send(control, phase="preview", total=total, bytes=reusable, address=ip, code=code)
                 return
             listen = m.config(m.DATA).get("listen", "0.0.0.0:8000")
-            phase = "copying" if request["action"] == "pull" else "preparing"
+            phase = "copying" if activating else "preparing"
             send(control, phase=phase, bytes=0, total=total)
             send(wire, ready=True)
             cached = receive_live(wire, cache, files, ready, control, total, phase)
@@ -673,7 +690,7 @@ def incoming(m, control, request, stage, user):
             send(control, phase="verifying")
             data.verify()
             send(wire, verified=True)
-            check(receive(wire).get("activate") is True, "Source did not complete cutover")
+            check(receive(wire).get("activate") is True, "Source did not confirm the snapshot")
             send(control, phase="activate")
 
 
@@ -722,7 +739,6 @@ def supervise(m, request, user, changes, root, reply):
         finally:
             os._exit(0)
     child.close()
-    restart = False
     try:
         with parent, parent.makefile("rwb") as control:
             while True:
@@ -741,15 +757,10 @@ def supervise(m, request, user, changes, root, reply):
                     elif phase in ("expired", "released"):
                         save(phase="idle")
                         return
-                    elif phase == "stop":
-                        restart = True
-                        m.service("stop")
-                        send(control, stopped=True)
-                    elif phase == "commit" and restart:
+                    elif phase == "revoked":
                         PAIR.unlink(missing_ok=True)
-                        save(phase="exported")
-                        restart = False
-                        send(control, committed=True)
+                        save(phase="idle")
+                        send(control, revoked=True)
                         return
                     else:
                         raise ValueError("Invalid export state")
@@ -771,19 +782,15 @@ def supervise(m, request, user, changes, root, reply):
                 elif action in ("prepare", "refresh") and phase == "prepared":
                     save(**result)
                     return
-                elif action in ("pull", "prepare", "refresh") and phase in ("preparing", "database", "copying", "syncing", "verifying"):
+                elif action in (*ACTIVATIONS, "prepare", "refresh") and phase in ("preparing", "database", "copying", "syncing", "verifying"):
                     save(**result)
                     reply(**result)
-                elif action == "pull" and phase == "activate":
+                elif action in ACTIVATIONS and phase == "activate":
                     return
                 else:
                     raise ValueError("Invalid migration state")
     finally:
-        try:
-            os.waitpid(pid, 0)
-        finally:
-            if restart:
-                m.service("start")
+        os.waitpid(pid, 0)
 
 
 def disconnect(m, pair):
@@ -835,7 +842,15 @@ def job(m, request, reply):
             if PAIR.exists():
                 sync_service("start")
         return
-    check(action in ("probe", "pull", "prepare"), "Unknown migration action")
+    if action == "activate_prepared":
+        check(pair and not pair["source"] and pair.get("protocol") == PROTOCOL,
+              "Prepare a recurring copy first")
+        cache = cache_dir(m)
+        check((cache / "index.json").is_file() and (cache / m.DB).is_file(),
+              "Prepare a verified copy first")
+        request = dict(action=action, address=request["address"], code=pair["code"],
+                       replace=request.get("replace"))
+    check(action in ("probe", "prepare", *ACTIVATIONS), "Unknown migration action")
     if pair:
         check(not pair["source"], "Revoke the current export first")
         if action != "probe":
@@ -855,15 +870,15 @@ def transfer_job(m, request, reply):
         check(not changes, "Remove destination service overrides first")
         m.check_mounts()
     root = None
-    if action == "pull":
+    if action in ACTIVATIONS:
         check(request.get("replace") is True, "Confirm replacement first")
-    if action in ("prepare", "pull", "refresh"):
+    if action in ("prepare", "refresh", *ACTIVATIONS):
         if not cache.exists():
             cache.mkdir(mode=0o700)
             os.chown(cache, user.pw_uid, user.pw_gid)
         check(not cache.is_symlink() and cache.is_dir() and cache.stat().st_uid == user.pw_uid
               and not cache.stat().st_mode & 0o077, "Unsafe migration cache")
-    if action == "pull":
+    if action in ACTIVATIONS:
         root = Path(tempfile.mkdtemp(dir=m.DATA.parent, prefix=m.PREFIX))
     try:
         supervise(m, request, user, changes, root, reply)
@@ -872,8 +887,7 @@ def transfer_job(m, request, reply):
             shutil.rmtree(root)
         raise
     if root:
-        # The source committed the handoff. Never run a scheduled copy against a
-        # replacement installation, even if its first health check fails.
+        # End scheduled reads before replacing the destination, even if startup fails.
         PAIR.unlink(missing_ok=True)
         root.chmod(0o700)
         previous = root / "data"
@@ -883,7 +897,7 @@ def transfer_job(m, request, reply):
         try:
             m.activate(previous)
         except Exception as error:
-            raise ValueError("Activation failed. Check the VM and source before restarting.") from error
+            raise ValueError("Activation failed. Check the VM. The source is still running.") from error
         save(phase="complete", rollback=rollback)
         # The active tree now owns the links. Keep potentially slow cleanup out of the outage.
         try:

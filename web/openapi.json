@@ -10241,6 +10241,28 @@
           {
             "type": "object",
             "required": [
+              "address",
+              "replace",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "activate_prepared"
+                ]
+              },
+              "address": {
+                "type": "string"
+              },
+              "replace": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "action"
             ],
             "properties": {

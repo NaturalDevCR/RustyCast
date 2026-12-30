@@ -119,6 +119,46 @@ test('migration previews both admin login methods before replacement', async () 
   await page.goto('/')
 })
 
+test('prepared migration needs confirmation but no new code and leaves the source on air', async () => {
+  const endpoint = '**/api/v1/migration'
+  const actions: string[] = []
+  await page.route(endpoint, async (route) => {
+    const body = route.request().postDataJSON()
+    actions.push(body.action)
+    if (body.action === 'status') {
+      await route.fulfill({
+        json: {
+          phase: 'prepared',
+          sync_peer: '10.5.0.151',
+          sync_source: false,
+          minutes: 5,
+          database_at: 100,
+          database_bytes: 64000,
+          bytes: 100000,
+        },
+      })
+    } else {
+      expect(body).toEqual({ action: 'activate_prepared', address: '10.5.0.151', replace: true })
+      await route.fulfill({ json: { phase: 'copying' } })
+    }
+  })
+  await page.goto('/admin/migration')
+  const activate = button('Synchronize and activate')
+  await expect(activate).toBeVisible({ timeout: 3000 })
+  await activate.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('10.5.0.151')
+  await expect(dialog).toContainText('keep broadcasting')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(actions).toEqual(['status'])
+  await activate.click()
+  await dialog.getByRole('button', { name: 'Synchronize and activate' }).click()
+  await expect(page.getByText('Copying while broadcasting')).toBeVisible()
+  expect(actions).toEqual(['status', 'activate_prepared'])
+  await page.unroute(endpoint)
+  await page.goto('/')
+})
+
 test('music is uploaded and analyzed', async () => {
   await go('Music library')
   const files = [220, 262, 330, 392, 440, 523].map((hz) => ({

@@ -46,7 +46,11 @@ test('the explanations of the server are translated', () => {
 })
 
 test('every translated explanation exists in the server', () => {
-  const known = new Set(find(/"([^"\n]+)"/g, rust).map((m) => template(m[1]!)))
+  const migration = readFileSync(
+    new URL('../../../deploy/linux/transfer.py', import.meta.url),
+    'utf8',
+  )
+  const known = new Set(find(/"([^"\n]+)"/g, rust + migration).map((m) => template(m[1]!)))
   expect(Object.keys(messages).filter((m) => !known.has(m))).toEqual([])
 })
 

@@ -160,7 +160,7 @@ def inventory(database, media=None):
         for table, key in (("station", "dsp_schedule"), ("playlist", "windows"), ("clockwheel", "windows")):
             counts[table + "_" + key] = sum(len(json.loads(value).get(key, []))
                                               for value, in db.execute(f"SELECT settings FROM {table}"))
-        # Only the locked final archive has a matching point-in-time file list.
+        # Validate active paths when assembling the full archive, not a database-only refresh.
         if media is None:
             return counts
         tracks = db.execute("SELECT path FROM track WHERE trashed_at IS NULL AND missing_since IS NULL")

@@ -4061,6 +4061,11 @@ export interface components {
             action: "refresh";
         } | {
             /** @enum {string} */
+            action: "activate_prepared";
+            address: string;
+            replace: boolean;
+        } | {
+            /** @enum {string} */
             action: "unpair";
         } | {
             /** @enum {string} */

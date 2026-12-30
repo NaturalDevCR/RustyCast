@@ -3,6 +3,11 @@
  * that changes. A test compares this list with the source code of the server.
  */
 export const messages: Record<string, string> = {
+  'Update the source migration helper and restart rustycast-sync.service':
+    'Actualiza el servicio de migración del origen y reinicia rustycast-sync.service.',
+  'Prepare a recurring copy first': 'Prepara primero una copia con sincronización automática.',
+  'Prepare a verified copy first': 'Prepara primero una copia verificada.',
+  'Unknown migration action': 'Actualiza el servicio de migración de este servidor.',
   'Linux migration helper unavailable': 'No está disponible el servicio de migración de Linux',
   'migration request too long': 'La solicitud de migración es demasiado larga',
   'migration helper did not reply': 'El servicio de migración no respondió',
