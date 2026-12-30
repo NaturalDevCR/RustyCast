@@ -196,7 +196,7 @@ create_lxc() {
   done
 
   say "Installing"
-  local packages=(ca-certificates curl)
+  local packages=(ca-certificates curl python3 openssl)
   [ -z "$RC_FFMPEG" ] || packages+=(ffmpeg)
   local inside=(pct exec "$RC_ID" -- env LC_ALL=C DEBIAN_FRONTEND=noninteractive)
   "${inside[@]}" apt-get update -qq
@@ -222,7 +222,7 @@ create_lxc() {
 
 # Files for the first start of the VM. cloud-init reads them from a CD.
 write_seed() { # directory
-  local dns=$RC_DNS list="ca-certificates, curl, qemu-guest-agent"
+  local dns=$RC_DNS list="ca-certificates, curl, python3, openssl, qemu-guest-agent"
   [ -n "$dns" ] || dns=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf)
   [ -z "$RC_FFMPEG" ] || list+=", ffmpeg"
   printf 'instance-id: rustycast-%s\nlocal-hostname: %s\n' "$RC_ID-$(date +%s)" "$RC_NAME" >"$1/meta-data"

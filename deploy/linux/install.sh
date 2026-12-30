@@ -16,6 +16,7 @@ set -eu
 BASE="${RUSTYCAST_RELEASES:-https://github.com/NaturalDevCR/RustyCast/releases}"
 BIN=/usr/local/bin/rustycast
 UPDATER=/usr/local/sbin/rustycast-update
+MIGRATOR=/usr/local/sbin/rustycast-migrate
 UNIT=/etc/systemd/system/rustycast.service
 DATA=/var/lib/rustycast
 TMP=
@@ -54,16 +55,49 @@ healthy() {
 
 uninstall() {
   systemctl disable --now rustycast 2>/dev/null || true
-  rm -f "$UNIT" "$BIN" "$BIN.previous" "$UPDATER"
+  systemctl disable --now rustycast-sync.service 2>/dev/null || true
+  rm -f /etc/systemd/system/rustycast-sync.service /var/lib/.rustycast-sync.json
+  systemctl disable --now rustycast-migrate.socket 2>/dev/null || true
+  rm -f /etc/systemd/system/rustycast-migrate.socket /etc/systemd/system/rustycast-migrate@.service
+  rm -f /usr/local/lib/rustycast/transfer.py
+  rm -f "$UNIT" "$BIN" "$BIN.previous" "$UPDATER" "$MIGRATOR"
   rm -rf /usr/local/share/doc/rustycast
   systemctl daemon-reload
   say "RustyCast has been removed. Your music, settings and backups are still in $DATA."
+}
+
+install_migrator() {
+  # Releases before 0.19 do not include the migration helper.
+  if [ -f "$1/migrate.py" ]; then
+    install -m 755 "$1/migrate.py" "$MIGRATOR"
+    if [ -f "$1/transfer.py" ]; then
+      install -d /usr/local/lib/rustycast
+      install -m 644 "$1/transfer.py" /usr/local/lib/rustycast/
+      install -m 644 "$1/rustycast-migrate.socket" "$1/rustycast-migrate@.service" /etc/systemd/system/
+      if [ -f "$1/rustycast-sync.service" ]; then
+        install -m 644 "$1/rustycast-sync.service" /etc/systemd/system/
+      fi
+      systemctl daemon-reload
+      if [ -x /usr/bin/openssl ] && /usr/bin/python3 -I -c 'import tomllib, ssl, sqlite3' 2>/dev/null; then
+        systemctl enable --now --quiet rustycast-migrate.socket
+        if [ -f "$1/rustycast-sync.service" ]; then
+          systemctl enable --quiet rustycast-sync.service
+          if [ -f /var/lib/.rustycast-sync.json ]; then
+            systemctl start rustycast-sync.service
+          fi
+        fi
+      else
+        say "For panel migration install Python 3.11+ and OpenSSL, then run the installer again."
+      fi
+    fi
+  fi
 }
 
 put() { # new directory
   install -m 755 "$1/rustycast" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
   install -m 755 "$1/install.sh" "$UPDATER"
+  install_migrator "$1"
   install -m 644 "$1/rustycast.service" "$UNIT"
   install -d /usr/local/share/doc/rustycast
   install -m 644 "$1/LICENSE" "$1/THIRD-PARTY.md" "$1/THIRD-PARTY-LICENSES.txt" \
@@ -75,6 +109,7 @@ update() { # new directory
   old=$("$BIN" --version)
   new=$("$1/rustycast" --version)
   if [ "$old" = "$new" ] && [ -z "${FORCE:-}" ]; then
+    install_migrator "$1"
     say "$old is already installed."
     return
   fi

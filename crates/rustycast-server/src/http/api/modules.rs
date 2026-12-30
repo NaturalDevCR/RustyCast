@@ -1,4 +1,4 @@
-//! The optional modules of the server. There is one: the download module.
+//! Management of the optional download module.
 
 use std::sync::Arc;
 

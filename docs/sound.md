@@ -2,6 +2,8 @@
 
 The page **Sound** of a station changes what everybody hears, at once and without a gap. **Save** keeps it. Until then, **Revert** brings back what was saved.
 
+After a restart or update, the station loads the last saved settings. A scheduled preset or a playlist preset can temporarily override them. If you keep adjusting a band while a save is in progress, select **Save** again to keep the newer changes.
+
 ![Equalizer](images/sound.webp)
 
 The parts work in this order: high-pass filter, automatic level, equalizer, multiband compressor, stereo image, limiter. The limiter also protects the signal when everything else is off.

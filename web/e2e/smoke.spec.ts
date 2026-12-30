@@ -41,6 +41,84 @@ test('the first visit creates the administrator', async () => {
   await expect(page.getByText('There are no stations yet')).toBeVisible()
 })
 
+test('migration previews both admin login methods before replacement', async () => {
+  const actions: string[] = []
+  const endpoint = '**/api/v1/migration'
+  await page.route(endpoint, async (route) => {
+    const body = route.request().postDataJSON()
+    actions.push(body.action)
+    if (body.action === 'probe') {
+      expect(body.credential).toBe('test-only')
+      expect(body.method).toBe(actions.length === 2 ? 'key' : 'password')
+      if (body.method === 'password') expect(body.name).toBe('source-admin')
+      await route.fulfill({
+        json: { phase: 'preview', address: '10.0.0.2', code: 'temporary', total: 2000000 },
+      })
+    } else if (['prepare', 'schedule', 'refresh'].includes(body.action)) {
+      if (body.action === 'prepare')
+        expect(body).toEqual({
+          action: 'prepare',
+          address: '10.0.0.2',
+          code: 'temporary',
+          minutes: 30,
+        })
+      await route.fulfill({
+        json: {
+          phase: 'prepared',
+          bytes: 100000,
+          sync_peer: '10.0.0.2',
+          sync_source: false,
+          minutes: body.minutes ?? 0,
+          last_sync: 100,
+          database_bytes: 64000,
+          database_at: 99,
+          next_sync: 200,
+        },
+      })
+    } else if (body.action === 'pull') {
+      expect(body).toEqual({
+        action: 'pull',
+        address: '10.0.0.2',
+        code: 'temporary',
+        replace: true,
+      })
+      await route.fulfill({ json: { phase: 'copying', bytes: 100000, total: 2000000 } })
+    } else {
+      await route.fulfill({ json: { phase: 'idle' } })
+    }
+  })
+  await page.goto('/admin/migration')
+  for (const method of ['key', 'password']) {
+    await page.getByLabel('Access to the source').selectOption(method)
+    await page.getByLabel('HTTPS address').fill('https://radio.example.com')
+    if (method === 'password') await page.getByLabel('User', { exact: true }).fill('source-admin')
+    await page.locator('input[type=password]').fill('test-only')
+    await button('Check connection and space').click()
+    await expect(page.getByText(/There is enough space/)).toBeVisible()
+    if (method === 'key') {
+      await expect(page.getByLabel('Update files and database')).toHaveValue('15')
+      await page.getByLabel('Update files and database').selectOption('30')
+      await button('Prepare copy').click()
+      await expect(page.getByText(/The source is still broadcasting/)).toBeVisible()
+      await expect(page.getByText(/Verified database · 64 KB/)).toBeVisible()
+      await expect(page.getByLabel('Update files and database')).toHaveValue('30')
+      await page.getByLabel('Update files and database').selectOption('0')
+      await expect(
+        page.getByText('Paused', { exact: true }).filter({ visible: true }),
+      ).toBeVisible()
+      await button('Sync now').click()
+      await expect.poll(() => actions.includes('refresh')).toBeTruthy()
+      expect(actions).not.toContain('pull')
+    }
+  }
+  await button('Synchronize and activate').click()
+  expect(actions).not.toContain('pull')
+  await page.getByRole('dialog').getByRole('button', { name: 'Synchronize and activate' }).click()
+  await expect(page.getByText('Copying while broadcasting')).toBeVisible()
+  await page.unroute(endpoint)
+  await page.goto('/')
+})
+
 test('music is uploaded and analyzed', async () => {
   await go('Music library')
   const files = [220, 262, 330, 392, 440, 523].map((hz) => ({
@@ -68,6 +146,155 @@ test('music is uploaded and analyzed', async () => {
   await page.getByLabel('Search by title').fill('tuning')
   await expect(page.getByRole('row')).toHaveCount(2)
   await expect(button(/^Concert pitch/)).toBeVisible()
+})
+
+// Exercise the module without downloading models or running a CPU-intensive analysis.
+test('deep analysis installation, settings, queue scopes and removal', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: await page.context().storageState() })
+  const view = await context.newPage()
+  const errors: string[] = []
+  view.on('pageerror', (e) => errors.push(e.message))
+  const click = (name: string) => view.getByRole('button', { name, exact: true }).click()
+  const confirm = (name: string) => view.getByRole('dialog').getByRole('button', { name }).click()
+  const actions: string[] = []
+  const scopes: unknown[] = []
+  const status: components['schemas']['DeepStatus'] = {
+    supported: true,
+    installed: false,
+    external: false,
+    ready: false,
+    cpus: 24,
+    memory: null,
+    disk: 8000000000,
+    version: null,
+    stage: null,
+    progress: 0,
+    problem: null,
+    logs: [],
+    running: null,
+    queued: 0,
+    paused: null,
+    settings: {
+      enabled: true,
+      automatic: false,
+      threads: 2,
+      start_hour: 0,
+      end_hour: 0,
+      paused: false,
+    },
+  }
+  await view.route('**/api/v1/modules/deep', async (route) => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      const { action } = request.postDataJSON()
+      actions.push(action)
+      if (action === 'install') Object.assign(status, { stage: 'downloading', progress: 42 })
+      if (action === 'test') status.problem = 'Model missing'
+      if (action === 'repair') status.problem = null
+      if (action === 'clear') status.queued = 0
+      if (action === 'uninstall') Object.assign(status, { installed: false, ready: false })
+    } else if (request.method() === 'PATCH') {
+      status.settings = request.postDataJSON()
+      status.paused = status.settings.paused ? 'manual' : 'schedule'
+    }
+    await route.fulfill({ json: status })
+  })
+  await view.route('**/api/v1/modules/deep/queue', async (route) => {
+    if (route.request().method() === 'POST') {
+      scopes.push(route.request().postDataJSON())
+      status.queued++
+      return route.fulfill({ json: { added: 1 } })
+    }
+    await route.fulfill({ json: { ready: status.ready, queued: status.queued, running: null } })
+  })
+  await view.route('**/api/v1/modules/deep', (route) => route.abort(), { times: 1 })
+  await view.goto('/admin/modules')
+  await expect(view.getByRole('alert')).toContainText('The server does not answer')
+  await click('Try again')
+  await click('Install deep analysis')
+  await confirm('Install deep analysis')
+  await expect(view.getByRole('progressbar')).toHaveAttribute('value', '42')
+  await expect(view.getByRole('button', { name: 'Install deep analysis' })).toBeDisabled()
+  Object.assign(status, {
+    stage: null,
+    installed: true,
+    ready: true,
+    logs: ['Models installed'],
+    version: '1.0',
+  })
+  await expect(view.getByRole('heading', { name: 'Deep analysis', exact: true })).toBeFocused()
+  await view.getByText('Module log').click()
+  await expect(view.getByText('Models installed')).toBeVisible()
+  await click('Test models')
+  await expect(view.getByRole('alert')).toContainText('Model missing')
+  await click('Repair')
+  await expect(view.getByRole('alert')).toHaveCount(0)
+  await click('Update')
+  const threads = view.getByLabel('CPU threads')
+  await expect(threads.locator('option')).toHaveCount(16)
+  await threads.selectOption('4')
+  await view.getByLabel('Automatically queue new songs').check()
+  await view.getByLabel('Queue starts at').selectOption('22')
+  await view.getByLabel('Queue stops at').selectOption('6')
+  // An immediate pause neither saves nor discards the other edits.
+  await click('Pause queue')
+  await expect(view.getByText('Paused manually')).toBeVisible()
+  expect(status.settings.threads).toBe(2)
+  await expect(threads).toHaveValue('4')
+  await click('Save settings')
+  await expect
+    .poll(() => status.settings)
+    .toEqual({
+      enabled: true,
+      automatic: true,
+      paused: true,
+      threads: 4,
+      start_hour: 22,
+      end_hour: 6,
+    })
+  await click('Resume queue')
+  await expect(view.getByText('Waiting for the scheduled hours')).toBeVisible()
+
+  await view.goto('/library')
+  await click('Deep analysis of entire library')
+  await confirm('Add to analysis queue')
+  await expect(view.getByText('1 waiting')).toBeVisible()
+  await view.getByRole('checkbox', { name: 'Tone 262' }).check()
+  await view.getByRole('checkbox', { name: 'Tone 330' }).check()
+  await click('Deep analysis')
+  await confirm('Add to analysis queue')
+  await expect(view.getByText('2 waiting')).toBeVisible()
+  await view.goto('/library?folder=Weekend')
+  await click('Deep analysis of folder')
+  await confirm('Add to analysis queue')
+  await expect(view.getByText('3 waiting')).toBeVisible()
+  expect(scopes).toEqual([
+    { all: true },
+    { tracks: [expect.any(Number), expect.any(Number)] },
+    { folder: 'Weekend' },
+  ])
+
+  status.paused = 'memory'
+  await view.goto('/admin/modules')
+  await expect(view.getByText('Paused due to low memory')).toBeVisible()
+  await click('Clear queue')
+  await confirm('Clear queue')
+  await expect(view.getByText('0 waiting')).toBeVisible()
+  await click('Uninstall')
+  await confirm('Uninstall')
+  await expect(view.getByRole('button', { name: 'Install deep analysis' })).toBeEnabled()
+  expect(actions).toEqual(['install', 'test', 'repair', 'update', 'clear', 'uninstall'])
+  Object.assign(status, { external: true, installed: true, ready: true, problem: 'missing FFmpeg' })
+  await view.setViewportSize({ width: 375, height: 760 })
+  await view.evaluate(() => localStorage.setItem('lang', 'es'))
+  await view.reload()
+  await expect(view.getByRole('heading', { name: 'Análisis profundo', exact: true })).toBeVisible()
+  await expect(view.getByRole('alert')).toContainText('Falta FFmpeg')
+  await expect(view.getByRole('button', { name: 'Desinstalar', exact: true })).toHaveCount(0)
+  await expect(view.getByLabel('Hilos de CPU')).toHaveValue('4')
+  expect(await view.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
+  expect(errors).toEqual([])
+  await context.close()
 })
 
 test('a detected verse can be auditioned and set as the start', async () => {
@@ -643,6 +870,33 @@ test('the sound changes at once and is saved on request', async () => {
   await expect(page.getByText('not saved')).toHaveCount(0)
   await page.reload()
   await expect(page.getByRole('slider', { name: 'Band 5' })).toHaveAttribute('aria-valuenow', '3')
+  // A late save response cannot discard the edit made just after pressing Save.
+  const dsp = '**/api/v1/stations/*/dsp'
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  let saving = false
+  await page.route(dsp, async (route) => {
+    const request = route.request()
+    if (request.method() !== 'PUT' || !request.postDataJSON().save) return route.continue()
+    const response = await route.fetch()
+    saving = true
+    await held
+    await route.fulfill({ response })
+  })
+  await band.press('ArrowUp')
+  await button('Save').first().click()
+  await expect.poll(() => saving).toBe(true)
+  await band.press('ArrowUp')
+  const finished = page.waitForResponse(
+    (response) => response.url().endsWith('/dsp') && response.request().postDataJSON()?.save,
+  )
+  release()
+  await finished
+  await page.unroute(dsp)
+  await expect(band).toHaveAttribute('aria-valuenow', '4')
+  await expect(page.getByText('not saved')).toBeVisible()
+  await button('Save').first().click()
+  await expect(page.getByText('not saved')).toHaveCount(0)
   await page.getByLabel('Preset').selectOption({ label: 'Bar' })
   await expect(page.getByRole('slider', { name: 'Band 1', exact: true })).toHaveAttribute(
     'aria-valuenow',
@@ -1705,7 +1959,7 @@ test('the download module is installed, gets cookies and is removed', async () =
   await go('Modules')
   const heading = page.getByRole('heading', { name: 'Downloader' })
   const confirm = (name: string) => page.getByRole('dialog').getByRole('button', { name }).click()
-  await button('Install').click()
+  await button(/^Install$/).click()
   await confirm('Install')
   await expect(page.getByText('2026.12.12').first()).toBeVisible({ timeout: 30_000 })
   // The button is gone, and the focus did not go back to the start of the page.
@@ -1769,7 +2023,7 @@ test('the download module is installed, gets cookies and is removed', async () =
   await go('Modules')
   await button('Remove module').click()
   await confirm('Remove module')
-  await expect(button('Install')).toBeVisible({ timeout: 15_000 })
+  await expect(button(/^Install$/)).toBeVisible({ timeout: 15_000 })
   await expect(heading).toBeFocused()
   await expect(page.getByRole('link', { name: 'Downloads', exact: true })).toHaveCount(0)
   // Back to the station, where the next test starts.
@@ -2135,6 +2389,7 @@ test('all pages open, in both languages', async () => {
     'API keys',
     'Webhooks',
     'Backups',
+    'Migration',
     'Log',
     'System',
   ]

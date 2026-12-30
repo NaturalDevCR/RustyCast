@@ -7,6 +7,14 @@ from pathlib import Path
 import sys
 
 PREPARE = sys.argv[1:] == ["--prepare"]
+TEST = sys.argv[1:] == ["--test"]
+MANAGED = os.environ.get("RUSTYCAST_DEEP_MANAGED") == "1"
+THREADS = max(1, min(16, int(os.environ.get("RUSTYCAST_DEEP_THREADS", "2"))))
+if MANAGED:
+    import certifi
+    os.environ["SSL_CERT_FILE"] = certifi.where()
+    os.environ["NUMBA_DISABLE_JIT"] = "1"
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
 models = Path(sys.prefix) / "models"
 os.environ.setdefault("TORCH_HOME", str(models / "torch"))
 os.environ.setdefault("HF_HOME", str(models / "hf"))
@@ -15,7 +23,8 @@ if not PREPARE:
     os.environ["NUMBA_CACHE_DIR"] = str(Path.cwd() / "numba")
     os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
-os.environ["OMP_NUM_THREADS"] = "2"
+os.environ["OMP_NUM_THREADS"] = str(THREADS)
+os.environ["MKL_NUM_THREADS"] = str(THREADS)
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 import numpy as np
@@ -36,6 +45,9 @@ def weights():
         torch.hub.download_url_to_file(url, str(checkpoint), hash_prefix="8726e21a")
     structure = hf_hub_download("taejunkim/allinone", "harmonix-fold0-0vra4ys2.pth",
                                 local_files_only=not PREPARE)
+    # Keep the managed directory portable across backups and host migrations.
+    if MANAGED and PREPARE and Path(structure).is_symlink():
+        Path(structure).resolve(strict=True).replace(structure)
     for path, digest in (
         (checkpoint, "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"),
         (structure, "0db596dfb0995f41d62f6267d76a9d54c046f1649bd35e1dbeca0c5f9a7b8acd"),
@@ -63,7 +75,9 @@ def intervals(vocal, mix, rate):
 
 @torch.no_grad()
 def analyze(path, root):
-    torch.set_num_threads(2)
+    torch.set_num_threads(THREADS)
+    if MANAGED:
+        torch.backends.mkldnn.enabled = False
     model = get_model("htdemucs").cpu().eval()
     rate = model.samplerate
     wave = load_track(path, 2, rate)
@@ -96,5 +110,12 @@ if __name__ == "__main__":
         weights()
         if PREPARE:
             raise SystemExit(0)
-        data = analyze(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]))
+        if TEST:
+            # Exercise decoding and both models offline without reading the music library.
+            probe = Path.cwd() / "probe.wav"
+            t = np.arange(31 * 44100) / 44100
+            sf.write(probe, np.sin(t * 2 * np.pi * 220) * (0.25 + 0.2 * np.cos(4 * np.pi * t)), 44100)
+            data = analyze(probe, Path.cwd())
+        else:
+            data = analyze(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]))
     print(json.dumps(data, allow_nan=False))

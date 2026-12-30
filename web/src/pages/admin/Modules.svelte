@@ -8,6 +8,7 @@
   import { attempt, toasts } from '../../lib/toast.svelte'
   import { ask } from '../../ui/ask.svelte'
   import Field from '../../ui/Field.svelte'
+  import DeepAnalysis from './DeepAnalysis.svelte'
 
   const PATH = '/api/v1/modules/downloader'
   const NAMES: Record<S['Tool'], string> = {
@@ -192,6 +193,7 @@
   }
 </script>
 
+<DeepAnalysis />
 <div class="grid gap-5" bind:this={root} onfocusin={remember}>
   {#if m}
     <section class="panel grid gap-3 p-4">

@@ -19,6 +19,10 @@ pct set <ID> -mp0 /tank/music,mp=/srv/music
 
 Then set `media_dir` as described below. In a container without privileges, the files belong to "nobody" unless their owner on the server is shifted by 100000. Files that everybody can read will play, but tags and covers cannot be edited.
 
+### Moving to a VM
+
+On the destination open [Administration → Migration](migration.md#migrate-from-the-vm-panel) or use [rustycast-migrate](migration.md) to copy stations, settings, programs, library files and the rest of the installation. The destination needs its own Linux installation of RustyCast. A database backup alone leaves the music behind.
+
 ## Linux
 
 ```bash
@@ -53,7 +57,7 @@ Most settings are in the panel. These few are needed before it starts, in `confi
 | `mdns = false` | `RUSTYCAST_MDNS` | `true`, announces the server on the network |
 | | `RUSTYCAST_DATA_DIR` | `data`; the installers set it |
 | | `RUSTYCAST_LOG` | `info` |
-| | `RUSTYCAST_DEEP_PYTHON` | unset, [deep analysis](#optional-deep-analysis) disabled |
+| | `RUSTYCAST_DEEP_PYTHON` | unset, use the [module in the panel](#optional-deep-analysis) |
 
 Afterwards, `sudo systemctl restart rustycast`.
 
@@ -84,7 +88,7 @@ On Linux and in Proxmox the update checks the download and saves the database. I
 
 ## Backups
 
-RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately. The [download module](downloads.md#backups), its cookies and [recordings that wait to be split](downloads.md#splitting-long-recordings) are not in them either.
+RustyCast saves its database every day in the folder `backups`. The panel shows the backups under Administration > Backups, where you can also download them. They contain playlists, settings, users and history, but **not the music files**. Copy the music folder separately. The [download module](downloads.md#backups), its cookies, [recordings that wait to be split](downloads.md#splitting-long-recordings) and the Deep Analysis runtime are also separate. The database includes the analysis results and pending queue. For a complete copy use [rustycast-migrate](migration.md).
 
 To restore one:
 
@@ -110,6 +114,16 @@ Run these commands on the server like the one above, with the same `runuser … 
 ## Optional deep analysis
 
 The standard detector is built in. The experimental detector uses [Demucs](https://github.com/facebookresearch/demucs) and [All-In-One](https://github.com/mir-aidj/all-in-one) on the server CPU. Review their terms and the model terms before use. The models and Python dependencies are separate from the RustyCast distribution.
+
+### Install from the panel
+
+On Linux x86-64 or ARM64 with glibc, including the Debian containers and VMs above, open **Administration → Modules → Deep analysis** as an administrator. Check the available memory and free disk space, then select **Install deep analysis**. The server needs an executable data directory and Internet access to GitHub and the model hosts. It downloads a [versioned runtime](deep-packaging.md) with its own CPU Python environment, FFmpeg and FFprobe, verifies the package and both model files, and tests a short synthetic recording. You can close the page while it runs. Music stays on the server. The base Docker image also works.
+
+Allow at least 6 GiB of free disk space for installation and 3 GiB of **available** RAM for tests and jobs. Start with 4 GB or more of assigned memory, leaving room for the operating system and your stations. The default small LXC and VM need more RAM. For analysis, 1 GiB must remain available on the data disk before starting a track. When available memory drops below 384 MiB during processing the server stops the worker and waits five minutes before retrying a queued track. Memory detection includes visible cgroup limits.
+
+Select **Test models** for an offline check. **Update** checks the runtime pinned to this server release and **Repair** reinstalls it. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
+
+### Manual setup for developers
 
 From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup uses the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
 

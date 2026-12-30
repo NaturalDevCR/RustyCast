@@ -176,6 +176,19 @@ pub fn fetch(
     cancelled: Cancelled,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(), ToolError> {
+    if asset.size > MAX_SIZE {
+        return Err(failed("the file is too large"));
+    }
+    fetch_within(asset, to, cancelled, progress, SILENCE)
+}
+
+/// The portable CPU runtime is larger than an individual downloader tool.
+pub fn fetch_runtime(
+    asset: &Asset,
+    to: &Path,
+    cancelled: Cancelled,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), ToolError> {
     fetch_within(asset, to, cancelled, progress, SILENCE)
 }
 
@@ -229,7 +242,7 @@ fn fetch_inner(
     progress: &mut dyn FnMut(u64, u64),
     silence: Duration,
 ) -> Result<(), ToolError> {
-    if asset.size > MAX_SIZE {
+    if asset.size > 2 << 30 {
         return Err(failed("the file is too large"));
     }
     if cancelled() {
