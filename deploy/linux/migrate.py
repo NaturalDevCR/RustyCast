@@ -118,23 +118,34 @@ def sources(changes, external):
     return roots
 
 
-def entries(folder, prefix):
-    for item in folder.iterdir():
+def entries(folder, prefix, live=False):
+    try:
+        items = list(folder.iterdir()) if live else folder.iterdir()
+    except FileNotFoundError:
+        if live:
+            return
+        raise
+    for item in items:
         rel = prefix / item.name
-        mode = item.lstat().st_mode
+        try:
+            mode = item.lstat().st_mode
+        except FileNotFoundError:
+            if live:
+                continue
+            raise
         require(stat.S_ISREG(mode) or stat.S_ISDIR(mode), f"Unsupported link or special file: {item}")
         if str(rel) in TRANSIENT or str(rel) == DB:
             continue
         yield item, rel
         if stat.S_ISDIR(mode):
-            yield from entries(item, rel)
+            yield from entries(item, rel, live)
 
 
-def files(roots):
+def files(roots, live=False):
     for folder, prefix in roots:
         if prefix != Path("."):
             yield folder, prefix
-        yield from entries(folder, prefix)
+        yield from entries(folder, prefix, live)
 
 
 def inventory(database, media):
@@ -182,7 +193,7 @@ class Writer:
         self.stream.write(block)
 
 
-def pack(output, roots, changes, snapshot):
+def pack(output, roots, changes, snapshot, reference=None):
     # SQLite backup includes committed WAL pages. Only the resulting single file travels.
     with closing(sqlite3.connect((DATA / DB).as_uri() + "?mode=ro", uri=True)) as src, \
             closing(sqlite3.connect(snapshot)) as dst:
@@ -201,9 +212,17 @@ def pack(output, roots, changes, snapshot):
         tar.add(snapshot, "data/" + DB)
         for path, rel in files(roots):
             before = path.stat()
-            tar.add(path, f"data/{rel}", recursive=False)
+            key = reference(rel, before) if reference else None
+            if key:
+                info = tar.gettarinfo(path, f"data/{rel}")
+                info.size = 0
+                info.pax_headers["rustycast.cached"] = key
+                tar.addfile(info)
+            else:
+                tar.add(path, f"data/{rel}", recursive=False)
             after = path.stat()
-            require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns),
+            require((before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino)
+                    == (after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_ino),
                     f"File changed during export: {path}")
     output.flush()
     return writer.hash.hexdigest()
@@ -269,7 +288,7 @@ def unpack(args, stage, user):
         extract(source, stage, user, args.listen)
 
 
-def extract(source, stage, user, listen, limit=None):
+def extract(source, stage, user, listen, limit=None, reuse=None):
     with tarfile.open(fileobj=source, mode="r|", bufsize=1024**2) as tar:
         header = tar.next()
         require(header and header.name == "migration.json" and header.isfile()
@@ -288,6 +307,11 @@ def extract(source, stage, user, listen, limit=None):
             seen.add(rel)
             size += entry.size
             require(entry.size >= 0 and (limit is None or size <= limit), "Unexpected archive size")
+            if "rustycast.cached" in entry.pax_headers:
+                require(reuse and stage and entry.isreg() and entry.size == 0 and str(rel) != DB,
+                        "Unexpected cached file")
+                reuse(entry.pax_headers["rustycast.cached"], stage / rel)
+                continue
             if stage is None:
                 continue
             target = stage / rel

@@ -4046,6 +4046,14 @@ export interface components {
             action: "offer";
         } | {
             /** @enum {string} */
+            action: "prepare";
+            address: string;
+            code: string;
+        } | {
+            /** @enum {string} */
+            action: "discard";
+        } | {
+            /** @enum {string} */
             action: "probe";
             address: string;
             credential: string;

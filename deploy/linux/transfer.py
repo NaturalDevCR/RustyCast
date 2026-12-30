@@ -1,5 +1,6 @@
 """One migration per host, activated by a local systemd socket. No permanent TCP listener."""
 
+from contextlib import closing
 import fcntl
 import hashlib
 import hmac
@@ -13,7 +14,9 @@ import re
 import secrets
 import shutil
 import socket
+import sqlite3
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -134,7 +137,9 @@ class Receiver:
         if self.done:
             return b""
         if not self.remaining:
-            self.remaining, = struct.unpack("!I", self.stream.read(4))
+            header = self.stream.read(4)
+            check(len(header) == 4, "Truncated migration")
+            self.remaining, = struct.unpack("!I", header)
             if not self.remaining:
                 self.done = True
                 return b""
@@ -153,13 +158,165 @@ class Receiver:
     def verify(self):
         while self.read(BLOCK):
             pass
-        check(hmac.compare_digest(self.digest.hexdigest(), receive(self.stream)["sha256"]),
+        meta = receive(self.stream)
+        check(hmac.compare_digest(self.digest.hexdigest(), meta["sha256"]),
               "Migration checksum mismatch")
+        return meta
+
+
+def stamp(st):
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode]
+
+
+def file_key(server, rel, st):
+    raw = json.dumps([server, str(rel), stamp(st)]).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def live_list(m, roots, wire):
+    # Metadata only. Files created, removed or replaced during this walk are reconciled
+    # by the authoritative walk under the source lock, after the live pass.
+    db = m.DATA / m.DB
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        server = conn.execute("SELECT value FROM setting WHERE key='server_id'").fetchone()[0]
+    total = db.stat().st_size
+    try:
+        total += (m.DATA / (m.DB + "-wal")).stat().st_size
+    except FileNotFoundError:
+        pass
+    result = {}
+    batch = []
+    for path, rel in m.files(roots, live=True):
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            continue
+        total += st.st_size + 2048
+        if not stat.S_ISREG(st.st_mode) or str(rel) == m.CONFIG:
+            continue
+        key = file_key(server, rel, st)
+        result[key] = (path, st)
+        batch.append([key, st.st_size])
+        if len(batch) == 64:
+            send(wire, files=batch)
+            batch = []
+    if batch:
+        send(wire, files=batch)
+    send(wire, total=total)
+    return server, result
+
+
+def send_live(wire, files):
+    # One request per batch, even for a library with many small files.
+    keys = list(files)
+    for start in range(0, len(keys), 64):
+        batch = keys[start:start + 64]
+        needed = receive(wire)["need"]
+        check(len(needed) == len(batch), "Invalid live copy request")
+        for key, wanted in zip(batch, needed):
+            if not wanted:
+                continue
+            path, expected = files[key]
+            sender = Sender(wire)
+            digest = hashlib.sha256()
+            stable = False
+            try:
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as src:
+                    remaining = expected.st_size
+                    if stamp(os.fstat(src.fileno())) == stamp(expected):
+                        while remaining:
+                            block = src.read(min(BLOCK, remaining))
+                            if not block:
+                                break
+                            remaining -= len(block)
+                            digest.update(block)
+                            sender.write(block)
+                        stable = not remaining and stamp(os.fstat(src.fileno())) == stamp(expected)
+            except (FileNotFoundError, IsADirectoryError):
+                pass
+            wire.write(bytes(4))
+            if not stable:
+                del files[key]
+            send(wire, sha256=digest.hexdigest(), stable=stable,
+                 executable=bool(expected.st_mode & 0o111), mtime=expected.st_mtime_ns)
+
+
+def cache_dir(m):
+    return m.DATA.parent / ".rustycast-precopy"
+
+
+def intact(path, saved):
+    try:
+        st = path.lstat()
+        return stat.S_ISREG(st.st_mode) and stamp(st) == saved
+    except FileNotFoundError:
+        return False
+
+
+def compare(wire, cache):
+    files = {}
+    while True:
+        group = receive(wire)
+        if "total" in group:
+            total = group["total"]
+            break
+        for key, size in group["files"]:
+            check(re.fullmatch("[0-9a-f]{64}", key) and key not in files
+                  and type(size) is int and size >= 0, "Invalid file list")
+            files[key] = size
+    check(type(total) is int and total >= sum(files.values()) and total > 0, "Invalid size")
+    index = cache / "index.json"
+    previous = json.loads(index.read_text()) if index.is_file() else {}
+    ready = {k: previous[k] for k in files if k in previous and intact(cache / k, previous[k])}
+    return total, files, ready
+
+
+def receive_live(wire, cache, files, ready, control, total, phase):
+    # Only a verified, stable file is eligible for the final archive. Never modify the
+    # running library. Keep the private cache across browser sessions and retries.
+    for path in cache.iterdir():
+        if re.fullmatch("[0-9a-f]{64}", path.name) and path.name not in ready:
+            path.unlink()
+    partial = cache / "partial"
+    partial.unlink(missing_ok=True)
+    keys = list(files)
+    done = last = 0
+
+    def progress(n):
+        nonlocal last
+        if time.monotonic() - last >= 2:
+            send(control, phase=phase, bytes=done + n, total=total)
+            last = time.monotonic()
+
+    for start in range(0, len(keys), 64):
+        batch = keys[start:start + 64]
+        send(wire, need=[key not in ready for key in batch])
+        for key in batch:
+            if key not in ready:
+                data = Receiver(wire, files[key], progress)
+                with partial.open("xb") as out:
+                    while chunk := data.read(BLOCK):
+                        out.write(chunk)
+                meta = data.verify()
+                if meta.get("stable") is True and data.size == files[key]:
+                    path = cache / key
+                    partial.chmod(0o700 if meta["executable"] else 0o600)
+                    os.utime(partial, ns=(meta["mtime"], meta["mtime"]))
+                    partial.replace(path)
+                    ready[key] = stamp(path.stat())
+                else:
+                    partial.unlink()
+            done += files[key]
+            progress(0)
+    with partial.open("x") as out:
+        json.dump(ready, out)
+    partial.replace(cache / "index.json")
+    return sum(files[k] for k in ready)
 
 
 def offer(m, control, changes):
     media = m.media_path(m.config(m.DATA) | changes)
-    roots = m.sources(changes, media if not media.is_relative_to(m.DATA) else None)
+    roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
     check(not (m.DATA / m.DB).is_symlink(), "Invalid database path")
     context, fingerprint = certificate()
     secret = secrets.token_hex(24)
@@ -188,21 +345,31 @@ def offer(m, control, changes):
                         continue
                     check(time.monotonic() < deadline, "Offer expired")
                     conn.settimeout(600)
-                    size = (m.DATA / m.DB).stat().st_size
-                    wal = m.DATA / (m.DB + "-wal")
-                    if wal.is_file():
-                        size += wal.stat().st_size
-                    for path, _ in m.files(roots):
-                        size += path.stat().st_size + 2048
-                    send(wire, machine=platform.machine(), total=size, protocol=1)
-                    if req.get("action") != "pull" or receive(wire).get("ready") is not True:
+                    if req.get("protocol") != 2:
+                        continue
+                    send(wire, machine=platform.machine(), protocol=2)
+                    server, files = live_list(m, roots, wire)
+                    if req.get("action") not in ("prepare", "pull") or receive(wire).get("ready") is not True:
                         continue
                     listener.close()
+                    send_live(wire, files)
+                    check(receive(wire).get("copied") is True, "Live copy interrupted")
+                    if req["action"] == "prepare":
+                        send(control, phase="released")
+                        send(wire, prepared=True)
+                        return
+
+                    def reference(rel, st):
+                        key = file_key(server, rel, st)
+                        return key if key in files else None
+
                     send(control, phase="stop")
                     check(receive(control).get("stopped"), "Cannot stop source")
                     with (m.DATA / "lock").open("a") as lock, tempfile.TemporaryDirectory() as tmp:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB)
+                        media = m.media_path(m.config(m.DATA) | changes)
+                        roots = m.sources(changes, media if not media.is_relative_to(m.DATA) else None)
+                        digest = m.pack(Sender(wire), roots, changes, Path(tmp) / m.DB, reference)
                         wire.write(bytes(4))
                         send(wire, sha256=digest)
                         check(receive(wire).get("verified") is True, "Destination did not verify")
@@ -215,10 +382,10 @@ def offer(m, control, changes):
 
 
 def incoming(m, control, request, stage, user):
-    pull = request["action"] == "pull"
-    if pull or request["method"] == "code":
+    copy = request["action"] in ("prepare", "pull")
+    if copy or request["method"] == "code":
         ip = address(request["address"])
-        code = request["code" if pull else "credential"]
+        code = request["code" if copy else "credential"]
     else:
         ip, code = authorize(request)
     check(re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{48}", code), "Invalid pairing code")
@@ -231,24 +398,43 @@ def incoming(m, control, request, stage, user):
         check(hmac.compare_digest(hashlib.sha256(conn.getpeercert(True)).hexdigest(), fingerprint),
               "Pairing certificate mismatch")
         with conn.makefile("rwb") as wire:
-            send(wire, secret=secret, action=request["action"])
-            conn.settimeout(600 if pull else 75)
+            send(wire, secret=secret, action=request["action"], protocol=2)
+            conn.settimeout(600 if copy else 100)
             info = receive(wire)
-            check(info["machine"] == platform.machine() and info["protocol"] == 1,
+            check(info["machine"] == platform.machine() and info["protocol"] == 2,
                   "Incompatible source")
-            total = info["total"]
+            cache = cache_dir(m)
+            total, files, ready = compare(wire, cache)
             free = shutil.disk_usage(m.DATA.parent).free
-            check(type(total) is int and 0 < total < free - 64 * BLOCK,
+            reusable = sum(files[k] for k in ready)
+            check(total - reusable < free - 64 * BLOCK,
                   "Insufficient space on VM")
-            if not pull:
-                send(control, phase="preview", total=total, address=ip, code=code)
+            if not copy:
+                send(control, phase="preview", total=total, bytes=reusable, address=ip, code=code)
                 return
             listen = m.config(m.DATA).get("listen", "0.0.0.0:8000")
-            send(control, phase="copying", bytes=0, total=total)
+            phase = "preparing" if request["action"] == "prepare" else "copying"
+            send(control, phase=phase, bytes=0, total=total)
             send(wire, ready=True)
-            data = Receiver(wire, min(total + 64 * BLOCK, free),
-                            lambda n: send(control, phase="copying", bytes=n, total=total))
-            m.extract(data, stage, user, listen, data.limit)
+            cached = receive_live(wire, cache, files, ready, control, total, phase)
+            if request["action"] == "prepare":
+                send(wire, copied=True)
+                check(receive(wire).get("prepared") is True, "Live copy interrupted")
+                send(control, phase="prepared", bytes=cached, address=ip)
+                return
+            check(all(intact(cache / k, v) for k, v in ready.items()),
+                  "Files changed during the live copy. Retry synchronization")
+            free = shutil.disk_usage(m.DATA.parent).free
+            check(total - cached < free - 64 * BLOCK, "Insufficient space on VM")
+            send(control, phase="syncing")
+            send(wire, copied=True)
+
+            def reuse(key, target):
+                check(key in ready and intact(cache / key, ready.pop(key)), "Invalid cached file")
+                os.link(cache / key, target, follow_symlinks=False)
+
+            data = Receiver(wire, free, lambda n: send(control, phase="syncing", bytes=n))
+            m.extract(data, stage, user, listen, data.limit, reuse)
             send(control, phase="verifying")
             data.verify()
             send(wire, verified=True)
@@ -311,7 +497,7 @@ def supervise(m, request, user, changes, root, reply):
                     if phase == "offering":
                         save(phase=phase)
                         reply(**result)
-                    elif phase == "expired":
+                    elif phase in ("expired", "released"):
                         save(phase="idle")
                         return
                     elif phase == "stop":
@@ -328,7 +514,10 @@ def supervise(m, request, user, changes, root, reply):
                 elif action == "probe" and phase == "preview":
                     reply(**result)
                     return
-                elif action == "pull" and phase in ("copying", "verifying"):
+                elif action == "prepare" and phase == "prepared":
+                    save(**result)
+                    return
+                elif action in ("pull", "prepare") and phase in ("preparing", "copying", "syncing", "verifying"):
                     save(**result)
                     reply(**result)
                 elif action == "pull" and phase == "activate":
@@ -345,7 +534,14 @@ def supervise(m, request, user, changes, root, reply):
 
 def job(m, request, reply):
     action = request["action"]
-    check(action in ("probe", "pull", "offer"), "Unknown migration action")
+    check(action in ("probe", "pull", "prepare", "discard", "offer"), "Unknown migration action")
+    cache = cache_dir(m)
+    if action == "discard":
+        if cache.exists():
+            shutil.rmtree(cache)
+        save(phase="idle")
+        reply(phase="idle")
+        return
     changes = m.environment()
     user = pwd.getpwnam("rustycast")
     if action != "offer":
@@ -354,6 +550,13 @@ def job(m, request, reply):
     root = None
     if action == "pull":
         check(request.get("replace") is True, "Confirm replacement first")
+    if action in ("prepare", "pull"):
+        if not cache.exists():
+            cache.mkdir(mode=0o700)
+            os.chown(cache, user.pw_uid, user.pw_gid)
+        check(not cache.is_symlink() and cache.is_dir() and cache.stat().st_uid == user.pw_uid
+              and not cache.stat().st_mode & 0o077, "Unsafe migration cache")
+    if action == "pull":
         root = Path(tempfile.mkdtemp(dir=m.DATA.parent, prefix=m.PREFIX))
     try:
         supervise(m, request, user, changes, root, reply)
@@ -372,6 +575,11 @@ def job(m, request, reply):
         except Exception as error:
             raise ValueError("Activation failed. Check the VM and source before restarting.") from error
         save(phase="complete", rollback=rollback)
+        # The active tree now owns the links. Keep potentially slow cleanup out of the outage.
+        try:
+            shutil.rmtree(cache)
+        except OSError as error:
+            m.log(f"Could not remove prepared files: {error}")
 
 
 def panel(m):
@@ -388,7 +596,9 @@ def panel(m):
     with open("/run/rustycast-migrate.lock", "a") as lock:
         if request.get("action") == "status":
             report = json.loads(STATUS.read_text()) if STATUS.exists() else {"phase": "idle"}
-            if report["phase"] in ("offering", "copying", "verifying", "activating"):
+            if report["phase"] == "idle" and (cache_dir(m) / "index.json").is_file():
+                report = {"phase": "prepared"}
+            if report["phase"] in ("offering", "preparing", "copying", "syncing", "verifying", "activating"):
                 # If the helper died, let an administrator retry instead of polling forever.
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

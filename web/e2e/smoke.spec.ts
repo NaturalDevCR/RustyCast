@@ -54,6 +54,9 @@ test('migration previews both admin login methods before replacement', async () 
       await route.fulfill({
         json: { phase: 'preview', address: '10.0.0.2', code: 'temporary', total: 2000000 },
       })
+    } else if (body.action === 'prepare') {
+      expect(body).toEqual({ action: 'prepare', address: '10.0.0.2', code: 'temporary' })
+      await route.fulfill({ json: { phase: 'prepared', bytes: 100000 } })
     } else if (body.action === 'pull') {
       expect(body).toEqual({
         action: 'pull',
@@ -74,15 +77,16 @@ test('migration previews both admin login methods before replacement', async () 
     await page.locator('input[type=password]').fill('test-only')
     await button('Check connection and space').click()
     await expect(page.getByText(/There is enough space/)).toBeVisible()
-    if (method === 'key') await button('Cancel').click()
+    if (method === 'key') {
+      await button('Prepare copy').click()
+      await expect(page.getByText(/The source is still broadcasting/)).toBeVisible()
+      expect(actions).not.toContain('pull')
+    }
   }
-  await button('Stop source and replace data').click()
+  await button('Synchronize and activate').click()
   expect(actions).not.toContain('pull')
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Stop source and replace data' })
-    .click()
-  await expect(page.getByText('Copying files')).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Synchronize and activate' }).click()
+  await expect(page.getByText('Copying while broadcasting')).toBeVisible()
   await page.unroute(endpoint)
   await page.goto('/')
 })

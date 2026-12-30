@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import pwd
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -115,17 +116,27 @@ class Transfer(unittest.TestCase):
         self.actions = fixture.actions
         self.status = fixture.root / "status.json"
         self.enterContext(patch.object(t, "STATUS", self.status))
-        backup = fixture.root / "source-actions"
+        self.connect_source()
+
+    def connect_source(self, on_stop=None):
+        m.DATA = self.source
+        backup = self.source.parent / "source-actions"
+        backup.unlink(missing_ok=True)
         reader, writer = socket.socketpair()
         pid = os.fork()
         if pid == 0:
             reader.close()
             try:
-                t.STATUS = fixture.root / "export-status.json"
+                t.STATUS = self.source.parent / "export-status.json"
+                def service(action):
+                    self.actions.append(action)
+                    if action == "stop" and on_stop:
+                        on_stop()
+                m.service = service
                 with writer.makefile("rwb") as out:
                     t.job(m, {"action": "offer"}, lambda **result: t.send(out, **result))
             except ValueError as error:
-                if str(error) != "Incomplete migration response":
+                if str(error) not in ("Incomplete migration response", "SSLEOFError", "BrokenPipeError"):
                     print("Source:", error, file=sys.stderr)
             finally:
                 backup.write_text(json.dumps(self.actions))
@@ -172,15 +183,88 @@ class Transfer(unittest.TestCase):
         self.assertEqual(json.loads(self.backup.read_text()), expected)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
-    def test_interrupted_transfer_restores_source(self):
+    def test_interrupted_live_copy_never_stops_source(self):
         self.setup_pair()
         with patch.object(t.Receiver, "verify", side_effect=ValueError("broken stream")):
             with self.assertRaisesRegex(ValueError, "broken stream"):
+                t.job(m, self.request, lambda **r: None)
+        self.assert_source_actions([])
+        self.assertFalse(self.actions)
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_final_failure_restores_source(self):
+        self.setup_pair()
+        with patch.object(m, "extract", side_effect=ValueError("broken final archive")):
+            with self.assertRaisesRegex(ValueError, "broken final archive"):
                 t.job(m, self.request, lambda **r: None)
         self.assert_source_actions(["stop", "start"])
         self.assertFalse(self.actions)
         self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
         self.assertFalse(list(self.vm.parent.glob(m.PREFIX + "*")))
+
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_manual_preparation_and_last_minute_changes(self):
+        self.setup_pair()
+        # Cover multiple batches and zero-length files.
+        for n in range(70):
+            path = self.source / "media" / f"file{n}"
+            path.touch()
+            path.chmod(0o644)
+        t.job(m, self.request | {"action": "prepare", "replace": False}, lambda **r: None)
+        self.assert_source_actions([])
+        self.assertFalse(self.actions)
+        self.assertEqual(json.loads(self.status.read_text())["phase"], "prepared")
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+        cache = t.cache_dir(m)
+        large, = [f for f in cache.iterdir() if f.stat().st_size == 3 * t.BLOCK]
+        inode = large.stat().st_ino
+        (self.source / "media/file1").unlink()
+        (self.source / "media/file2").write_bytes(b"between")
+        # The fixture parent is root in container tests. Allow the worker to read the change.
+        (self.source / "media/file2").chmod(0o644)
+
+        def final_edits():
+            media = self.source / "media"
+            (media / "file3").unlink()
+            (media / "file4").rename(media / "renamed")
+            song = media / "Los años.mp3"
+            old = song.stat()
+            song.write_bytes(b"other")
+            os.utime(song, ns=(old.st_atime_ns, old.st_mtime_ns))
+            (media / "new").write_bytes(b"latest")
+            (media / "new").chmod(0o644)
+            db = sqlite3.connect(self.source / m.DB)
+            db.execute("UPDATE station SET name = 'Last minute'")
+            db.commit()
+            db.close()
+
+        self.connect_source(final_edits)
+        t.job(m, self.request, lambda **r: None)
+        self.assert_source_actions(["stop"])
+        self.assertEqual(self.actions, ["stop", "start"])
+        self.assertFalse(cache.exists())
+        media = self.vm / "media"
+        self.assertEqual((media / "large").stat().st_ino, inode)
+        self.assertEqual((media / "Los años.mp3").read_bytes(), b"other")
+        self.assertEqual((media / "new").read_bytes(), b"latest")
+        self.assertEqual((media / "file2").read_bytes(), b"between")
+        self.assertTrue((media / "renamed").exists())
+        self.assertFalse(any((media / f"file{n}").exists() for n in [1, 3, 4]))
+        db = sqlite3.connect(self.vm / m.DB)
+        self.assertEqual(db.execute("SELECT name FROM station").fetchone(), ("Last minute",))
+        db.close()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_discard_only_removes_prepared_copy(self):
+        self.setup_pair()
+        t.job(m, self.request | {"action": "prepare"}, lambda **r: None)
+        self.assert_source_actions([])
+        t.job(m, {"action": "discard"}, lambda **r: None)
+        self.assertFalse(t.cache_dir(m).exists())
+        self.assertFalse(self.actions)
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
 
 
 if __name__ == "__main__":

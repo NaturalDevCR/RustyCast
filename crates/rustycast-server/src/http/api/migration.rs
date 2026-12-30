@@ -25,6 +25,8 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
 enum MigrationRequest {
     Status,
     Offer,
+    Prepare { address: String, code: String },
+    Discard,
     Probe { address: String, credential: String, method: LoginMethod, name: Option<String> },
     Pull { address: String, code: String, replace: bool },
 }
@@ -89,6 +91,8 @@ async fn migration(
     auth.need(Role::Admin)?;
     let action = match &body {
         MigrationRequest::Status => None,
+        MigrationRequest::Prepare { .. } => Some("migration.prepare"),
+        MigrationRequest::Discard => Some("migration.discard"),
         MigrationRequest::Offer => Some("migration.offer"),
         MigrationRequest::Probe { .. } => Some("migration.probe"),
         MigrationRequest::Pull { replace: false, .. } => {

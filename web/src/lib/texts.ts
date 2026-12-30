@@ -1216,15 +1216,39 @@ export const texts = {
     'Copia el código ahora. Caduca en 10 minutos. Mantén esta página abierta hasta copiarlo.',
   ],
   'move.preview': [
-    'There is enough space. The transfer will stop the source and replace this server’s music, stations, schedules, settings, accounts and other RustyCast data. The previous data will be kept for rollback. The code expires after 10 minutes.',
-    'Hay espacio suficiente. La transferencia detendrá el origen y reemplazará la música, estaciones, programaciones, ajustes, cuentas y demás datos de RustyCast en este servidor. Se conservará la copia anterior para poder revertir el cambio. El código caduca en 10 minutos.',
+    'There is enough space. Prepare a copy to keep broadcasting until you choose to switch. Synchronize and activate will stop the source after the live copy and replace the data on this server. The code expires in 10 minutes.',
+    'Hay espacio suficiente. Prepara una copia para seguir emitiendo hasta que decidas hacer el cambio. Si eliges sincronizar y activar, se detendrá el origen al terminar la copia en vivo y se reemplazarán los datos de este servidor. El código caduca en 10 minutos.',
   ],
-  'move.replace': ['Stop source and replace data', 'Detener origen y reemplazar datos'],
+  'move.reusable': ['Already copied and unchanged: {size}', 'Ya copiados y sin cambios: {size}'],
+  'move.prepare': ['Prepare copy', 'Preparar copia'],
+  'move.ready': ['Prepared files', 'Archivos preparados'],
+  'move.next': [
+    'The source is still broadcasting. Reconnect below with a new code or administrator credentials when convenient. Prepare again to refresh the files, or choose Synchronize and activate for the final switch. You manage the IP address, DNS and domains.',
+    'El origen sigue emitiendo. Cuando te convenga, vuelve a conectarte abajo con un código nuevo o credenciales de administrador. Puedes actualizar la copia con Preparar copia o elegir Sincronizar y activar para hacer el cambio definitivo. La IP, el DNS y los dominios quedan a tu cargo.',
+  ],
+  'move.discard': ['Discard prepared files', 'Descartar archivos preparados'],
+  'move.discard_ask': [
+    'Delete only the temporary files on this server? Both installations will keep running.',
+    '¿Eliminar solo los archivos temporales de este servidor? Ambas instalaciones seguirán funcionando.',
+  ],
+  'move.replace': ['Synchronize and activate', 'Sincronizar y activar'],
   'move.confirm': [
-    'Stop broadcasting on {address} now and replace all RustyCast data here? Sign in afterwards with an account from the source.',
-    '¿Detener ahora la emisión en {address} y reemplazar todos los datos de RustyCast aquí? Después inicia sesión con una cuenta del origen.',
+    'After copying live, stop broadcasting on {address}, copy the last changes and replace all RustyCast data here? A rollback copy is kept. Sign in with a source account afterwards.',
+    '¿Detener la emisión de {address} al terminar la copia en vivo, sincronizar los últimos cambios y reemplazar aquí todos los datos de RustyCast? Se conservará una copia para revertir el cambio. Después inicia sesión con una cuenta del origen.',
   ],
-  'move.copying': ['Copying files', 'Copiando archivos'],
+  'move.copying': ['Copying while broadcasting', 'Copiando sin detener la emisión'],
+  'move.live': [
+    'You can close this page. Neither server will be stopped. Reconnect when you want to switch.',
+    'Puedes cerrar esta página. Ningún servidor se detendrá. Vuelve a conectarte cuando quieras hacer el cambio.',
+  ],
+  'move.auto': [
+    'The source will stop automatically for the final synchronization when this copy finishes.',
+    'El origen se detendrá automáticamente para la sincronización final cuando termine esta copia.',
+  ],
+  'move.syncing': [
+    'Synchronizing database and last changes',
+    'Sincronizando la base de datos y los últimos cambios',
+  ],
   'move.verifying': ['Verifying the transfer', 'Verificando la transferencia'],
   'move.activating': ['Restarting with imported data', 'Reiniciando con los datos importados'],
   'move.reconnect': [
@@ -1731,6 +1755,11 @@ export const texts = {
   'action.access.update': ['Access rules changed', 'Reglas de acceso cambiadas'],
   'action.api_key.create': ['API key created', 'Clave de API creada'],
   'action.api_key.delete': ['API key deleted', 'Clave de API eliminada'],
+  'action.migration.prepare': ['Live copy requested', 'Copia en vivo solicitada'],
+  'action.migration.discard': [
+    'Prepared file cleanup requested',
+    'Limpieza de archivos preparados solicitada',
+  ],
   'action.migration.offer': ['Export requested', 'Exportación solicitada'],
   'action.migration.probe': ['Migration check requested', 'Comprobación de migración solicitada'],
   'action.migration.pull': ['Migration requested', 'Migración solicitada'],

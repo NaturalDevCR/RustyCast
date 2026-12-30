@@ -15,7 +15,13 @@
   let credential = $state('')
   let busy = $state(false)
   const phase = $derived(status?.phase)
-  const active = $derived(phase === 'copying' || phase === 'verifying' || phase === 'activating')
+  const active = $derived(
+    phase === 'preparing' ||
+      phase === 'copying' ||
+      phase === 'syncing' ||
+      phase === 'verifying' ||
+      phase === 'activating',
+  )
   const request = (body: S['MigrationRequest']) => ok(api.POST('/api/v1/migration', { body }))
 
   async function run(body: S['MigrationRequest']) {
@@ -59,6 +65,17 @@
     })
   }
 
+  async function prepare() {
+    if (!status?.code || !status.address) return
+    await run({ action: 'prepare', code: status.code, address: status.address })
+  }
+
+  async function discard() {
+    if (await ask(t('move.discard_ask'), t('move.discard'))) {
+      await run({ action: 'discard' })
+    }
+  }
+
   async function replace() {
     if (!status?.code || !status.address) return
     const { code, address } = status
@@ -76,18 +93,28 @@
     <section class="panel grid gap-3 p-5" aria-live="polite">
       <h2>
         {t(
-          phase === 'copying'
+          phase === 'copying' || phase === 'preparing'
             ? 'move.copying'
-            : phase === 'verifying'
-              ? 'move.verifying'
-              : 'move.activating',
+            : phase === 'syncing'
+              ? 'move.syncing'
+              : phase === 'verifying'
+                ? 'move.verifying'
+                : 'move.activating',
         )}
       </h2>
       {#if status.bytes != null && status.total}
         <progress class="w-full accent-accent" value={status.bytes} max={status.total}></progress>
         <p class="hint">{bytes(status.bytes)} / ≈ {bytes(status.total)}</p>
       {/if}
-      <p>{t('move.reconnect')}</p>
+      <p>
+        {t(
+          phase === 'preparing'
+            ? 'move.live'
+            : phase === 'copying'
+              ? 'move.auto'
+              : 'move.reconnect',
+        )}
+      </p>
     </section>
   {:else if phase === 'offering'}
     <section class="panel grid gap-3 p-5">
@@ -99,8 +126,12 @@
     <section class="panel grid gap-3 p-5">
       <h2>{status.address} · ≈ {bytes(status.total)}</h2>
       <p class="max-w-prose">{t('move.preview')}</p>
+      {#if status.bytes}<p class="hint">{t('move.reusable', { size: bytes(status.bytes) })}</p>{/if}
       <div class="flex flex-wrap gap-2">
-        <button class="btn btn-primary" disabled={busy} onclick={replace}>
+        <button class="btn btn-primary" disabled={busy} onclick={prepare}>
+          {t('move.prepare')}
+        </button>
+        <button class="btn" disabled={busy} onclick={replace}>
           {t('move.replace')}
         </button>
         <button class="btn" disabled={busy} onclick={() => run({ action: 'status' })}>
@@ -109,8 +140,19 @@
       </div>
     </section>
   {:else}
-    {#if phase === 'failed'}
+    {#if phase === 'prepared'}
+      <section class="panel grid gap-3 p-5">
+        <h2>{t('move.ready')}{status.bytes ? ' · ' + bytes(status.bytes) : ''}</h2>
+        <p class="max-w-prose">{t('move.next')}</p>
+        <button class="btn justify-self-start" disabled={busy} onclick={discard}>
+          {t('move.discard')}
+        </button>
+      </section>
+    {:else if phase === 'failed'}
       <p role="alert">{t('move.failed')} {serverText(status.error ?? '')}</p>
+      <button class="btn justify-self-start" disabled={busy} onclick={discard}>
+        {t('move.discard')}
+      </button>
     {:else if phase === 'complete'}
       <p role="status">{t('move.complete', { id: status.rollback ?? '' })}</p>
     {:else if phase === 'exported'}
