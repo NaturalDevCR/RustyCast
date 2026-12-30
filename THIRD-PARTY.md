@@ -44,3 +44,10 @@ programs.
 
 The database for access rules by country is downloaded only when you ask for it. It is
 [DB-IP Lite](https://db-ip.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Deep analysis
+
+The optional [Deep Analysis runtime](docs/deep-packaging.md) is distributed separately. Its
+archive includes license notices, build scripts and the sources for its FFmpeg and libsndfile
+builds. RustyCast downloads the two model checkpoints from their publishers during setup.
+The runtime uses madmom's source code and omits its separate models and data submodule.

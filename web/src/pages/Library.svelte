@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     ArrowUp,
+    AudioLines,
     ChevronRight,
     CircleOff,
     Copy as CopyIcon,
@@ -36,6 +37,7 @@
   import { SvelteSet } from 'svelte/reactivity'
   import { api, ApiError, ok, type S } from '../lib/api'
   import { monitor } from '../lib/audio.svelte'
+  import { DeepWatch } from '../lib/deep.svelte'
   import { bytes, clock, dateTime, song, span } from '../lib/format'
   import { errorText, lang, serverText, t } from '../lib/i18n.svelte'
   import { keyName } from '../lib/keys'
@@ -577,6 +579,30 @@
       await work(() => ok(api.POST('/api/v1/tracks/purge', { body })))
   }
 
+  const queuePath = '/api/v1/modules/deep/queue'
+  const deep = new DeepWatch((signal) => (manager ? ok(api.GET(queuePath, { signal })) : null))
+  const wholeLibrary = $derived(live.can('admin') || live.account?.stations == null)
+  let adding = $state(false)
+  type Scope = { tracks: number[] } | { folder: string } | { all: true }
+  async function enqueue(scope: Scope) {
+    if (adding || !deep.data?.ready) return
+    const question =
+      'tracks' in scope
+        ? t('deep.selection', { n: scope.tracks.length })
+        : 'folder' in scope
+          ? t('deep.folder', { folder: scope.folder })
+          : t('deep.all')
+    const yes = await ask(question + ' ' + t('deep.eligible'), t('deep.add'))
+    if (!yes || adding) return
+    adding = true
+    await attempt(async () => {
+      const { added } = await ok(api.POST(queuePath, { body: scope }))
+      toasts.show(added ? t('deep.added', { n: added }) : t('deep.none'))
+    })
+    adding = false
+    deep.refresh()
+  }
+
   /** Makes several songs of a long recording. */
   const divide = (track: number) =>
     attempt(async () => {
@@ -625,6 +651,15 @@
               run: () => work(() => ok(api.POST('/api/v1/tracks/analyze', { body }))),
             },
             ...(one ? [{ label: t('split'), icon: Scissors, run: () => divide(ids[0]!) }] : []),
+          ]
+        : []),
+      ...(deep.data?.ready && (songs || one)
+        ? [
+            {
+              label: t('deep.title'),
+              icon: AudioLines,
+              run: () => enqueue(songs ? body : { folder: one!.slice(2) }),
+            },
           ]
         : []),
       ...(one && !songs && everywhere
@@ -811,6 +846,15 @@
         <RefreshCw size={18} />
       </button>
       <SplitsLink />
+      {#if deep.data?.ready && view !== 'trash' && (folder || wholeLibrary)}
+        <button
+          class="btn"
+          disabled={adding}
+          onclick={() => enqueue(folder ? { folder } : { all: true })}
+        >
+          <AudioLines size={18} />{t(folder ? 'deep.this_folder' : 'deep.library')}
+        </button>
+      {/if}
       {#if everywhere || live.can('admin')}
         <button class="btn" onclick={() => (dialog = 'moods')}>
           <Smile size={18} />{t('moods')}
@@ -845,6 +889,19 @@
     {/if}
   </header>
 
+  {#if manager && deep.data && (deep.data.queued || deep.data.running != null)}
+    <p class="hint num flex flex-wrap gap-x-3 gap-y-1" role="status">
+      <strong>{t('deep.queue')}</strong>
+      <span>{t('deep.pending', { n: deep.data.queued })}</span>
+      {#if deep.data.running != null}<span>
+          {t('deep.running', { id: deep.data.running })}
+        </span>{/if}
+      {#if live.can('admin')}<a class="underline" href="/admin/modules">
+          {t('admin.modules')}
+        </a>{/if}
+      {#if deep.error}<span class="text-bad">{errorText(deep.error)}</span>{/if}
+    </p>
+  {/if}
   <UploadList />
 
   <div class="panel grid items-start lg:grid-cols-[15rem_minmax(0,1fr)]">

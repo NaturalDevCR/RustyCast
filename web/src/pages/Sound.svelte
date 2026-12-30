@@ -40,53 +40,73 @@
     const p = params
     attempt(async () => {
       await loadPresets()
-      take(await ok(api.GET('/api/v1/stations/{station}/dsp', { params: p })))
+      const sound = await ok(api.GET('/api/v1/stations/{station}/dsp', { params: p }))
+      if (p === params) take(sound)
     })
   })
   $effect(() => live.meter(id))
   onDestroy(() => live.meter(null))
 
-  // Changes are heard at once. Only the newest state is sent, one request at a time.
-  let sending = false
-  let waiting = false
-  async function changed() {
-    waiting = true
-    if (sending) return
-    sending = true
-    while (waiting) {
-      waiting = false
+  // Keep saves and preset choices ordered with previews. Coalesce slider events while
+  // a request is pending, but never drop an explicit Save or overwrite a newer edit.
+  let writes = Promise.resolve()
+  let revision = 0
+  function changed() {
+    const p = params
+    const edit = ++revision
+    writes = writes.then(async () => {
+      if (edit !== revision || p !== params) return
       const settings = $state.snapshot(d) as S['DspSettings']
       const body = { settings, save: false }
-      if (!(await attempt(() => ok(api.PUT('/api/v1/stations/{station}/dsp', { params, body })))))
-        break
+      await attempt(() => ok(api.PUT('/api/v1/stations/{station}/dsp', { params: p, body })))
       await new Promise((r) => setTimeout(r, 80))
-    }
-    sending = false
+    })
   }
 
-  const save = () =>
-    attempt(async () => {
-      const settings = $state.snapshot(d) as S['DspSettings']
-      const body = { settings, save: true }
-      take(await ok(api.PUT('/api/v1/stations/{station}/dsp', { params, body })))
-    }, t('saved'))
+  function commit(preset?: string) {
+    const p = params
+    const edit = ++revision
+    const settings = $state.snapshot(d) as S['DspSettings']
+    const result = writes.then(() =>
+      attempt(
+        async () => {
+          const sound =
+            preset === undefined
+              ? await ok(
+                  api.PUT('/api/v1/stations/{station}/dsp', {
+                    params: p,
+                    body: { settings, save: true },
+                  }),
+                )
+              : await ok(
+                  api.POST('/api/v1/stations/{station}/dsp/preset', {
+                    params: p,
+                    body: { preset },
+                  }),
+                )
+          if (p !== params) return
+          if (edit === revision) take(sound)
+          else saved = JSON.stringify(sound.saved)
+        },
+        preset === undefined ? t('saved') : undefined,
+      ),
+    )
+    writes = result.then(() => {})
+    return result
+  }
+  const save = () => commit()
   function revert() {
     d = JSON.parse(saved) as Full<S['DspSettings']>
     changed()
   }
-  const choose = (preset: string) =>
-    attempt(async () =>
-      take(
-        await ok(api.POST('/api/v1/stations/{station}/dsp/preset', { params, body: { preset } })),
-      ),
-    )
+  const choose = (preset: string) => commit(preset)
   async function savePreset(e: SubmitEvent) {
     e.preventDefault()
     await attempt(async () => {
       const settings = $state.snapshot(d) as S['DspSettings']
       const { id } = await ok(api.POST('/api/v1/presets', { body: { name, settings } }))
       await loadPresets()
-      await choose(String(id))
+      if (!(await choose(String(id)))) return
       naming = false
     }, t('saved'))
   }

@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.18.0"
+    "version": "0.20.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -1114,6 +1114,125 @@
         "operationId": "server_logout",
         "responses": {
           "204": {}
+        }
+      }
+    },
+    "/api/v1/modules/deep": {
+      "get": {
+        "tags": [
+          "modules"
+        ],
+        "operationId": "modules_deep_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "operationId": "modules_deep_action",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeepCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "modules"
+        ],
+        "operationId": "modules_deep_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeepSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/modules/deep/queue": {
+      "get": {
+        "tags": [
+          "modules"
+        ],
+        "operationId": "modules_queue_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepQueue"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "modules"
+        ],
+        "operationId": "modules_queue_deep",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeepSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepAdded"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -6627,6 +6746,17 @@
           }
         }
       },
+      "Action": {
+        "type": "string",
+        "enum": [
+          "install",
+          "repair",
+          "update",
+          "test",
+          "uninstall",
+          "clear"
+        ]
+      },
       "AgcSettings": {
         "type": "object",
         "description": "Slow automatic gain that keeps loudness close to a target.",
@@ -7640,6 +7770,215 @@
             "format": "double",
             "description": "Where the next track comes in.",
             "default": null
+          }
+        }
+      },
+      "DeepAdded": {
+        "type": "object",
+        "required": [
+          "added"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "DeepCommand": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/Action"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeepQueue": {
+        "type": "object",
+        "required": [
+          "ready",
+          "queued"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "DeepSelection": {
+        "type": "object",
+        "properties": {
+          "all": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tracks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeepSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "automatic",
+          "threads",
+          "start_hour",
+          "end_hour",
+          "paused"
+        ],
+        "properties": {
+          "automatic": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "end_hour": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "start_hour": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "threads": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeepStatus": {
+        "type": "object",
+        "required": [
+          "supported",
+          "installed",
+          "external",
+          "ready",
+          "cpus",
+          "progress",
+          "logs",
+          "queued",
+          "settings"
+        ],
+        "properties": {
+          "cpus": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "disk": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "external": {
+            "type": "boolean"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "memory": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "paused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DeepSettings"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

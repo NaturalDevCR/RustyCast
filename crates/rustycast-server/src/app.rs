@@ -234,6 +234,7 @@ pub struct App {
     /// Wakes the analysis threads.
     pub analyze: Signal,
     pub analysis: AnalysisStatus,
+    pub(crate) deep_signal: Signal,
     pub(crate) deep: Mutex<crate::library::deep::Status>,
     /// Held while a song request is checked and stored.
     pub requesting: Mutex<()>,
@@ -281,6 +282,7 @@ impl App {
         let settings = store.setting("server")?.unwrap_or_default();
         let active = Active::new(settings)?;
         let geo = GeoIp::new(config.data_dir.join("country.mmdb"));
+        let deep = Mutex::new(crate::library::deep::Status::load(&store)?);
         let downloads = Module::new(&config, &store);
         Ok(Arc::new(Self {
             store,
@@ -296,7 +298,8 @@ impl App {
             scan: Signal::default(),
             analyze: Signal::default(),
             analysis: AnalysisStatus::default(),
-            deep: Mutex::default(),
+            deep,
+            deep_signal: Signal::default(),
             requesting: Mutex::default(),
             files: Mutex::default(),
             downloads,

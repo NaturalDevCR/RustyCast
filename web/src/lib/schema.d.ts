@@ -610,6 +610,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/modules/deep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["modules_deep_status"];
+        put?: never;
+        post: operations["modules_deep_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["modules_deep_settings"];
+        trace?: never;
+    };
+    "/api/v1/modules/deep/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["modules_queue_status"];
+        put?: never;
+        post: operations["modules_queue_deep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/modules/downloader": {
         parameters: {
             query?: never;
@@ -2564,6 +2596,8 @@ export interface components {
             /** @description `null` means all stations. */
             stations?: number[] | null;
         };
+        /** @enum {string} */
+        Action: "install" | "repair" | "update" | "test" | "uninstall" | "clear";
         /** @description Slow automatic gain that keeps loudness close to a target. */
         AgcSettings: {
             /** @default true */
@@ -2939,6 +2973,55 @@ export interface components {
              * @default null
              */
             mix_at: number | null;
+        };
+        DeepAdded: {
+            added: number;
+        };
+        DeepCommand: {
+            action: components["schemas"]["Action"];
+        };
+        DeepQueue: {
+            queued: number;
+            ready: boolean;
+            /** Format: int64 */
+            running?: number | null;
+        };
+        DeepSelection: {
+            all?: boolean | null;
+            folder?: string | null;
+            tracks?: number[] | null;
+        };
+        DeepSettings: {
+            automatic: boolean;
+            enabled: boolean;
+            /** Format: int32 */
+            end_hour: number;
+            paused: boolean;
+            /** Format: int32 */
+            start_hour: number;
+            threads: number;
+        };
+        DeepStatus: {
+            cpus: number;
+            /** Format: int64 */
+            disk?: number | null;
+            external: boolean;
+            installed: boolean;
+            logs: string[];
+            /** Format: int64 */
+            memory?: number | null;
+            paused?: string | null;
+            problem?: string | null;
+            /** Format: int32 */
+            progress: number;
+            queued: number;
+            ready: boolean;
+            /** Format: int64 */
+            running?: number | null;
+            settings: components["schemas"]["DeepSettings"];
+            stage?: string | null;
+            supported: boolean;
+            version?: string | null;
         };
         DeleteFolder: {
             path: string;
@@ -7057,6 +7140,113 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    modules_deep_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepStatus"];
+                };
+            };
+        };
+    };
+    modules_deep_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeepCommand"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepStatus"];
+                };
+            };
+        };
+    };
+    modules_deep_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeepSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepStatus"];
+                };
+            };
+        };
+    };
+    modules_queue_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepQueue"];
+                };
+            };
+        };
+    };
+    modules_queue_deep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeepSelection"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeepAdded"];
+                };
             };
         };
     };

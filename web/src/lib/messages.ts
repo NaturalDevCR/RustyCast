@@ -5,8 +5,16 @@
 export const messages: Record<string, string> = {
   'recording changed during analysis': 'La grabación cambió durante el análisis',
   'interrupted or timed out': 'El proceso se interrumpió o agotó el tiempo de espera',
-  'worker exited with {}, check Python packages and model cache':
-    'El proceso terminó con {}. Revisa los paquetes de Python y la caché de modelos',
+  'the external Python environment is managed outside RustyCast':
+    'El entorno externo de Python se administra fuera de RustyCast',
+  'unsupported deep analysis platform': 'Esta plataforma no admite el análisis profundo',
+  'worker {}: {}': 'Proceso {}: {}',
+  'excessive worker output': 'El proceso generó demasiados datos',
+  'unexpected runtime release': 'Versión inesperada del entorno de ejecución',
+  'missing FFmpeg': 'Falta FFmpeg',
+  interrupted: 'Interrumpido',
+  'unsafe runtime archive': 'El archivo del entorno de ejecución no es seguro',
+  'invalid runtime path': 'La ruta del entorno de ejecución no es válida',
   'invalid section map': 'El mapa de secciones no es válido',
   // Names, files and folders
   'the name must have 1 to 60 characters': 'El nombre debe tener de 1 a 60 caracteres',
@@ -73,6 +81,11 @@ export const messages: Record<string, string> = {
   'this image cannot be used: {}': 'Esta imagen no se puede usar: {}',
   'deep analysis needs a song between 30 seconds and 10 minutes':
     'El análisis profundo requiere una canción de entre 30 segundos y 10 minutos',
+  'invalid thread count or schedule': 'El número de hilos o el horario no es válido',
+  'not enough memory or disk for deep analysis':
+    'No hay suficiente memoria o espacio en disco para el análisis profundo',
+  'select tracks, a folder or the entire library':
+    'Selecciona canciones, una carpeta o toda la biblioteca',
   'deep analysis is already running': 'Ya hay un análisis profundo en curso',
   'deep analysis is not configured': 'El análisis profundo no está configurado',
   'use up to 64 marks within the song, at least 0.75 seconds apart':

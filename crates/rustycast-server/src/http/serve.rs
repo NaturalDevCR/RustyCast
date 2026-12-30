@@ -136,6 +136,7 @@ pub async fn serve(
         stopping.stopping.store(true, Ordering::Release);
         stopping.scan.notify();
         stopping.analyze.notify();
+        stopping.deep_signal.notify();
         let _ = begin.send(());
         let lives = stopping.lives();
         // Streams end with their station.
@@ -153,7 +154,11 @@ pub async fn serve(
     let module = async {
         if begun.await.is_ok() {
             let limit = Duration::from_secs(5);
-            tokio::join!(app.downloads.finish(limit), app.splits.finish(limit));
+            tokio::join!(
+                app.downloads.finish(limit),
+                app.splits.finish(limit),
+                crate::library::deep::finish(&app, limit)
+            );
         }
     };
     tokio::join!(connections, module).0

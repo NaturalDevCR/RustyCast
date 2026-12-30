@@ -53,6 +53,7 @@ pub async fn start(app: &Arc<App>) -> Result<(), Box<dyn std::error::Error + Sen
     thread("rc-scan").spawn(move || library::watch(weak, media))?;
     let weak = Arc::downgrade(app);
     thread("rc-chores").spawn(move || system::housekeeping(&weak))?;
+    library::deep::start(app)?;
     library::analyze_tracks(app)?;
     tokio::spawn(library::report_analysis(Arc::downgrade(app)));
     downloads::recover(app);

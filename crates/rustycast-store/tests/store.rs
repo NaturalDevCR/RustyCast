@@ -158,7 +158,7 @@ fn listeners_keep_their_recent_requests_after_an_upgrade() {
     let path = dir.path().join("test.db");
     let old = rusqlite::Connection::open(&path).unwrap();
     old.execute_batch(
-        "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+        "DROP TABLE deep_queue; DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
          ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
          ALTER TABLE track DROP COLUMN comment;
          PRAGMA user_version = 12;",
@@ -429,7 +429,7 @@ mod downloads {
         let path = dir.path().join("test.db");
         let old = rusqlite::Connection::open(&path).unwrap();
         old.execute_batch(
-            "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+            "DROP TABLE deep_queue; DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
              ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
              DROP TABLE playlist_excluded; DROP TABLE track_mood; DROP TABLE mood;
              ALTER TABLE download DROP COLUMN names; DROP TABLE track_rhythm; DROP TABLE split;
@@ -1492,7 +1492,7 @@ fn a_database_of_version_8_gets_rules() {
     drop(Store::open(&path).unwrap());
     let c = rusqlite::Connection::open(&path).unwrap();
     c.execute_batch(
-        "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
+        "DROP TABLE deep_queue; DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
              ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
              DROP TABLE playlist_excluded; DROP TABLE track_mood;
          DROP TABLE mood;
@@ -1805,7 +1805,7 @@ fn manual_starts_and_energy_corrections_survive_the_new_analysis() {
     drop(s);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP TABLE track_structure; ALTER TABLE track DROP COLUMN comment;
+        "DROP TABLE deep_queue; DROP TABLE track_structure; ALTER TABLE track DROP COLUMN comment;
          UPDATE track SET rhythm=2; PRAGMA user_version=13;",
     )
     .unwrap();
@@ -1941,7 +1941,10 @@ fn editorial_comments_persist_across_scans_and_protect_existing_notes() {
     let path = s.path().to_owned();
     drop(s);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("ALTER TABLE track DROP COLUMN comment; PRAGMA user_version = 15;").unwrap();
+    db.execute_batch(
+        "DROP TABLE deep_queue; ALTER TABLE track DROP COLUMN comment; PRAGMA user_version = 15;",
+    )
+    .unwrap();
     drop(db);
     let s = Store::open(path).unwrap();
     assert_eq!(s.track(a).unwrap().comment, "");

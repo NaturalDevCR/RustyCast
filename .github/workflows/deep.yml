@@ -1,0 +1,66 @@
+name: Deep Analysis runtime
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["deep-v1"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build CPU runtime
+        run: |
+          mkdir dist
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" debian:bookworm sh /src/deploy/deep/build.sh
+          test -s dist/rustycast-deep-linux-${{ matrix.arch }}.tar.gz
+      - name: Prepare, relocate and analyze offline as an unprivileged user
+        run: sh deploy/deep/test.sh dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deep-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/tags/deep-v1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish separately from server releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum rustycast-deep-linux-{x86_64,aarch64}.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --prerelease --latest=false --title "Deep Analysis runtime v1" \
+            --notes "Optional Linux CPU runtime for RustyCast 0.20. Model weights are fetched separately during installation. See sources/deep-packaging.md and licenses/ in each archive." \
+            SHA256SUMS rustycast-deep-linux-{x86_64,aarch64}.tar.gz

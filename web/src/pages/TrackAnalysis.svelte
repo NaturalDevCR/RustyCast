@@ -3,6 +3,7 @@
   import { api, ok, type S } from '../lib/api'
   import { attempt } from '../lib/toast.svelte'
   import { t } from '../lib/i18n.svelte'
+  import { live } from '../lib/live.svelte'
   import { clock } from '../lib/format'
   import Field from '../ui/Field.svelte'
 
@@ -100,12 +101,18 @@
   })
 </script>
 
+{#snippet modules()}
+  {#if manager && live.can('admin')}
+    <a class="underline" href="/admin/modules">{t('nav.admin')} › {t('admin.modules')}</a>
+  {/if}
+{/snippet}
+
 <div class="grid min-w-0 gap-3 rounded-lg border border-line p-3">
   {#if map.energy.length || map.sections.length}
     <div class="flex flex-wrap justify-between gap-2">
       <h3>{t('entry.profile')}</h3>
       {#if manager && length >= 30 && length <= 600}
-        <div role="group" aria-label={t('entry.detect')} class="flex gap-1">
+        <div role="group" aria-label={t('entry.detect')} class="flex flex-wrap gap-1">
           {#each [false, true] as deep (deep)}
             <button
               type="button"
@@ -121,12 +128,13 @@
       {/if}
     </div>
     {#if map.processing}
-      <p role="status" class="hint">{t('entry.wait')}</p>
+      <p role="status" class="hint">{t(retry ? 'reconnecting' : 'entry.wait')}</p>
     {:else if map.failed}
-      <p role="alert" class="hint">{t('entry.problem')}</p>
+      <p role="alert" class="hint">{t('entry.problem')} {@render modules()}</p>
     {:else if manager && length >= 30 && length <= 600}
       <p class="hint">
         {t(map.cached ? 'entry.cached' : map.available ? 'entry.deep_help' : 'entry.missing')}
+        {#if !map.cached && !map.available}{@render modules()}{/if}
       </p>
     {/if}
     {#if map.evidence}

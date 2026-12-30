@@ -171,6 +171,7 @@ fn save_analysis(
         other => other?,
     }
 
+    super::deep::automatic(app, id);
     let mut index = lock(&shared.index);
     if index.is_none() {
         let mut new = FingerprintIndex::default();

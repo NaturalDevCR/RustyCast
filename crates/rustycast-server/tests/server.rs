@@ -18,6 +18,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 #[path = "server/comments.rs"]
 mod comments;
+#[path = "server/deep.rs"]
+mod deep;
 #[path = "server/downloads.rs"]
 mod downloads;
 #[path = "server/harmonic.rs"]
@@ -692,6 +694,39 @@ fn events_arrive_over_the_websocket() {
     });
     let history = s.api(&admin, "GET", &format!("/stations/{id}/history"), Value::Null).ok();
     assert_eq!((&history[0]["track"], &history[1]["ending"]), (&track, &json!("skipped")));
+    s.shut_down();
+}
+
+#[test]
+fn station_eq_survives_a_restart_but_a_preview_does_not() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let path = format!("/stations/{id}/dsp");
+    let mut settings = s.app.live(id).unwrap().engine().unwrap().dsp();
+    settings.eq.enabled = true;
+    settings.eq.bands[2].gain_db = -7.0;
+    settings.eq.bands[2].dynamic.enabled = true;
+    let update = |settings, save| {
+        s.api(&admin, "PUT", &path, json!({"settings":settings, "save":save})).ok()
+    };
+    update(settings, true);
+    let mut preview = settings;
+    preview.eq.bands[2].gain_db = 2.0;
+    update(preview, false);
+    assert_eq!(s.app.live(id).unwrap().engine().unwrap().dsp(), preview);
+    // Reopen through the same migration that runs during an upgrade from schema 16.
+    let dir = s.shut_down();
+    rusqlite::Connection::open(dir.path().join("rustycast.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE deep_queue; PRAGMA user_version=16;")
+        .unwrap();
+    let s = Server::open(dir);
+    assert_eq!(s.app.store.deep_pending(None).unwrap(), 0);
+    assert_eq!(s.app.store.station(id).unwrap().dsp, settings);
+    assert_eq!(s.app.live(id).unwrap().engine().unwrap().dsp(), settings);
+    let after = s.api(&admin, "GET", &path, Value::Null).ok();
+    assert_eq!(after["active"], after["saved"]);
     s.shut_down();
 }
 

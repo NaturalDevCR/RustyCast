@@ -167,7 +167,13 @@ Open a song to listen from a section. Managers can mark a verse, rhythm change o
 
 **Learn from corrections** is off by default. With smart starts enabled, the auto-DJ can adjust its confidence by up to 15 percentage points after corrections on three songs of a similar entry type in the playlist. Five manual energy scores in the same energy range allow an adjustment of up to one point for other songs. Removing the corrections removes their influence. Manual ratings stay intact.
 
-**Deep · experimental** runs on demand after [local model setup](installation.md#optional-deep-analysis). It separates vocals and estimates sections independently. Compare it with Standard on a difficult song. The server saves the results for that recording so you can switch back and forth without repeating the separation. Your corrections apply in both modes. Listen before making a permanent cue, especially with sound effects, spoken intros and backing vocals.
+**Deep · experimental** is available after [local model setup](installation.md#optional-deep-analysis). It separates vocals and estimates sections independently. Compare it with Standard on a difficult song. The server saves the results for that recording so you can switch back and forth without repeating the separation. Your corrections apply in both modes. Listen before making a permanent cue, especially with sound effects, spoken intros and backing vocals.
+
+To process everything, open the root of **Music library**, choose **Deep analysis of entire library** and confirm. Filters do not limit this action. Inside a folder the button processes that folder and its subfolders. You can also queue selected songs. Managers assigned to particular stations can use their permitted folders or songs.
+
+The queue includes tracks that have completed standard analysis, last 30 seconds to 10 minutes, and have no deep result. An entry already waiting or running is skipped. One song runs at a time, at low priority on Linux. Successful results become active. Failed tracks keep their previous analysis and can be queued again. Progress survives a restart. The running track can start again.
+
+In **Administration → Modules → Deep analysis**, choose the CPU thread count and optionally queue new recordings after standard analysis. The schedule uses whole hours on the server clock. For example, 22 to 6 allows new jobs from 22:00 until just before 06:00. Equal times allow the entire day. Pausing and clearing apply to waiting work, so the current song can finish. The Deep button on an individual song requests immediate analysis, even outside the queue hours.
 
 ### Smart transitions
 
