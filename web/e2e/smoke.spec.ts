@@ -54,9 +54,25 @@ test('migration previews both admin login methods before replacement', async () 
       await route.fulfill({
         json: { phase: 'preview', address: '10.0.0.2', code: 'temporary', total: 2000000 },
       })
-    } else if (body.action === 'prepare') {
-      expect(body).toEqual({ action: 'prepare', address: '10.0.0.2', code: 'temporary' })
-      await route.fulfill({ json: { phase: 'prepared', bytes: 100000 } })
+    } else if (['prepare', 'schedule', 'refresh'].includes(body.action)) {
+      if (body.action === 'prepare')
+        expect(body).toEqual({
+          action: 'prepare',
+          address: '10.0.0.2',
+          code: 'temporary',
+          minutes: 30,
+        })
+      await route.fulfill({
+        json: {
+          phase: 'prepared',
+          bytes: 100000,
+          sync_peer: '10.0.0.2',
+          sync_source: false,
+          minutes: body.minutes ?? 0,
+          last_sync: 100,
+          next_sync: 200,
+        },
+      })
     } else if (body.action === 'pull') {
       expect(body).toEqual({
         action: 'pull',
@@ -78,8 +94,17 @@ test('migration previews both admin login methods before replacement', async () 
     await button('Check connection and space').click()
     await expect(page.getByText(/There is enough space/)).toBeVisible()
     if (method === 'key') {
+      await expect(page.getByLabel('Update prepared files')).toHaveValue('15')
+      await page.getByLabel('Update prepared files').selectOption('30')
       await button('Prepare copy').click()
       await expect(page.getByText(/The source is still broadcasting/)).toBeVisible()
+      await expect(page.getByLabel('Update prepared files')).toHaveValue('30')
+      await page.getByLabel('Update prepared files').selectOption('0')
+      await expect(
+        page.getByText('Paused', { exact: true }).filter({ visible: true }),
+      ).toBeVisible()
+      await button('Sync now').click()
+      await expect.poll(() => actions.includes('refresh')).toBeTruthy()
       expect(actions).not.toContain('pull')
     }
   }

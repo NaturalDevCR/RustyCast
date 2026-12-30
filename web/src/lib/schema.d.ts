@@ -4049,6 +4049,19 @@ export interface components {
             action: "prepare";
             address: string;
             code: string;
+            /** Format: int32 */
+            minutes?: number | null;
+        } | {
+            /** @enum {string} */
+            action: "schedule";
+            /** Format: int32 */
+            minutes: number;
+        } | {
+            /** @enum {string} */
+            action: "refresh";
+        } | {
+            /** @enum {string} */
+            action: "unpair";
         } | {
             /** @enum {string} */
             action: "discard";
@@ -4078,10 +4091,31 @@ export interface components {
             code: string | null;
             /** @default null */
             error: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            last_sync: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            minutes: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            next_sync: number | null;
             /** @default  */
             phase: string;
             /** @default null */
             rollback: string | null;
+            /** @default null */
+            sync_error: string | null;
+            /** @default null */
+            sync_peer: string | null;
+            /** @default null */
+            sync_source: boolean | null;
             /**
              * Format: int64
              * @default null

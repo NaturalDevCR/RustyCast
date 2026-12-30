@@ -115,7 +115,10 @@ class Transfer(unittest.TestCase):
         self.enterContext(patch.multiple(t, PORT=port, TTL=8))
         self.actions = fixture.actions
         self.status = fixture.root / "status.json"
-        self.enterContext(patch.object(t, "STATUS", self.status))
+        self.sync_actions = []
+        self.enterContext(patch.multiple(t, STATUS=self.status, LOCK=fixture.root / "lock",
+                                         PAIR=fixture.root / "vm-pair.json",
+                                         sync_service=self.sync_actions.append))
         self.connect_source()
 
     def connect_source(self, on_stop=None):
@@ -128,6 +131,7 @@ class Transfer(unittest.TestCase):
             reader.close()
             try:
                 t.STATUS = self.source.parent / "export-status.json"
+                t.PAIR = self.source.parent / "source-pair.json"
                 def service(action):
                     self.actions.append(action)
                     if action == "stop" and on_stop:
@@ -174,6 +178,116 @@ class Transfer(unittest.TestCase):
         self.assertEqual((self.vm / "media/large").read_bytes(), (self.source / "media/large").read_bytes())
         self.assertEqual(m.config(self.vm)["listen"], "0.0.0.0:9555")
         self.assertEqual(m.inventory(self.vm / m.DB, self.vm / "media")["station_dsp_schedule"], 1)
+
+    def pair_for_sync(self):
+        self.setup_pair()
+        t.job(m, self.request | {"action": "prepare", "minutes": 15}, lambda **r: None)
+        self.assert_source_actions([])
+        self.assertEqual(self.sync_actions, ["start"])
+        pair = t.pairing()
+        self.assertEqual(pair["minutes"], 15)
+        self.assertEqual(pair["next_sync"] - pair["last_sync"], 900)
+        self.assertNotEqual(self.code, pair["code"])
+        self.assertNotIn(pair["code"], json.dumps(t.public_status({})))
+        self.assertEqual(t.PAIR.stat().st_mode & 0o777, 0o600)
+        self.grant = self.source.parent / "source-pair.json"
+        self.assertNotIn(self.code.split(".")[1], self.grant.read_text())
+
+    def start_listener(self):
+        # A separate process group simulates the source unit after a reboot.
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            m.DATA = self.source
+            t.PAIR = self.grant
+            try:
+                if os.geteuid() == 0:
+                    t.sync_daemon(m)
+                else:
+                    t.supervise(m, {"action": "listen", "pair": t.pairing()}, self.user,
+                                {}, None, None)
+            finally:
+                os._exit(0)
+
+        def stop():
+            try:
+                os.killpg(pid, 15)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+
+        self.addCleanup(stop)
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", t.PORT), timeout=.5):
+                    return
+            except OSError:
+                time.sleep(.02)
+        self.fail("source refresh listener did not start")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_scheduled_copy_pause_resume_revoke_and_no_cutover(self):
+        self.pair_for_sync()
+        self.start_listener()
+        pair = t.pairing()
+        # A leaked read-only token cannot start a cutover.
+        with self.assertRaises(ValueError):
+            t.job(m, self.request | {"code": pair["code"]}, lambda **r: None)
+        self.assertFalse(self.actions)
+        old = (t.cache_dir(m) / "index.json").read_bytes()
+        new = self.source / "media/new"
+        new.write_bytes(b"auto")
+        new.chmod(0o644)
+        t.tick(m)
+        self.assertEqual(old, (t.cache_dir(m) / "index.json").read_bytes())
+        with self.assertRaises(ValueError):
+            t.job(m, {"action": "schedule", "minutes": 1}, lambda **r: None)
+        t.job(m, {"action": "schedule", "minutes": 0}, lambda **r: None)
+        self.assertIsNone(t.pairing()["next_sync"])
+        t.tick(m)
+        self.assertEqual(old, (t.cache_dir(m) / "index.json").read_bytes())
+        t.job(m, {"action": "schedule", "minutes": 5}, lambda **r: None)
+        self.assertEqual(t.pairing()["minutes"], 5)
+        t.store_pair(t.pairing() | {"next_sync": 1})
+        with t.LOCK.open("a") as lock:
+            t.fcntl.flock(lock, t.fcntl.LOCK_EX)
+            t.tick(m)
+            self.assertEqual(t.pairing()["next_sync"], 1)
+        t.tick(m)
+        self.assertNotIn("sync_error", t.pairing())
+        self.assertGreater(t.pairing()["next_sync"], time.time())
+        self.assertNotEqual(old, (t.cache_dir(m) / "index.json").read_bytes())
+        self.assertTrue(any(p.read_bytes() == b"auto" for p in t.cache_dir(m).iterdir()))
+        new.unlink()
+        t.job(m, {"action": "refresh"}, lambda **r: None)
+        self.assertFalse(any(p.read_bytes() == b"auto" for p in t.cache_dir(m).iterdir()))
+        t.job(m, {"action": "unpair"}, lambda **r: None)
+        for _ in range(100):
+            if not self.grant.exists():
+                break
+            time.sleep(.01)
+        self.assertFalse(self.grant.exists())
+        self.assertIsNone(t.pairing())
+        self.assertTrue(t.cache_dir(m).exists())
+        self.assertFalse(self.actions)
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_schedule_retries_offline_and_ends_on_handoff(self):
+        self.pair_for_sync()
+        t.store_pair(t.pairing() | {"next_sync": 1})
+        t.tick(m)
+        self.assertIn("sync_error", t.pairing())
+        self.assertGreater(t.pairing()["next_sync"], time.time())
+        self.assertFalse(self.actions)
+        self.connect_source()
+        t.job(m, self.request, lambda **r: None)
+        self.assert_source_actions(["stop"])
+        self.assertEqual(self.actions, ["stop", "start"])
+        self.assertFalse(self.grant.exists())
+        self.assertIsNone(t.pairing())
+        t.tick(m)
+        self.assertFalse(t.cache_dir(m).exists())
 
     def assert_source_actions(self, expected):
         for _ in range(100):

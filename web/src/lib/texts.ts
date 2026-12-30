@@ -1207,8 +1207,8 @@ export const texts = {
   'move.check': ['Check connection and space', 'Verificar conexión y espacio'],
   'move.offer': ['Copy from this server', 'Copiar desde este servidor'],
   'move.source': [
-    'Generate a code here to enter on the destination with this server’s private IP. Anyone with the code and network access can stop the broadcast and copy all data, including credentials.',
-    'Genera aquí un código para introducirlo en el destino junto con la IP privada de este servidor. Quien tenga el código y acceso a la red podrá detener la emisión y copiar todos los datos, incluidas las credenciales.',
+    'Generate a code here to enter on the destination with this server’s private IP. Anyone with the code and network access can stop the broadcast and copy all data, including credentials, and authorize recurring copies.',
+    'Genera aquí un código para introducirlo en el destino junto con la IP privada de este servidor. Quien tenga el código y acceso a la red podrá detener la emisión y copiar todos los datos, incluidas las credenciales, y autorizar copias periódicas.',
   ],
   'move.generate': ['Generate code', 'Generar código'],
   'move.expires': [
@@ -1221,6 +1221,32 @@ export const texts = {
   ],
   'move.reusable': ['Already copied and unchanged: {size}', 'Ya copiados y sin cambios: {size}'],
   'move.prepare': ['Prepare copy', 'Preparar copia'],
+  'move.frequency': ['Update prepared files', 'Actualizar archivos preparados'],
+  'move.interval_hint': [
+    'Applies to Prepare copy only. Recurring copies continue after closing the panel and never activate the destination.',
+    'Solo se aplica a Preparar copia. La sincronización continúa al cerrar el panel y nunca activa el destino.',
+  ],
+  'move.once': ['Once only', 'Solo una vez'],
+  'move.every': ['Every {n} minutes', 'Cada {n} minutos'],
+  'move.recurring': ['Automatic synchronization', 'Sincronización automática'],
+  'move.last': ['Last successful copy', 'Última copia correcta'],
+  'move.upcoming': ['Next attempt', 'Próximo intento'],
+  'move.paused': ['Paused', 'En pausa'],
+  'move.refresh': ['Sync now', 'Sincronizar ahora'],
+  'move.unpair': ['Revoke access', 'Revocar acceso'],
+  'move.unpair_ask': [
+    'End recurring access between these servers? Prepared files will be kept.',
+    '¿Terminar el acceso periódico entre estos servidores? Los archivos preparados se conservarán.',
+  ],
+  'move.permission': [
+    'The paired VM can read library files and other RustyCast files while broadcasting. This permission cannot stop the station. You can revoke it here.',
+    'La VM vinculada puede leer la biblioteca y otros archivos de RustyCast durante la emisión. Este permiso no le permite detener la emisora. Puedes revocarlo aquí.',
+  ],
+  'move.waiting': [
+    'The source is still broadcasting. To switch, connect again below and confirm Synchronize and activate. The database is copied at that time.',
+    'El origen sigue emitiendo. Para hacer el cambio, vuelve a conectarte abajo y confirma Sincronizar y activar. En ese momento se copiará la base de datos.',
+  ],
+  'move.sync_error': ['Check automatic synchronization.', 'Revisa la sincronización automática.'],
   'move.ready': ['Prepared files', 'Archivos preparados'],
   'move.next': [
     'The source is still broadcasting. Reconnect below with a new code or administrator credentials when convenient. Prepare again to refresh the files, or choose Synchronize and activate for the final switch. You manage the IP address, DNS and domains.',
@@ -1755,6 +1781,15 @@ export const texts = {
   'action.access.update': ['Access rules changed', 'Reglas de acceso cambiadas'],
   'action.api_key.create': ['API key created', 'Clave de API creada'],
   'action.api_key.delete': ['API key deleted', 'Clave de API eliminada'],
+  'action.migration.schedule': ['Sync interval changed', 'Intervalo de sincronización modificado'],
+  'action.migration.refresh': [
+    'File synchronization requested',
+    'Sincronización de archivos solicitada',
+  ],
+  'action.migration.unpair': [
+    'Migration access revocation requested',
+    'Revocación del acceso de migración solicitada',
+  ],
   'action.migration.prepare': ['Live copy requested', 'Copia en vivo solicitada'],
   'action.migration.discard': [
     'Prepared file cleanup requested',

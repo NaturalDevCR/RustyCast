@@ -1,0 +1,20 @@
+[Unit]
+Description=RustyCast recurring migration copy
+After=network-online.target rustycast.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/.rustycast-sync.json
+
+[Service]
+ExecStart=/usr/local/sbin/rustycast-migrate --sync
+Restart=on-failure
+RestartSec=15
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

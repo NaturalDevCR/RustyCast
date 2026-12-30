@@ -10193,6 +10193,62 @@
               },
               "code": {
                 "type": "string"
+              },
+              "minutes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "minutes",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "schedule"
+                ]
+              },
+              "minutes": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "refresh"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "unpair"
+                ]
               }
             }
           },
@@ -10304,6 +10360,31 @@
             ],
             "default": null
           },
+          "last_sync": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null,
+            "minimum": 0
+          },
+          "next_sync": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
           "phase": {
             "type": "string",
             "default": ""
@@ -10311,6 +10392,27 @@
           "rollback": {
             "type": [
               "string",
+              "null"
+            ],
+            "default": null
+          },
+          "sync_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "sync_peer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "sync_source": {
+            "type": [
+              "boolean",
               "null"
             ],
             "default": null

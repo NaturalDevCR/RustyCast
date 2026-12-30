@@ -55,6 +55,8 @@ healthy() {
 
 uninstall() {
   systemctl disable --now rustycast 2>/dev/null || true
+  systemctl disable --now rustycast-sync.service 2>/dev/null || true
+  rm -f /etc/systemd/system/rustycast-sync.service /var/lib/.rustycast-sync.json
   systemctl disable --now rustycast-migrate.socket 2>/dev/null || true
   rm -f /etc/systemd/system/rustycast-migrate.socket /etc/systemd/system/rustycast-migrate@.service
   rm -f /usr/local/lib/rustycast/transfer.py
@@ -72,9 +74,18 @@ install_migrator() {
       install -d /usr/local/lib/rustycast
       install -m 644 "$1/transfer.py" /usr/local/lib/rustycast/
       install -m 644 "$1/rustycast-migrate.socket" "$1/rustycast-migrate@.service" /etc/systemd/system/
+      if [ -f "$1/rustycast-sync.service" ]; then
+        install -m 644 "$1/rustycast-sync.service" /etc/systemd/system/
+      fi
       systemctl daemon-reload
       if [ -x /usr/bin/openssl ] && /usr/bin/python3 -I -c 'import tomllib, ssl, sqlite3' 2>/dev/null; then
         systemctl enable --now --quiet rustycast-migrate.socket
+        if [ -f "$1/rustycast-sync.service" ]; then
+          systemctl enable --quiet rustycast-sync.service
+          if [ -f /var/lib/.rustycast-sync.json ]; then
+            systemctl start rustycast-sync.service
+          fi
+        fi
       else
         say "For panel migration install Python 3.11+ and OpenSSL, then run the installer again."
       fi

@@ -25,7 +25,10 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
 enum MigrationRequest {
     Status,
     Offer,
-    Prepare { address: String, code: String },
+    Prepare { address: String, code: String, minutes: Option<u16> },
+    Schedule { minutes: u16 },
+    Refresh,
+    Unpair,
     Discard,
     Probe { address: String, credential: String, method: LoginMethod, name: Option<String> },
     Pull { address: String, code: String, replace: bool },
@@ -49,6 +52,12 @@ struct MigrationStatus {
     total: Option<u64>,
     rollback: Option<String>,
     error: Option<String>,
+    sync_peer: Option<String>,
+    sync_source: Option<bool>,
+    minutes: Option<u16>,
+    last_sync: Option<i64>,
+    next_sync: Option<i64>,
+    sync_error: Option<String>,
 }
 
 #[cfg(unix)]
@@ -91,6 +100,9 @@ async fn migration(
     auth.need(Role::Admin)?;
     let action = match &body {
         MigrationRequest::Status => None,
+        MigrationRequest::Schedule { .. } => Some("migration.schedule"),
+        MigrationRequest::Refresh => Some("migration.refresh"),
+        MigrationRequest::Unpair => Some("migration.unpair"),
         MigrationRequest::Prepare { .. } => Some("migration.prepare"),
         MigrationRequest::Discard => Some("migration.discard"),
         MigrationRequest::Offer => Some("migration.offer"),

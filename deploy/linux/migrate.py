@@ -416,11 +416,12 @@ def restore(args, user):
 
 
 def main():
-    if sys.argv[1:] == ["--panel"]:
+    if sys.argv[1:] in (["--panel"], ["--sync"]):
         # Only import the root-installed companion, even if invoked from a writable directory.
         sys.path.insert(0, "/usr/local/lib/rustycast")
         import transfer
-        transfer.panel(sys.modules[__name__])
+        entry = transfer.panel if sys.argv[1] == "--panel" else transfer.sync_daemon
+        entry(sys.modules[__name__])
         return
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(required=True, dest="command")

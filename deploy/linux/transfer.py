@@ -1,4 +1,4 @@
-"""One migration per host, activated by a local systemd socket. No permanent TCP listener."""
+"""One migration per host, activated by a local systemd socket. Optional read-only synchronization."""
 
 from contextlib import closing
 import fcntl
@@ -30,6 +30,139 @@ STATUS = Path("/run/rustycast-migrate.json")
 LAN = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 BLOCK = 1024 * 1024
 TTL = 600
+
+
+# Outside both trees, never copied into the destination or returned by the API.
+PAIR = Path("/var/lib/.rustycast-sync.json")
+LOCK = Path("/run/rustycast-migrate.lock")
+INTERVALS = (0, 5, 15, 30, 60)
+
+
+def pairing():
+    try:
+        return json.loads(PAIR.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def store_pair(pair):
+    with tempfile.NamedTemporaryFile(mode="w", dir=PAIR.parent, delete=False) as out:
+        json.dump(pair, out)
+    os.replace(out.name, PAIR)
+
+
+def sync_service(action):
+    subprocess.run(["systemctl", action, "rustycast-sync.service"], check=True,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def interval(value):
+    check(type(value) is int and value in INTERVALS, "Invalid synchronization interval")
+    return value
+
+
+def due(pair):
+    return int(time.time()) + pair["minutes"] * 60 if pair["minutes"] else None
+
+
+def public_status(report):
+    pair = pairing()
+    if not pair:
+        return report
+    report = dict(report, sync_peer=pair["address"], sync_source=pair["source"])
+    if not pair["source"]:
+        for key in ("minutes", "last_sync", "next_sync", "sync_error"):
+            report[key] = pair.get(key)
+    return report
+
+
+def listen_sync(m, control, changes, pair):
+    # This process has dropped privileges. It cannot handle a cutover, even if a
+    # caller with the recurring token asks for one. Ordinary offers use another token.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.TemporaryDirectory() as folder:
+        pem = Path(folder) / "sync.pem"
+        pem.write_text(pair["pem"])
+        context.load_cert_chain(pem)
+    with socket.create_server(("0.0.0.0", PORT)) as listener:
+        while True:
+            raw, (ip, _) = listener.accept()
+            with raw:
+                if ip != pair["address"]:
+                    continue
+                raw.settimeout(10)
+                try:
+                    with context.wrap_socket(raw, server_side=True) as conn, conn.makefile("rwb") as wire:
+                        req = receive(wire)
+                        if req.get("protocol") != 2 or not hmac.compare_digest(
+                                pair["secret"], req.get("secret", "")):
+                            continue
+                        if req.get("action") == "unpair":
+                            send(control, phase="revoked")
+                            check(receive(control).get("revoked"), "Could not revoke access")
+                            try:
+                                send(wire, revoked=True)
+                            except OSError:
+                                pass  # Revocation still takes effect after a lost acknowledgement.
+                            return
+                        if req.get("action") != "refresh":
+                            continue
+                        conn.settimeout(600)
+                        media = m.media_path(m.config(m.DATA) | changes)
+                        roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
+                        send(wire, machine=platform.machine(), protocol=2)
+                        _, files = live_list(m, roots, wire)
+                        if receive(wire).get("ready") is not True:
+                            continue
+                        send_live(wire, files)
+                        if receive(wire).get("copied") is True:
+                            send(wire, prepared=True)
+                except (ValueError, KeyError, TypeError, OSError, sqlite3.Error):
+                    # A disconnected VM can retry with the same read-only grant.
+                    continue
+
+
+def refresh_once(m, pair, reply):
+    request = {"action": "refresh", "address": pair["address"], "code": pair["code"]}
+    try:
+        transfer_job(m, request, reply)
+    except Exception as error:
+        pair["sync_error"] = str(error)[:300]
+        save(phase="prepared")
+    else:
+        pair["last_sync"] = int(time.time())
+        pair.pop("sync_error", None)
+    pair["next_sync"] = due(pair)
+    store_pair(pair)
+
+
+def tick(m):
+    # Re-read the schedule under the CLI/panel lock. A due timer never races a
+    # manual activation, a discard, a pause or a refresh that took a long time.
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        pair = pairing()
+        if pair and not pair["source"] and pair["next_sync"] and pair["next_sync"] <= time.time():
+            refresh_once(m, pair, lambda **result: None)
+
+
+def sync_daemon(m):
+    os.umask(0o077)
+    check(os.geteuid() == 0 and m.DATA.is_dir() and m.DATA.resolve() == m.DATA,
+          "Expected standard Linux installation")
+    pair = pairing()
+    if not pair:
+        return
+    if pair["source"]:
+        supervise(m, {"action": "listen", "pair": pair}, pwd.getpwnam("rustycast"),
+                  m.environment(), None, None)
+        return
+    while PAIR.exists():
+        tick(m)
+        time.sleep(10)
 
 
 def check(condition, message):
@@ -101,13 +234,13 @@ def certificate():
     with tempfile.TemporaryDirectory() as tmp:
         key, cert = Path(tmp) / "key", Path(tmp) / "cert"
         subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "ec",
-                        "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                        "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
                         "-subj", "/CN=rustycast-migration", "-keyout", key, "-out", cert],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-        return context, fingerprint
+        return context, fingerprint, cert.read_text() + key.read_text()
 
 
 class Sender:
@@ -318,7 +451,7 @@ def offer(m, control, changes):
     media = m.media_path(m.config(m.DATA) | changes)
     roots = m.sources(changes.copy(), media if not media.is_relative_to(m.DATA) else None)
     check(not (m.DATA / m.DB).is_symlink(), "Invalid database path")
-    context, fingerprint = certificate()
+    context, fingerprint, pem = certificate()
     secret = secrets.token_hex(24)
     with socket.create_server(("0.0.0.0", PORT)) as listener:
         deadline = time.monotonic() + TTL
@@ -355,8 +488,14 @@ def offer(m, control, changes):
                     send_live(wire, files)
                     check(receive(wire).get("copied") is True, "Live copy interrupted")
                     if req["action"] == "prepare":
+                        if req.get("recurring") is True:
+                            token = secrets.token_hex(24)
+                            send(control, phase="grant", address=ip, secret=token, pem=pem)
+                            check(receive(control).get("granted"), "Cannot enable synchronization")
+                            send(wire, prepared=True, token=token)
+                        else:
+                            send(wire, prepared=True)
                         send(control, phase="released")
-                        send(wire, prepared=True)
                         return
 
                     def reference(rel, st):
@@ -382,7 +521,7 @@ def offer(m, control, changes):
 
 
 def incoming(m, control, request, stage, user):
-    copy = request["action"] in ("prepare", "pull")
+    copy = request["action"] in ("prepare", "pull", "refresh", "unpair")
     if copy or request["method"] == "code":
         ip = address(request["address"])
         code = request["code" if copy else "credential"]
@@ -394,11 +533,16 @@ def incoming(m, control, request, stage, user):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((ip, PORT), timeout=10) as raw, context.wrap_socket(raw) as conn:
+    with socket.create_connection((ip, PORT), timeout=5 if request["action"] == "unpair" else 10) as raw, context.wrap_socket(raw) as conn:
         check(hmac.compare_digest(hashlib.sha256(conn.getpeercert(True)).hexdigest(), fingerprint),
               "Pairing certificate mismatch")
         with conn.makefile("rwb") as wire:
-            send(wire, secret=secret, action=request["action"], protocol=2)
+            recurring = request["action"] == "prepare" and bool(request.get("minutes"))
+            send(wire, secret=secret, action=request["action"], protocol=2, recurring=recurring)
+            if request["action"] == "unpair":
+                check(receive(wire).get("revoked") is True, "Source did not confirm revocation")
+                send(control, phase="revoked")
+                return
             conn.settimeout(600 if copy else 100)
             info = receive(wire)
             check(info["machine"] == platform.machine() and info["protocol"] == 2,
@@ -413,13 +557,18 @@ def incoming(m, control, request, stage, user):
                 send(control, phase="preview", total=total, bytes=reusable, address=ip, code=code)
                 return
             listen = m.config(m.DATA).get("listen", "0.0.0.0:8000")
-            phase = "preparing" if request["action"] == "prepare" else "copying"
+            phase = "copying" if request["action"] == "pull" else "preparing"
             send(control, phase=phase, bytes=0, total=total)
             send(wire, ready=True)
             cached = receive_live(wire, cache, files, ready, control, total, phase)
-            if request["action"] == "prepare":
+            if request["action"] in ("prepare", "refresh"):
                 send(wire, copied=True)
-                check(receive(wire).get("prepared") is True, "Live copy interrupted")
+                result = receive(wire)
+                check(result.get("prepared") is True, "Live copy interrupted")
+                if recurring:
+                    token = result.get("token", "")
+                    check(re.fullmatch("[0-9a-f]{48}", token), "Source does not support recurring copies")
+                    send(control, phase="schedule", code=f"{fingerprint}.{token}")
                 send(control, phase="prepared", bytes=cached, address=ip)
                 return
             check(all(intact(cache / k, v) for k, v in ready.items()),
@@ -457,6 +606,8 @@ def worker(m, sock, user, request, changes, stage):
         try:
             if request["action"] == "offer":
                 offer(m, control, changes)
+            elif request["action"] == "listen":
+                listen_sync(m, control, changes, request["pair"])
             else:
                 incoming(m, control, request, stage, user)
         except Exception as error:
@@ -497,6 +648,10 @@ def supervise(m, request, user, changes, root, reply):
                     if phase == "offering":
                         save(phase=phase)
                         reply(**result)
+                    elif phase == "grant":
+                        store_pair(dict(source=True, address=address(result["address"]),
+                                        secret=result["secret"], pem=result["pem"]))
+                        send(control, granted=True)
                     elif phase in ("expired", "released"):
                         save(phase="idle")
                         return
@@ -505,6 +660,7 @@ def supervise(m, request, user, changes, root, reply):
                         m.service("stop")
                         send(control, stopped=True)
                     elif phase == "commit" and restart:
+                        PAIR.unlink(missing_ok=True)
                         save(phase="exported")
                         restart = False
                         send(control, committed=True)
@@ -512,12 +668,24 @@ def supervise(m, request, user, changes, root, reply):
                     else:
                         raise ValueError("Invalid export state")
                 elif action == "probe" and phase == "preview":
-                    reply(**result)
+                    reply(**public_status(result))
                     return
-                elif action == "prepare" and phase == "prepared":
+                elif action == "listen" and phase == "revoked":
+                    PAIR.unlink(missing_ok=True)
+                    send(control, revoked=True)
+                    return
+                elif action == "unpair" and phase == "revoked":
+                    return
+                elif action == "prepare" and phase == "schedule":
+                    pair = dict(source=False, address=address(request["address"]), code=result["code"],
+                                minutes=interval(request["minutes"]), last_sync=int(time.time()))
+                    pair["next_sync"] = due(pair)
+                    store_pair(pair)
+                    sync_service("start")
+                elif action in ("prepare", "refresh") and phase == "prepared":
                     save(**result)
                     return
-                elif action in ("pull", "prepare") and phase in ("preparing", "copying", "syncing", "verifying"):
+                elif action in ("pull", "prepare", "refresh") and phase in ("preparing", "copying", "syncing", "verifying"):
                     save(**result)
                     reply(**result)
                 elif action == "pull" and phase == "activate":
@@ -532,16 +700,69 @@ def supervise(m, request, user, changes, root, reply):
                 m.service("start")
 
 
+def disconnect(m, pair):
+    # Drop the local grant even when the other guest is offline.
+    sync_service("stop")
+    PAIR.unlink(missing_ok=True)
+    if not pair["source"]:
+        try:
+            request = dict(action="unpair", address=pair["address"], code=pair["code"])
+            supervise(m, request, pwd.getpwnam("rustycast"), {}, None, None)
+        except Exception:
+            return "Source unreachable. Revoke access on the source too"
+    return None
+
+
 def job(m, request, reply):
     action = request["action"]
-    check(action in ("probe", "pull", "prepare", "discard", "offer"), "Unknown migration action")
-    cache = cache_dir(m)
-    if action == "discard":
-        if cache.exists():
+    pair = pairing()
+    if action in ("unpair", "discard"):
+        warning = disconnect(m, pair) if pair else None
+        cache = cache_dir(m)
+        if action == "discard" and cache.exists():
             shutil.rmtree(cache)
-        save(phase="idle")
-        reply(phase="idle")
+        result = dict(phase="prepared" if (cache / "index.json").is_file() else "idle",
+                      sync_error=warning)
+        save(**result)
+        reply(**result)
         return
+    if action in ("schedule", "refresh"):
+        check(pair and not pair["source"], "Prepare a recurring copy first")
+        if action == "schedule":
+            pair["minutes"] = interval(request["minutes"])
+            pair["next_sync"] = due(pair)
+            store_pair(pair)
+            sync_service("start")
+        else:
+            refresh_once(m, pair, reply)
+        reply(**public_status({"phase": "prepared"}))
+        return
+    if action == "offer":
+        # A fresh ten-minute admin offer takes over the same port. An existing
+        # read-only grant can never be used to log in to this listener.
+        check(not pair or pair["source"], "Disconnect the current destination first")
+        if pair:
+            sync_service("stop")
+        try:
+            transfer_job(m, request, reply)
+        finally:
+            if PAIR.exists():
+                sync_service("start")
+        return
+    check(action in ("probe", "pull", "prepare"), "Unknown migration action")
+    if pair:
+        check(not pair["source"], "Revoke the current export first")
+        if action != "probe":
+            check(pair["address"] == request["address"], "Disconnect the current source first")
+    if action == "prepare":
+        interval(request.get("minutes") or 0)
+        check(not pair or request.get("minutes"), "Disconnect recurring synchronization first")
+    transfer_job(m, request, reply)
+
+
+def transfer_job(m, request, reply):
+    action = request["action"]
+    cache = cache_dir(m)
     changes = m.environment()
     user = pwd.getpwnam("rustycast")
     if action != "offer":
@@ -550,7 +771,7 @@ def job(m, request, reply):
     root = None
     if action == "pull":
         check(request.get("replace") is True, "Confirm replacement first")
-    if action in ("prepare", "pull"):
+    if action in ("prepare", "pull", "refresh"):
         if not cache.exists():
             cache.mkdir(mode=0o700)
             os.chown(cache, user.pw_uid, user.pw_gid)
@@ -565,6 +786,9 @@ def job(m, request, reply):
             shutil.rmtree(root)
         raise
     if root:
+        # The source committed the handoff. Never run a scheduled copy against a
+        # replacement installation, even if its first health check fails.
+        PAIR.unlink(missing_ok=True)
         root.chmod(0o700)
         previous = root / "data"
         check(not previous.is_symlink() and previous.is_dir(), "Invalid staging directory")
@@ -593,7 +817,7 @@ def panel(m):
             send(sys.stdout.buffer, **result)
 
     request = receive(sys.stdin.buffer)
-    with open("/run/rustycast-migrate.lock", "a") as lock:
+    with LOCK.open("a") as lock:
         if request.get("action") == "status":
             report = json.loads(STATUS.read_text()) if STATUS.exists() else {"phase": "idle"}
             if report["phase"] == "idle" and (cache_dir(m) / "index.json").is_file():
@@ -607,12 +831,12 @@ def panel(m):
                 else:
                     report = {"phase": "failed", "error": "Migration interrupted"}
                     save(**report)
-            reply(**report)
+            reply(**public_status(report))
             return
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            reply(phase="failed", error="A migration or temporary offer is already active")
+            reply(**public_status(dict(phase="failed", error="A migration or temporary offer is already active")))
             return
         try:
             check(m.DATA.is_dir() and m.DATA.resolve() == m.DATA, "Expected standard installation")
@@ -622,4 +846,4 @@ def panel(m):
             if answered:
                 save(phase="failed", error=message)
             else:
-                reply(phase="failed", error=message)
+                reply(**public_status(dict(phase="failed", error=message)))
