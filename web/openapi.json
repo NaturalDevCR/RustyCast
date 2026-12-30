@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.19.0"
+    "version": "0.20.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -10241,6 +10241,28 @@
           {
             "type": "object",
             "required": [
+              "address",
+              "replace",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "activate_prepared"
+                ]
+              },
+              "address": {
+                "type": "string"
+              },
+              "replace": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "action"
             ],
             "properties": {
@@ -13413,17 +13435,70 @@
         "type": "object",
         "description": "Levels in dB. A sine wave at full scale reaches 0.",
         "required": [
+          "agc_input",
           "input",
+          "eq_output",
+          "multiband_output",
+          "limiter_input",
+          "mid",
+          "side",
           "output"
         ],
         "properties": {
+          "agc_input": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "After the high-pass filter, before automatic level control."
+          },
+          "correlation": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "L/R normalized cross-correlation over the FFT window. Undefined in silence."
+          },
+          "eq_output": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Before and after the multiband compressor."
+          },
           "input": {
             "type": "array",
             "items": {
               "type": "number",
               "format": "float"
             },
-            "description": "Before the equalizer."
+            "description": "After automatic level control, before the equalizer."
+          },
+          "limiter_input": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "After stereo processing and the global bypass mix, before the limiter."
+          },
+          "mid": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Mid and side spectra at the limiter input, with 0.5 channel normalization."
+          },
+          "multiband_output": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
           },
           "output": {
             "type": "array",
@@ -13432,6 +13507,13 @@
               "format": "float"
             },
             "description": "What listeners hear."
+          },
+          "side": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            }
           }
         }
       },

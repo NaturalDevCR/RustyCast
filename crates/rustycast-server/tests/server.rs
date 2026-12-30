@@ -335,6 +335,10 @@ fn migration_accepts_admin_keys_and_sessions_but_requires_confirmation() {
         assert_eq!(call(json!({"action":"offer"})).status, 503);
         let pull = json!({"action":"pull","address":"10.0.0.1","code":"test","replace":false});
         assert_eq!(call(pull).status, 422);
+        let activate =
+            |replace| json!({"action":"activate_prepared","address":"10.0.0.1","replace":replace});
+        assert_eq!(call(activate(false)).status, 422);
+        assert_eq!(call(activate(true)).status, 503);
     }
 }
 

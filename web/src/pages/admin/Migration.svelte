@@ -86,6 +86,14 @@
     }
   }
 
+  async function activatePrepared() {
+    const address = status?.sync_peer
+    if (!address || status?.sync_source !== false) return
+    if (await ask(t('move.confirm', { address }), t('move.replace'))) {
+      await run({ action: 'activate_prepared', address, replace: true })
+    }
+  }
+
   async function replace() {
     if (!status?.code || !status.address) return
     const { code, address } = status
@@ -219,9 +227,14 @@
           <p class="hint">{t('move.no_snapshot')}</p>
         {/if}
         {#if !status.sync_peer}<p class="max-w-prose">{t('move.next')}</p>{/if}
-        <button class="btn justify-self-start" disabled={busy} onclick={discard}>
-          {t('move.discard')}
-        </button>
+        <div class="flex flex-wrap gap-2">
+          {#if status.sync_peer && status.sync_source === false && status.database_at && status.database_bytes}
+            <button class="btn btn-primary" disabled={busy} onclick={activatePrepared}>
+              {t('move.replace')}
+            </button>
+          {/if}
+          <button class="btn" disabled={busy} onclick={discard}>{t('move.discard')}</button>
+        </div>
       </section>
     {:else if phase === 'failed'}
       <p role="alert">{t('move.failed')} {serverText(status.error ?? '')}</p>

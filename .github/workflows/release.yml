@@ -53,6 +53,10 @@ jobs:
         run: |
           sudo sh deploy/linux/install.sh --file dist/rustycast-linux-${{ matrix.arch }}.tar.gz
           curl -fsS http://localhost:8000/api/v1/status
+          pid=$(systemctl show rustycast --property=MainPID --value)
+          sudo sh deploy/linux/install.sh --migration-only --file dist/rustycast-linux-${{ matrix.arch }}.tar.gz
+          test "$pid" = "$(systemctl show rustycast --property=MainPID --value)"
+          systemctl is-active rustycast-migrate.socket
           sudo sh deploy/linux/install.sh --uninstall
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

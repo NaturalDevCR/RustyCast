@@ -24,15 +24,27 @@ const FLOOR_DB: f32 = -100.0;
 /// Levels in dB. A sine wave at full scale reaches 0.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct Spectrum {
-    /// Before the equalizer.
+    /// After the high-pass filter, before automatic level control.
+    pub agc_input: Vec<f32>,
+    /// After automatic level control, before the equalizer.
     pub input: Vec<f32>,
+    /// Before and after the multiband compressor.
+    pub eq_output: Vec<f32>,
+    pub multiband_output: Vec<f32>,
+    /// After stereo processing and the global bypass mix, before the limiter.
+    pub limiter_input: Vec<f32>,
+    /// Mid and side spectra at the limiter input, with 0.5 channel normalization.
+    pub mid: Vec<f32>,
+    pub side: Vec<f32>,
+    /// L/R normalized cross-correlation over the FFT window. Undefined in silence.
+    pub correlation: Option<f32>,
     /// What listeners hear.
     pub output: Vec<f32>,
 }
 
 /// The last samples of a stereo signal. Left and right are the two parts of a complex number.
 #[derive(Clone)]
-struct Tap {
+pub(crate) struct Tap {
     ring: Vec<Complex32>,
     at: usize,
 }
@@ -42,7 +54,7 @@ impl Tap {
         Self { ring: vec![Complex32::ZERO; SIZE], at: 0 }
     }
 
-    fn add(&mut self, audio: &[f32]) {
+    pub fn add(&mut self, audio: &[f32]) {
         for frame in audio.chunks_exact(2) {
             self.ring[self.at] = Complex32::new(frame[0], frame[1]);
             self.at = (self.at + 1) % SIZE;
@@ -52,8 +64,12 @@ impl Tap {
 
 #[derive(Clone)]
 pub(crate) struct Analyzer {
-    input: Tap,
-    output: Tap,
+    pub agc_input: Tap,
+    pub input: Tap,
+    pub eq_output: Tap,
+    pub multiband_output: Tap,
+    pub limiter_input: Tap,
+    pub output: Tap,
     fft: Arc<dyn Fft<f32>>,
     window: Vec<f32>,
     /// Turns the power of a bin into the power of the tone that caused it.
@@ -69,7 +85,11 @@ impl Default for Analyzer {
             (0..SIZE).map(|i| 0.5 - 0.5 * (TAU * i as f32 / SIZE as f32).cos()).collect();
         let energy: f32 = window.iter().map(|w| w * w).sum();
         Self {
+            agc_input: Tap::new(),
             input: Tap::new(),
+            eq_output: Tap::new(),
+            multiband_output: Tap::new(),
+            limiter_input: Tap::new(),
             output: Tap::new(),
             scratch: vec![Complex32::ZERO; fft.get_inplace_scratch_len()],
             work: vec![Complex32::ZERO; SIZE],
@@ -82,23 +102,66 @@ impl Default for Analyzer {
 }
 
 impl Analyzer {
-    pub fn add(&mut self, input: &[f32], output: &[f32]) {
-        self.input.add(input);
-        self.output.add(output);
-    }
-
     pub fn spectrum(&mut self) -> Spectrum {
-        let Self { input, output, fft, window, scale, work, scratch } = self;
+        let Self {
+            agc_input,
+            input,
+            eq_output,
+            multiband_output,
+            limiter_input,
+            output,
+            fft,
+            window,
+            scale,
+            work,
+            scratch,
+        } = self;
+        // Reuse the plan, scratch memory and a single FFT per stereo signal.
         let mut levels = |tap: &Tap| {
             for (i, (x, w)) in work.iter_mut().zip(window.iter()).enumerate() {
                 *x = tap.ring[(tap.at + i) % SIZE] * *w;
             }
             fft.process_with_scratch(work, scratch);
-            // With left and right in one complex signal, k and -k together hold the power of both.
             let power = |k: usize| (work[k].norm_sqr() + work[SIZE - k].norm_sqr()) * *scale;
             (0..SPECTRUM_BANDS).map(|i| level(i, power)).collect()
         };
-        Spectrum { input: levels(input), output: levels(output) }
+        let agc_input = levels(agc_input);
+        let input = levels(input);
+        let eq_output = levels(eq_output);
+        let multiband_output = levels(multiband_output);
+        let output = levels(output);
+        let combined = levels(limiter_input);
+        // Unpack L and R from the last complex transform. Their sum/difference
+        // already cancel the factor of two used to normalize mid and side.
+        let component = |sign: f32| {
+            let power = |k: usize| {
+                let a = work[k];
+                let b = work[SIZE - k].conj();
+                let twice_l = a + b;
+                let twice_r = (a - b) * Complex32::new(0., -1.);
+                (twice_l + twice_r * sign).norm_sqr() * (0.25 * *scale)
+            };
+            (0..SPECTRUM_BANDS).map(|i| level(i, power)).collect()
+        };
+        let (mut ll, mut rr, mut lr) = (0., 0., 0.);
+        for frame in &limiter_input.ring {
+            ll += frame.re * frame.re;
+            rr += frame.im * frame.im;
+            lr += frame.re * frame.im;
+        }
+        let norm = (ll * rr).sqrt();
+        let correlation = (norm > 1e-8).then(|| (lr / norm).clamp(-1., 1.));
+        Spectrum {
+            agc_input,
+            input,
+            eq_output,
+            multiband_output,
+            limiter_input: combined,
+            output,
+            mid: component(1.),
+            side: component(-1.),
+            correlation,
+        }
     }
 }
 

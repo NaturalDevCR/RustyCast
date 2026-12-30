@@ -46,6 +46,7 @@ class Live {
   /** Milliseconds, updated four times per second. */
   now = $state(Date.now())
   metered = $state<number | null>(null)
+  #analyze = false
 
   #socket: WebSocket | null = null
   #retry = 0
@@ -108,7 +109,8 @@ class Live {
       this.#socket.onclose = null
       this.#socket.close()
     }
-    const query = this.metered ? `?meters=${this.metered}&spectrum=${this.metered}` : ''
+    const spectrum = this.#analyze ? `&spectrum=${this.metered}` : ''
+    const query = this.metered ? `?meters=${this.metered}${spectrum}` : ''
     const base = location.origin.replace(/^http/, 'ws')
     const socket = new WebSocket(`${base}/api/v1/events${query}`)
     this.#socket = socket
@@ -124,8 +126,9 @@ class Live {
   }
 
   /** Receive level meters and the spectrum of a station while a page shows them. */
-  meter(station: number | null) {
-    if (this.metered === station) return
+  meter(station: number | null, analyze = false) {
+    if (this.metered === station && this.#analyze === analyze) return
+    this.#analyze = analyze
     this.metered = station
     this.meters = this.spectrum = null
     if (this.#socket) this.connect()

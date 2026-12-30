@@ -488,6 +488,13 @@ export const texts = {
     'Drag the points, or select one and use the arrow keys. A double click sets the gain to 0.',
     'Arrastra los puntos, o selecciona uno y usa las flechas. Un doble clic pone la ganancia en 0.',
   ],
+  'sound.side': ['Side', 'Laterales'],
+  'sound.mid': ['Mid', 'Centro'],
+  'sound.off': ['Bypassed', 'Sin procesar'],
+  'sound.no_signal': ['Waiting for audio', 'Esperando audio'],
+  'sound.correlation': ['Channel correlation', 'Correlación de canales'],
+  'sound.protected': ['Always active', 'Siempre activo'],
+  'sound.peak_out': ['Output peak', 'Pico de salida'],
   'sound.analyzer': ['Spectrum', 'Espectro'],
   'sound.before': ['Before the equalizer', 'Antes del ecualizador'],
   'sound.after': ['On air', 'Al aire'],
@@ -1190,8 +1197,8 @@ export const texts = {
   'admin.backups': ['Backups', 'Copias de seguridad'],
   'admin.migration': ['Migration', 'Migración'],
   'move.unavailable': [
-    'Install RustyCast 0.19 or later on both Linux hosts with the systemd installer, Python 3.11+ and OpenSSL. Run the installer again to enable migration.',
-    'Instala RustyCast 0.19 o posterior en ambos equipos Linux con el instalador de systemd, Python 3.11 o posterior y OpenSSL. Vuelve a ejecutar el instalador para activar la migración.',
+    'Install RustyCast 0.20 or later on both Linux hosts with the systemd installer, Python 3.11+ and OpenSSL. Run the installer again to enable migration.',
+    'Instala RustyCast 0.20 o posterior en ambos equipos Linux con el instalador de systemd, Python 3.11 o posterior y OpenSSL. Vuelve a ejecutar el instalador para activar la migración.',
   ],
   'move.help': [
     'Use trusted servers on a private network. Allow TCP port 18443 from the destination to the source. Open the panels over HTTPS to protect your credentials.',
@@ -1207,8 +1214,8 @@ export const texts = {
   'move.check': ['Check connection and space', 'Verificar conexión y espacio'],
   'move.offer': ['Copy from this server', 'Copiar desde este servidor'],
   'move.source': [
-    'Generate a code here to enter on the destination with this server’s private IP. Anyone with the code and network access can stop the broadcast and copy all data, including credentials, and authorize recurring copies.',
-    'Genera aquí un código para introducirlo en el destino junto con la IP privada de este servidor. Quien tenga el código y acceso a la red podrá detener la emisión y copiar todos los datos, incluidas las credenciales, y autorizar copias periódicas.',
+    'Enter this code and the private IP on the destination. Anyone who has both and network access can copy all data, including credentials, and authorize recurring copies.',
+    'Introduce el código y la IP privada en el destino. Quien tenga ambos y acceso a la red podrá copiar todos los datos, incluidas las credenciales, y autorizar copias periódicas.',
   ],
   'move.generate': ['Generate code', 'Generar código'],
   'move.expires': [
@@ -1216,8 +1223,8 @@ export const texts = {
     'Copia el código ahora. Caduca en 10 minutos. Mantén esta página abierta hasta copiarlo.',
   ],
   'move.preview': [
-    'There is enough space. Prepare a copy to keep broadcasting until you choose to switch. Synchronize and activate will stop the source after the live copy and replace the data on this server. The code expires in 10 minutes.',
-    'Hay espacio suficiente. Prepara una copia para seguir emitiendo hasta que decidas hacer el cambio. Si eliges sincronizar y activar, se detendrá el origen al terminar la copia en vivo y se reemplazarán los datos de este servidor. El código caduca en 10 minutos.',
+    'There is enough space. Prepare a copy or activate it here. The source keeps broadcasting in both cases. The code expires in 10 minutes.',
+    'Hay espacio suficiente. Puedes preparar una copia o activarla aquí. En ambos casos el origen sigue emitiendo. El código caduca en 10 minutos.',
   ],
   'move.reusable': ['Already copied and unchanged: {size}', 'Ya copiados y sin cambios: {size}'],
   'move.prepare': ['Prepare copy', 'Preparar copia'],
@@ -1252,14 +1259,14 @@ export const texts = {
     'La VM vinculada puede copiar la base de datos completa, incluidas las cuentas y los ajustes, y todos los archivos de RustyCast durante la emisión. Este permiso no le permite detener la emisora. Puedes revocarlo aquí.',
   ],
   'move.waiting': [
-    'The source is still broadcasting. To switch, connect again below and confirm Synchronize and activate. A final database sync picks up any later changes.',
-    'El origen sigue emitiendo. Para hacer el cambio, vuelve a conectarte abajo y confirma Sincronizar y activar. Una última sincronización de la base de datos incluirá los cambios más recientes.',
+    'The source is still broadcasting. You can synchronize and activate from Prepared copy without a new code.',
+    'El origen sigue emitiendo. Puedes sincronizar y activar desde «Copia preparada» sin pedir otro código.',
   ],
   'move.sync_error': ['Check automatic synchronization.', 'Revisa la sincronización automática.'],
   'move.ready': ['Prepared copy', 'Copia preparada'],
   'move.next': [
-    'The source is still broadcasting. Reconnect below with a new code or administrator credentials when convenient. Prepare again to refresh the copy, or choose Synchronize and activate for the final switch. You manage the IP address, DNS and domains.',
-    'El origen sigue emitiendo. Cuando te convenga, vuelve a conectarte abajo con un código nuevo o credenciales de administrador. Puedes actualizar la copia con Preparar copia o elegir Sincronizar y activar para hacer el cambio definitivo. La IP, el DNS y los dominios quedan a tu cargo.',
+    'Reconnect below with a new code or administrator credentials to synchronize and activate this one-time copy.',
+    'Vuelve a conectarte abajo con un código nuevo o credenciales de administrador para sincronizar y activar esta copia sin vinculación.',
   ],
   'move.discard': ['Discard prepared files', 'Descartar archivos preparados'],
   'move.discard_ask': [
@@ -1268,17 +1275,17 @@ export const texts = {
   ],
   'move.replace': ['Synchronize and activate', 'Sincronizar y activar'],
   'move.confirm': [
-    'After copying live, stop broadcasting on {address}, copy the last changes and replace all RustyCast data here? A rollback copy is kept. Sign in with a source account afterwards.',
-    '¿Detener la emisión de {address} al terminar la copia en vivo, sincronizar los últimos cambios y reemplazar aquí todos los datos de RustyCast? Se conservará una copia para revertir el cambio. Después inicia sesión con una cuenta del origen.',
+    'Synchronize from {address} and replace all RustyCast data on this server? The source will keep broadcasting. Both servers may send external streams or webhooks. Later changes will not be copied. Switch traffic and stop the source manually. A rollback copy is kept.',
+    '¿Sincronizar desde {address} y reemplazar todos los datos de RustyCast en este servidor? El origen seguirá emitiendo. Ambos servidores podrían enviar emisiones externas o webhooks duplicados. Los cambios posteriores ya no se copiarán. Tendrás que redirigir el tráfico y detener el origen manualmente. Se conservará una copia para revertir el cambio.',
   ],
   'move.copying': ['Copying while broadcasting', 'Copiando sin detener la emisión'],
   'move.live': [
-    'You can close this page. Neither server will be stopped. Reconnect when you want to switch.',
-    'Puedes cerrar esta página. Ningún servidor se detendrá. Vuelve a conectarte cuando quieras hacer el cambio.',
+    'You may close this page. Both servers keep running. Activation is manual.',
+    'Puedes cerrar esta página. Ambos servidores seguirán funcionando. La activación es manual.',
   ],
   'move.auto': [
-    'The source will stop automatically for the final synchronization when this copy finishes.',
-    'El origen se detendrá automáticamente para la sincronización final cuando termine esta copia.',
+    'The source will keep broadcasting. Only this server will restart after verification.',
+    'El origen seguirá emitiendo. Solo se reiniciará este servidor tras la verificación.',
   ],
   'move.syncing': [
     'Synchronizing database and last changes',
@@ -1287,16 +1294,16 @@ export const texts = {
   'move.verifying': ['Verifying the transfer', 'Verificando la transferencia'],
   'move.activating': ['Restarting with imported data', 'Reiniciando con los datos importados'],
   'move.reconnect': [
-    'You may close this page. After the restart, sign in with a source account and keep the source powered off.',
-    'Puedes cerrar esta página. Tras el reinicio, inicia sesión con una cuenta del origen y mantén apagado el servidor de origen.',
+    'The source keeps broadcasting. After this server restarts, sign in with a source account.',
+    'El origen sigue emitiendo. Cuando se reinicie este servidor, inicia sesión con una cuenta del origen.',
   ],
   'move.failed': [
-    'Migration failed. Check both servers before restarting.',
-    'Falló la migración. Revisa ambos servidores antes de reiniciarlos.',
+    'Migration failed. Check the connection and retry.',
+    'Falló la migración. Revisa la conexión y vuelve a intentarlo.',
   ],
   'move.complete': [
-    'Transfer complete. Keep the source off. Rollback ID for this VM is {id}.',
-    'Transferencia completada. Mantén apagado el origen. El identificador de reversión para esta VM es {id}.',
+    'Transfer complete. The source is still broadcasting. Check this server, switch traffic and stop the source manually. Rollback ID for this VM is {id}.',
+    'Transferencia completada. El origen sigue emitiendo. Verifica este servidor, redirige el tráfico y detén el origen manualmente. Identificador de reversión de esta VM: {id}.',
   ],
   'move.exported': [
     'This server was migrated. Avoid running both copies at the same time.',

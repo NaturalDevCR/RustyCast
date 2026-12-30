@@ -119,6 +119,46 @@ test('migration previews both admin login methods before replacement', async () 
   await page.goto('/')
 })
 
+test('prepared migration needs confirmation but no new code and leaves the source on air', async () => {
+  const endpoint = '**/api/v1/migration'
+  const actions: string[] = []
+  await page.route(endpoint, async (route) => {
+    const body = route.request().postDataJSON()
+    actions.push(body.action)
+    if (body.action === 'status') {
+      await route.fulfill({
+        json: {
+          phase: 'prepared',
+          sync_peer: '10.5.0.151',
+          sync_source: false,
+          minutes: 5,
+          database_at: 100,
+          database_bytes: 64000,
+          bytes: 100000,
+        },
+      })
+    } else {
+      expect(body).toEqual({ action: 'activate_prepared', address: '10.5.0.151', replace: true })
+      await route.fulfill({ json: { phase: 'copying' } })
+    }
+  })
+  await page.goto('/admin/migration')
+  const activate = button('Synchronize and activate')
+  await expect(activate).toBeVisible({ timeout: 3000 })
+  await activate.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('10.5.0.151')
+  await expect(dialog).toContainText('keep broadcasting')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(actions).toEqual(['status'])
+  await activate.click()
+  await dialog.getByRole('button', { name: 'Synchronize and activate' }).click()
+  await expect(page.getByText('Copying while broadcasting')).toBeVisible()
+  expect(actions).toEqual(['status', 'activate_prepared'])
+  await page.unroute(endpoint)
+  await page.goto('/')
+})
+
 test('music is uploaded and analyzed', async () => {
   await go('Music library')
   const files = [220, 262, 330, 392, 440, 523].map((hz) => ({
@@ -908,6 +948,26 @@ test('the sound changes at once and is saved on request', async () => {
       .getByText(/-\d+\.\d/)
       .first(),
   ).toBeVisible()
+})
+
+test('live spectra follow the station and can be switched off together', async () => {
+  const spectra = page.getByRole('img', { name: / · Spectrum$/ })
+  await expect(spectra).toHaveCount(4)
+  for (const processor of ['Automatic level', 'Limiter', 'Stereo image', 'Multiband compressor']) {
+    const view = page.getByRole('img', { name: processor + ' · Spectrum' })
+    await view.scrollIntoViewIfNeeded()
+    await expect(view.getByText('Waiting for audio')).toHaveCount(0)
+    await expect
+      .poll(() => view.locator('canvas').evaluate((c: HTMLCanvasElement) => c.width))
+      .toBeGreaterThan(150)
+  }
+  const toggle = page.getByRole('checkbox', { name: 'Spectrum' })
+  await toggle.uncheck()
+  await expect(spectra).toHaveCount(0)
+  await toggle.check()
+  await expect(spectra).toHaveCount(4)
+  await expect(page.getByText('Waiting for audio')).toHaveCount(0)
+  await expect(page.getByText('not saved')).toHaveCount(0)
 })
 
 test('bands of the equalizer can be dynamic, and a playlist has its own sound', async () => {

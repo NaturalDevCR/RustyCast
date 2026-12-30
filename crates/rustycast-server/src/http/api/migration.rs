@@ -28,6 +28,7 @@ enum MigrationRequest {
     Prepare { address: String, code: String, minutes: Option<u16> },
     Schedule { minutes: u16 },
     Refresh,
+    ActivatePrepared { address: String, replace: bool },
     Unpair,
     Discard,
     Probe { address: String, credential: String, method: LoginMethod, name: Option<String> },
@@ -72,7 +73,13 @@ fn command(request: &MigrationRequest) -> ApiResult<MigrationStatus> {
         .map_err(|_| ApiError::invalid("Linux migration helper unavailable"))?;
     stream.set_read_timeout(Some(Duration::from_secs(120)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    let mut body = serde_json::to_vec(request).map_err(ApiError::internal)?;
+    // An older local helper interprets "pull" as permission to stop the source.
+    // Keep the HTTP API compatible, but make old helpers reject the new operation.
+    let mut message = serde_json::to_value(request).map_err(ApiError::internal)?;
+    if matches!(request, MigrationRequest::Pull { .. }) {
+        message["action"] = "activate".into();
+    }
+    let mut body = serde_json::to_vec(&message).map_err(ApiError::internal)?;
     if body.len() > 8192 {
         return Err(ApiError::invalid("migration request too long"));
     }
@@ -109,10 +116,13 @@ async fn migration(
         MigrationRequest::Discard => Some("migration.discard"),
         MigrationRequest::Offer => Some("migration.offer"),
         MigrationRequest::Probe { .. } => Some("migration.probe"),
-        MigrationRequest::Pull { replace: false, .. } => {
+        MigrationRequest::ActivatePrepared { replace: false, .. }
+        | MigrationRequest::Pull { replace: false, .. } => {
             return Err(ApiError::invalid("confirm replacement first"));
         }
-        MigrationRequest::Pull { .. } => Some("migration.pull"),
+        MigrationRequest::ActivatePrepared { .. } | MigrationRequest::Pull { .. } => {
+            Some("migration.pull")
+        }
     };
     if app.config.data_dir != std::path::Path::new("/var/lib/rustycast")
         || !std::path::Path::new("/run/rustycast-migrate.sock").exists()

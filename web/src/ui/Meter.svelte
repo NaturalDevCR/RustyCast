@@ -31,7 +31,11 @@
   <div class="flex justify-between gap-2 text-sm">
     <span class="text-soft">{label}</span>
     <span class="num font-medium">
-      {value === undefined ? '–' : value <= min && from === min ? `< ${min}` : value.toFixed(1)}
+      {value === undefined
+        ? '–'
+        : value <= min && from === min
+          ? `< ${min}`
+          : (Math.abs(value) < 0.05 ? 0 : value).toFixed(1)}
       {unit}
     </span>
   </div>

@@ -122,7 +122,7 @@ class Transfer(unittest.TestCase):
                                          sync_service=self.sync_actions.append))
         self.connect_source()
 
-    def connect_source(self, on_stop=None):
+    def connect_source(self, after_live=None):
         m.DATA = self.source
         backup = self.source.parent / "source-actions"
         backup.unlink(missing_ok=True)
@@ -133,11 +133,13 @@ class Transfer(unittest.TestCase):
             try:
                 t.STATUS = self.source.parent / "export-status.json"
                 t.PAIR = self.source.parent / "source-pair.json"
-                def service(action):
-                    self.actions.append(action)
-                    if action == "stop" and on_stop:
-                        on_stop()
-                m.service = service
+                m.service = self.actions.append
+                if after_live:
+                    original = t.send_live
+                    def send_and_edit(wire, files):
+                        original(wire, files)
+                        after_live()
+                    t.send_live = send_and_edit
                 with writer.makefile("rwb") as out:
                     t.job(m, {"action": "offer"}, lambda **result: t.send(out, **result))
             except ValueError as error:
@@ -157,7 +159,7 @@ class Transfer(unittest.TestCase):
         self.assertEqual(preview["phase"], "preview")
         self.assertGreater(preview["total"], 3 * t.BLOCK)
         self.assertFalse(self.actions)
-        self.request = {"action": "pull", "address": preview["address"], "code": preview["code"],
+        self.request = {"action": "activate", "address": preview["address"], "code": preview["code"],
                         "replace": True}
         self.backup = backup
 
@@ -170,7 +172,7 @@ class Transfer(unittest.TestCase):
             t.job(m, self.request | {"code": "0" * 64 + self.code[64:]}, lambda **r: None)
         self.assertFalse(self.actions)
         t.job(m, self.request, lambda **r: None)
-        self.assert_source_actions(["stop"])
+        self.assert_source_actions([])
         self.assertEqual(self.actions, ["stop", "start"])
         result = json.loads(self.status.read_text())
         self.assertEqual(result["phase"], "complete")
@@ -274,6 +276,75 @@ class Transfer(unittest.TestCase):
         self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
 
     @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_activate_prepared_without_code_keeps_source_live(self):
+        self.pair_for_sync()
+        self.start_listener()
+        cache = t.cache_dir(m)
+        large, = [f for f in cache.iterdir() if f.stat().st_size == 3 * t.BLOCK]
+        inode = large.stat().st_ino
+        req = dict(action="activate_prepared", address="127.0.0.1", replace=True)
+        for invalid in [dict(replace=False), dict(address="127.0.0.2")]:
+            with self.assertRaises(ValueError):
+                t.job(m, req | invalid, lambda **r: None)
+        self.assertFalse(self.actions)
+        pcm = {"enabled": True, "port": 4953, "allow": ["10.5.0.8"]}
+        with closing(sqlite3.connect(self.source / m.DB)) as db:
+            db.execute("UPDATE station SET name='On air', access=?", (json.dumps({"pcm": pcm}),))
+            db.commit()
+        (self.source / "media/latest").write_bytes(b"late")
+        (self.source / "media/latest").chmod(0o644)
+        t.job(m, {"action": "schedule", "minutes": 0}, lambda **r: None)
+        with (self.source / "lock").open("a") as lock:
+            t.fcntl.flock(lock, t.fcntl.LOCK_EX)
+            t.job(m, req, lambda **r: None)
+        self.assertEqual(self.actions, ["stop", "start"])
+        self.assertEqual((self.vm / "media/latest").read_bytes(), b"late")
+        self.assertEqual((self.vm / "media/large").stat().st_ino, inode)
+        with closing(sqlite3.connect(self.vm / m.DB)) as db:
+            self.assertEqual(db.execute("SELECT name FROM station").fetchone(), ("On air",))
+            self.assertEqual(json.loads(db.execute("SELECT access FROM station").fetchone()[0])["pcm"], pcm)
+        self.assertFalse(self.grant.exists())
+        self.assertIsNone(t.pairing())
+        self.assertFalse(cache.exists())
+        self.assertEqual(json.loads(self.status.read_text())["phase"], "complete")
+        with self.assertRaises(ValueError):
+            t.job(m, req, lambda **r: None)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_legacy_source_cannot_trigger_a_stop_or_stale_activation(self):
+        self.pair_for_sync()
+        send = t.send
+        def legacy(stream, **msg):
+            msg.pop("live_snapshot", None)
+            send(stream, **msg)
+        with patch.object(t, "send", legacy):
+            self.start_listener()
+        with self.assertRaisesRegex(ValueError, "Update the source"):
+            t.job(m, dict(action="activate_prepared", address="127.0.0.1", replace=True), lambda **r: None)
+        self.assertFalse(self.actions)
+        self.assertTrue(self.grant.exists())
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
+    def test_prepared_activation_requires_live_authorization_and_verified_archive(self):
+        self.pair_for_sync()
+        req = dict(action="activate_prepared", address="127.0.0.1", replace=True)
+        with self.assertRaises(ValueError):
+            t.job(m, req, lambda **r: None)
+        self.start_listener()
+        with patch.object(m, "extract", side_effect=ValueError("broken final archive")):
+            with self.assertRaisesRegex(ValueError, "broken final archive"):
+                t.job(m, req, lambda **r: None)
+        self.assertTrue(self.grant.exists())
+        self.assertIsNotNone(t.pairing())
+        self.assertFalse(self.actions)
+        self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
+        t.job(m, {"action": "unpair"}, lambda **r: None)
+        with self.assertRaises(ValueError):
+            t.job(m, req, lambda **r: None)
+        self.assertFalse(self.actions)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
     def test_schedule_retries_offline_and_ends_on_handoff(self):
         self.pair_for_sync()
         t.store_pair(t.pairing() | {"next_sync": 1})
@@ -283,7 +354,7 @@ class Transfer(unittest.TestCase):
         self.assertFalse(self.actions)
         self.connect_source()
         t.job(m, self.request, lambda **r: None)
-        self.assert_source_actions(["stop"])
+        self.assert_source_actions([])
         self.assertEqual(self.actions, ["stop", "start"])
         self.assertFalse(self.grant.exists())
         self.assertIsNone(t.pairing())
@@ -403,12 +474,12 @@ class Transfer(unittest.TestCase):
         self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
 
     @unittest.skipUnless(sys.platform == "linux", "Linux socket supervisor")
-    def test_final_failure_restores_source(self):
+    def test_final_failure_leaves_both_services_running(self):
         self.setup_pair()
         with patch.object(m, "extract", side_effect=ValueError("broken final archive")):
             with self.assertRaisesRegex(ValueError, "broken final archive"):
                 t.job(m, self.request, lambda **r: None)
-        self.assert_source_actions(["stop", "start"])
+        self.assert_source_actions([])
         self.assertFalse(self.actions)
         self.assertEqual((self.vm / m.DB).read_bytes(), b"original")
         self.assertFalse(list(self.vm.parent.glob(m.PREFIX + "*")))
@@ -452,7 +523,7 @@ class Transfer(unittest.TestCase):
 
         self.connect_source(final_edits)
         t.job(m, self.request, lambda **r: None)
-        self.assert_source_actions(["stop"])
+        self.assert_source_actions([])
         self.assertEqual(self.actions, ["stop", "start"])
         self.assertFalse(cache.exists())
         media = self.vm / "media"
