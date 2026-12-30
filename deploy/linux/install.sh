@@ -221,8 +221,9 @@ main() {
     fail "this version does not run here. Debian 12, Ubuntu 24.04, or newer is needed"
 
   if [ "$action" = migration-only ]; then
-    [ -x "$BIN" ] && [ -e "$UNIT" ] && [ -f "$TMP/new/transfer.py" ] ||
+    if [ ! -x "$BIN" ] || [ ! -e "$UNIT" ] || [ ! -f "$TMP/new/transfer.py" ]; then
       fail "an existing systemd installation and a migration package are required"
+    fi
     installed=$("$BIN" --version)
     package=$("$TMP/new/rustycast" --version)
     printf '%s\n' 'rustycast 0.19.0' "$installed" "$package" | sort -V -C ||
