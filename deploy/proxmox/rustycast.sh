@@ -15,9 +15,11 @@
 #   RC_MEMORY    MB, 512 (LXC) or 1024 (VM)   RC_DNS      DNS server, the one of Proxmox
 #   RC_DISK      GB, 16                       RC_FFMPEG   1 also installs FFmpeg for rare formats
 #   RC_STORAGE   storage for the disk         RC_SSH_KEY  file with public keys for the VM
+#   RC_ISO_STORAGE  storage for the temporary cloud-init CD (VM only)
+#   RC_RESUME_VM    ID of a stopped, empty RustyCast VM after a failed creation
 #   RC_VERSION   version, like v0.1.0         RC_REF      branch or tag of the installer, main
 #
-# Nothing on the Proxmox server itself is changed, apart from the downloaded template.
+# The VM installer temporarily puts a cloud-init CD on an ISO storage.
 set -Eeuo pipefail
 
 REPO=NaturalDevCR/RustyCast
@@ -27,6 +29,8 @@ IMAGE="debian-13-genericcloud-amd64.qcow2"
 TITLE="RustyCast"
 TMP=
 CREATED=
+SEED_PATH=
+SEED_VOLUME=
 
 say() { printf '\e[1m%s\e[0m\n' "$*"; }
 fail() {
@@ -36,19 +40,23 @@ fail() {
 
 finish() {
   local code=$?
-  # The VM must not keep a drive that points to a file which is gone.
-  if [ -n "$TMP" ]; then
-    if [ "$code" != 0 ] && [ "$CREATED" = vm ]; then
-      qm set "$RC_ID" --ide2 none,media=cdrom >/dev/null 2>&1 || true
+  if [ -n "$SEED_PATH" ]; then
+    # Never delete a CD which might still be in use.
+    if [ -z "$SEED_VOLUME" ] || qm set "$RC_ID" --ide2 none,media=cdrom >/dev/null; then
+      rm -f -- "$SEED_PATH" || printf 'Remove the temporary ISO %s manually.\n' "$SEED_PATH" >&2
+    else
+      printf 'Could not eject %s from VM %s. Eject it before removing the ISO.\n' "$SEED_VOLUME" "$RC_ID" >&2
+      code=1
     fi
-    rm -rf "$TMP"
   fi
+  [ -z "$TMP" ] || rm -rf "$TMP"
   if [ "$code" != 0 ] && [ -n "$CREATED" ]; then
     local tool=pct
     [ "$CREATED" = lxc ] || tool=qm
     printf '\nThe unfinished guest %s was kept, so that you can look at it. To remove it:\n  %s stop %s; %s destroy %s\n' \
       "$RC_ID" "$tool" "$RC_ID" "$tool" "$RC_ID" >&2
   fi
+  exit "$code"
 }
 
 interactive() { [ -z "${RC_YES:-}" ]; }
@@ -67,10 +75,11 @@ choose() { # variable, question, then tag and text of each option
 }
 
 pick_storage() { # variable, content type, question
-  [ -z "${!1}" ] || return 0
+  [ -z "${!1}" ] || [ "$2" = iso ] || return 0
   local names=() options=() name type status free
   while read -r name type status _ _ free _; do
     [ "$status" = active ] || continue
+    [ -z "${!1}" ] || [ "$name" = "${!1}" ] || continue
     names+=("$name")
     options+=("$name" "$type, $((free / 1048576)) GB free")
   done < <(pvesm status -content "$2" | tail -n +2)
@@ -82,6 +91,18 @@ pick_storage() { # variable, content type, question
   fi
 }
 
+check_empty_vm() {
+  local config
+  [ "$(qm status "$RC_ID")" = 'status: stopped' ] || fail "VM $RC_ID must exist and be stopped"
+  config=$(qm config "$RC_ID") || fail "cannot inspect VM $RC_ID"
+  grep -qx 'tags: rustycast' <<<"$config" || fail "VM $RC_ID is not an unfinished RustyCast VM"
+  if grep -vx 'ide2: none,media=cdrom' <<<"$config" |
+      grep -E '^((ide|scsi|sata|virtio|unused|efidisk|tpmstate)[0-9]+|lock|template):' >/dev/null; then
+    fail "VM $RC_ID has disks, is locked or is a template. Refusing to resume"
+  fi
+  RC_NAME=$(awk '$1 == "name:" { print $2 }' <<<"$config")
+}
+
 number() { # name, value, least
   if ! [[ "$2" =~ ^[0-9]{1,9}$ ]] || [ "$2" -lt "$3" ]; then
     fail "$1 must be a number from $3, not \"$2\""
@@ -90,6 +111,11 @@ number() { # name, value, least
 
 validate() {
   number RC_ID "$RC_ID" 100
+  if [ -n "$RC_RESUME_VM" ]; then
+    check_empty_vm
+  elif pct status "$RC_ID" >/dev/null 2>&1 || qm status "$RC_ID" >/dev/null 2>&1; then
+    fail "there already is a guest $RC_ID"
+  fi
   number RC_CORES "$RC_CORES" 1
   number RC_MEMORY "$RC_MEMORY" 256
   number RC_DISK "$RC_DISK" 4
@@ -103,15 +129,20 @@ validate() {
   [ -z "$RC_DNS" ] || [[ "$RC_DNS" =~ ^[0-9a-fA-F.:]+$ ]] || fail "\"$RC_DNS\" is not the address of a DNS server"
   [ -z "$RC_VERSION" ] || [[ "$RC_VERSION" =~ ^v[0-9A-Za-z.-]+$ ]] || fail "\"$RC_VERSION\" is not a version"
   [ -z "$RC_SSH_KEY" ] || [ -r "$RC_SSH_KEY" ] || fail "$RC_SSH_KEY cannot be read"
-  if pct status "$RC_ID" >/dev/null 2>&1 || qm status "$RC_ID" >/dev/null 2>&1; then
-    fail "there already is a guest $RC_ID"
-  fi
 }
 
 settings() {
   : "${RC_TYPE:=}" "${RC_ID:=}" "${RC_NAME:=rustycast}" "${RC_CORES:=2}" "${RC_MEMORY:=}" "${RC_DISK:=16}"
   : "${RC_STORAGE:=}" "${RC_TEMPLATES:=}" "${RC_BRIDGE:=vmbr0}" "${RC_VLAN:=}" "${RC_IP:=dhcp}"
   : "${RC_GATEWAY:=}" "${RC_DNS:=}" "${RC_FFMPEG:=}" "${RC_SSH_KEY:=}" "${RC_VERSION:=}"
+  : "${RC_ISO_STORAGE:=}" "${RC_RESUME_VM:=}"
+  if [ -n "$RC_RESUME_VM" ]; then
+    if [ "${RC_TYPE:-vm}" != vm ] || [ "${RC_ID:-$RC_RESUME_VM}" != "$RC_RESUME_VM" ]; then
+      fail "RC_RESUME_VM conflicts with RC_TYPE or RC_ID"
+    fi
+    RC_TYPE=vm
+    RC_ID=$RC_RESUME_VM
+  fi
   local mode=default
   if interactive; then
     [ -t 0 ] || fail "there is no terminal for questions, set RC_YES=1 and the options you need"
@@ -127,13 +158,15 @@ settings() {
     if [ "$RC_TYPE" = lxc ]; then RC_MEMORY=512; else RC_MEMORY=1024; fi
   fi
   if [ "$mode" = advanced ]; then
-    ask RC_ID "Number of the guest"
-    ask RC_NAME "Host name"
-    ask RC_CORES "Processor cores"
-    ask RC_MEMORY "Memory in MB"
+    if [ -z "$RC_RESUME_VM" ]; then
+      ask RC_ID "Number of the guest"
+      ask RC_NAME "Host name"
+      ask RC_CORES "Processor cores"
+      ask RC_MEMORY "Memory in MB"
+      ask RC_BRIDGE "Network bridge"
+      ask RC_VLAN "VLAN tag, empty for none"
+    fi
     ask RC_DISK "Disk in GB, with room for the music"
-    ask RC_BRIDGE "Network bridge"
-    ask RC_VLAN "VLAN tag, empty for none"
     ask RC_IP "Address: dhcp, or one like 192.168.1.20/24"
     if [ "$RC_IP" != dhcp ]; then
       ask RC_GATEWAY "Gateway"
@@ -150,8 +183,18 @@ settings() {
     pick_storage RC_TEMPLATES vztmpl "Storage for the Debian template"
   else
     pick_storage RC_STORAGE images "Storage for the disk"
+    pick_storage RC_ISO_STORAGE iso "Storage for the temporary cloud-init CD"
   fi
   validate
+  if [ -n "$RC_RESUME_VM" ]; then
+    if interactive; then
+      whiptail --title "$TITLE" --yesno "Resume empty VM $RC_ID, $RC_NAME?
+
+Keep the existing CPU, memory and network adapter.
+Install Debian on a new ${RC_DISK} GB disk on $RC_STORAGE, address $RC_IP." 12 68 || exit 1
+    fi
+    return 0
+  fi
   if interactive; then
     whiptail --title "$TITLE" --yesno "Create this?
 
@@ -275,13 +318,24 @@ create_vm() {
   genisoimage -quiet -output "$TMP/seed.iso" -volid cidata -joliet -rock \
     "$TMP/seed/user-data" "$TMP/seed/meta-data" "$TMP/seed/network-config"
 
-  say "Creating virtual machine $RC_ID"
-  qm create "$RC_ID" --name "$RC_NAME" --ostype l26 --cores "$RC_CORES" --cpu x86-64-v2-AES \
-    --memory "$RC_MEMORY" --net0 "$net" --scsihw virtio-scsi-single --agent enabled=1 --serial0 socket \
-    --onboot 1 --tags rustycast
-  CREATED=vm
+  # qm needs a Proxmox volume ID for a CD. Let pvesm resolve custom ISO directories.
+  local template
+  template=$(pvesm path "$RC_ISO_STORAGE:iso/rustycast-$RC_ID-XXXXXX.iso")
+  SEED_PATH=$(mktemp -- "$template") || fail "cannot create an ISO on $RC_ISO_STORAGE"
+  cat "$TMP/seed.iso" >"$SEED_PATH" || fail "cannot write the ISO on $RC_ISO_STORAGE"
+  if [ -n "$RC_RESUME_VM" ]; then
+    say "Resuming virtual machine $RC_ID"
+    check_empty_vm
+  else
+    say "Creating virtual machine $RC_ID"
+    qm create "$RC_ID" --name "$RC_NAME" --ostype l26 --cores "$RC_CORES" --cpu x86-64-v2-AES \
+      --memory "$RC_MEMORY" --net0 "$net" --scsihw virtio-scsi-single --agent enabled=1 --serial0 socket \
+      --onboot 1 --tags rustycast
+    CREATED=vm
+  fi
+  SEED_VOLUME="$RC_ISO_STORAGE:iso/${SEED_PATH##*/}"
   qm set "$RC_ID" --scsi0 "$RC_STORAGE:0,import-from=$TMP/$IMAGE,discard=on,iothread=1$format" \
-    --ide2 "$TMP/seed.iso,media=cdrom" --boot order=scsi0 >/dev/null
+    --ide2 "$SEED_VOLUME,media=cdrom" --boot order=scsi0 >/dev/null
   qm resize "$RC_ID" scsi0 "${RC_DISK}G" >/dev/null
   qm start "$RC_ID"
 
@@ -297,7 +351,7 @@ create_vm() {
   }
   ADDRESS=$(in_vm hostname -I | awk '{ print $1 }')
   CODE=$(in_vm cat /var/lib/rustycast/setup-code)
-  qm set "$RC_ID" --ide2 none,media=cdrom >/dev/null
+  CREATED=
 }
 
 main() {

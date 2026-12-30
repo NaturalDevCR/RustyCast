@@ -11,6 +11,16 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/NaturalDevCR/RustyCast/m
 
 Choose "Choose everything" to change these values, the storage, the VLAN or the address. The same values can be given as variables, without questions; the [beginning of the script](../deploy/proxmox/rustycast.sh) lists them.
 
+For a VM, choose an active, writable storage that accepts **ISO images** for the temporary cloud-init CD. This can be different from the disk storage. Run `pvesm status -content iso` to see the choices or set `RC_ISO_STORAGE` to a listed storage ID. The installer ejects the CD before removing the temporary ISO.
+
+If an earlier installer failed with `ide2: unable to associate path` before attaching a disk, inspect the unfinished VM with `qm config 122` (replace 122 with its ID). Only retry on the stopped, empty VM created by that installer. The command below keeps its CPU, memory and network adapter. Select the disk size, IP settings and any SSH keys again.
+
+```bash
+RC_RESUME_VM=122 bash -c "$(curl -fsSL https://raw.githubusercontent.com/NaturalDevCR/RustyCast/main/deploy/proxmox/rustycast.sh)"
+```
+
+The installer refuses to resume if the VM is running, has a disk (including an unused one), or lacks the `rustycast` tag. Leave existing disks intact and inspect the VM before taking further action.
+
 To use a music folder of the Proxmox server in a container:
 
 ```bash
