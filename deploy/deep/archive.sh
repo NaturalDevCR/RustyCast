@@ -26,9 +26,11 @@ patchelf --set-rpath "\$ORIGIN/../torch/lib" "$site"/natten/libnatten*.so
 # Reuse the same implementation on slim images without libgomp installed.
 audio="$site/torchaudio/lib/libtorchaudio.so"
 if patchelf --print-needed "$audio" | grep -qx libgomp.so.1; then
-    omp=$(cd "$site" && find torch.libs torch/lib -name 'libgomp*.so*' -print -quit 2>/dev/null || true)
-    test -n "$omp"
-    cp "$site/$omp" "$(dirname "$audio")/libgomp.so.1"
+    for omp in "$site"/torch.libs/libgomp*.so* "$site"/torch/lib/libgomp*.so*; do
+        if [ -f "$omp" ]; then break; fi
+    done
+    test -f "$omp"
+    cp "$omp" "$(dirname "$audio")/libgomp.so.1"
     patchelf --add-rpath "\$ORIGIN" "$audio"
 fi
 
