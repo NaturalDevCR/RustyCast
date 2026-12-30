@@ -21,7 +21,7 @@ Use the same CPU architecture and a VM with the same or a newer RustyCast releas
 
 The destination data folder and its children must be ordinary directories on the filesystem of `/var/lib`. A separate disk mounted at `/var/lib` works. A mount on `/var/lib/rustycast` or its `media` subdirectory prevents the atomic swap. Source bind mounts work. Check they are present and readable by the service account. Symlinks and special files are rejected. Hard links are copied as separate files. File timestamps and executable bits survive the move. New files belong to the VM's RustyCast user with private permissions.
 
-An older updater may skip the new helper on the first upgrade. Run the updated installer again for the same version or copy the helper as shown below. RustyCast 0.20 packages install `/usr/local/sbin/rustycast-migrate` with the current Linux installer. If either guest lacks it, copy the helper from the same trusted release or source checkout. For example, from the project directory on the Proxmox host:
+An older updater may skip the new helper on the first upgrade. Run the updated installer again for the same version or copy the helper as shown below. RustyCast 0.19 packages install `/usr/local/sbin/rustycast-migrate` with the current Linux installer. If either guest lacks it, copy the helper from the same trusted release or source checkout. For example, from the project directory on the Proxmox host:
 
 ```sh
 pct push 101 deploy/linux/migrate.py /usr/local/sbin/rustycast-migrate
@@ -34,7 +34,7 @@ Verify the SSH host key against the VM console before sending any files. The arc
 
 ## Migrate from the VM panel
 
-Use this method on two trusted Linux installations running the same RustyCast release, starting with 0.20. The source must support migration too. A 0.19 server needs an upgrade or the [manual export](#export-on-the-proxmox-host) below. You need administrator access to both RustyCast panels. Use HTTPS for both panels to protect credentials and pairing codes.
+Use this method on two trusted Linux installations running the same RustyCast release, starting with 0.19. The source must support migration too. A 0.18 server needs an upgrade or the [manual export](#export-on-the-proxmox-host) below. You need administrator access to both RustyCast panels. Use HTTPS for both panels to protect credentials and pairing codes.
 
 1. Follow [Prepare both guests](#prepare-both-guests). Install Python 3.11+, OpenSSL and CA certificates on each guest. Run the Linux installer for the installed release again if **Administration → Migration** reports an unavailable helper. Verify that `systemctl is-active rustycast-migrate.socket` prints `active` on each host.
 2. Allow the VM to reach the LXC on TCP **18443** over a private IPv4 network (10/8, 172.16/12 or 192.168/16). Restrict the port to the VM. The transfer service listens during pairing and stays available to the paired VM while recurring access is enabled. Use the actual LXC address, even if the normal panel is behind a separate reverse proxy.

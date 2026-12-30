@@ -1,6 +1,6 @@
 # Publishing the Deep Analysis runtime
 
-The optional runtime has its own release cycle. Publish **deep-v1** before distributing RustyCast 0.20.0. The installer looks up this tag and checks the GitHub release asset's SHA-256 digest before extracting it. The normal server release workflow and Docker images do not include Python or weights.
+The optional runtime has its own release cycle. Publish **deep-v1** before distributing RustyCast 0.19.0. The installer looks up this tag and checks the GitHub release asset's SHA-256 digest before extracting it. The normal server release workflow and Docker images do not include Python or weights.
 
 ## Build and test
 

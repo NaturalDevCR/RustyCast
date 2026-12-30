@@ -67,7 +67,7 @@ uninstall() {
 }
 
 install_migrator() {
-  # Releases before 0.20 do not include the migration helper.
+  # Releases before 0.19 do not include the migration helper.
   if [ -f "$1/migrate.py" ]; then
     install -m 755 "$1/migrate.py" "$MIGRATOR"
     if [ -f "$1/transfer.py" ]; then

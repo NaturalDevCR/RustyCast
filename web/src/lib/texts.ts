@@ -1190,8 +1190,8 @@ export const texts = {
   'admin.backups': ['Backups', 'Copias de seguridad'],
   'admin.migration': ['Migration', 'Migración'],
   'move.unavailable': [
-    'Install RustyCast 0.20 or later on both Linux hosts with the systemd installer, Python 3.11+ and OpenSSL. Run the installer again to enable migration.',
-    'Instala RustyCast 0.20 o posterior en ambos equipos Linux con el instalador de systemd, Python 3.11 o posterior y OpenSSL. Vuelve a ejecutar el instalador para activar la migración.',
+    'Install RustyCast 0.19 or later on both Linux hosts with the systemd installer, Python 3.11+ and OpenSSL. Run the installer again to enable migration.',
+    'Instala RustyCast 0.19 o posterior en ambos equipos Linux con el instalador de systemd, Python 3.11 o posterior y OpenSSL. Vuelve a ejecutar el instalador para activar la migración.',
   ],
   'move.help': [
     'Use trusted servers on a private network. Allow TCP port 18443 from the destination to the source. Open the panels over HTTPS to protect your credentials.',

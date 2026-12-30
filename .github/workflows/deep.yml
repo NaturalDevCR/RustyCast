@@ -2,6 +2,11 @@ name: Deep Analysis runtime
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/deep.yml"
+      - "deploy/deep/**"
+      - "**/deep.py"
   push:
     tags: ["deep-v1"]
 
@@ -33,10 +38,12 @@ jobs:
           test -s dist/rustycast-deep-linux-${{ matrix.arch }}.tar.gz
       - name: Prepare, relocate and analyze offline as an unprivileged user
         run: sh deploy/deep/test.sh dist
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deep-${{ matrix.arch }}
           path: dist/*.tar.gz
@@ -62,5 +69,5 @@ jobs:
           sha256sum rustycast-deep-linux-{x86_64,aarch64}.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --prerelease --latest=false --title "Deep Analysis runtime v1" \
-            --notes "Optional Linux CPU runtime for RustyCast 0.20. Model weights are fetched separately during installation. See sources/deep-packaging.md and licenses/ in each archive." \
+            --notes "Optional Linux CPU runtime for RustyCast 0.19. Model weights are fetched separately during installation. See sources/deep-packaging.md and licenses/ in each archive." \
             SHA256SUMS rustycast-deep-linux-{x86_64,aarch64}.tar.gz
