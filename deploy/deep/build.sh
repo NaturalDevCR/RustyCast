@@ -41,6 +41,8 @@ tar xf ffmpeg.tar.xz
 fetch libsndfile.tar.xz https://github.com/libsndfile/libsndfile/releases/download/1.2.2/libsndfile-1.2.2.tar.xz \
     3799ca9924d3125038880367bf1468e53a1b7e3686a934f098b7e1d286cdb80e
 tar xf libsndfile.tar.xz
+# libsndfile's configure and make steps also use the bundled Python.
+export PATH="$PWD/python/install/bin:$PATH"
 (cd libsndfile-1.2.2 && ./configure --disable-static --disable-external-libs --disable-mpeg --disable-full-suite && make -j4)
 gcc -O2 -Wall /src/deploy/deep/no-jit.c -o /dist/no-jit
 sh /src/deploy/deep/archive.sh
