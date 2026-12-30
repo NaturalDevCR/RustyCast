@@ -36,6 +36,16 @@
   })
   let tags = $state(untrack(() => tagsOf(track)))
   let name = $state(untrack(() => track.path.split('/').at(-1)!))
+  let comment = $state(untrack(() => track.comment))
+  let shownComment = untrack(() => track.comment)
+
+  $effect.pre(() => {
+    const next = track.comment
+    untrack(() => {
+      if (comment === shownComment) comment = next
+      shownComment = next
+    })
+  })
 
   async function saveTags(e: SubmitEvent) {
     e.preventDefault()
@@ -47,7 +57,14 @@
         track = await ok(api.PUT('/api/v1/tracks/{track}/tags', { params, body }))
       if (name !== track.path.split('/').at(-1))
         track = await ok(api.PUT('/api/v1/tracks/{track}/name', { params, body: { name } }))
+      const nextComment = comment.replace(/\r\n?/g, '\n').trim()
+      if (nextComment !== track.comment)
+        track = await ok(
+          api.PUT('/api/v1/tracks/{track}/comment', { params, body: { comment: nextComment } }),
+        )
       tags = tagsOf(track)
+      comment = track.comment
+      shownComment = track.comment
       onsaved()
     }, t('saved'))
   }
@@ -205,6 +222,14 @@
       {/each}
       <Field label={t('track.file')} hint={track.path} class="sm:col-span-2">
         <input class="input" bind:value={name} disabled={!manager} required />
+      </Field>
+      <Field label={t('track.comment')} hint={t('track.comment_hint')} class="sm:col-span-2">
+        <textarea
+          class="input max-h-48 [field-sizing:content]"
+          rows="3"
+          maxlength="2000"
+          disabled={!manager}
+          bind:value={comment}></textarea>
       </Field>
       {#if track.error}
         <p class="rounded-md bg-warn-soft px-3 py-2 sm:col-span-2">

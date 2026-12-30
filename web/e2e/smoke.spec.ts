@@ -2069,6 +2069,60 @@ test('a recording is split into songs', async () => {
   await page.getByRole('link', { name: /^Lobby/ }).click()
 })
 
+test('editorial comments are edited in the library, imported with preview and hidden publicly', async () => {
+  await go('Music library')
+  const { tracks } = await (
+    await page.request.get('/api/v1/tracks?folder=&direct=true&sort=title')
+  ).json()
+  const [first, second] = tracks as components['schemas']['Track'][]
+  expect(first && second).toBeTruthy()
+
+  await button(new RegExp(`^${first!.title}`)).dblclick()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Editorial comment').fill('Manual editorial note kept safe.')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Saved')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await button('Import comments').click()
+  const importer = page.getByRole('dialog', { name: 'Import comments' })
+  const csv = [
+    '\uFEFFCódigo,ID de lista,Lista,ID pista,Artista,Título,Comentario',
+    `A,121,Evening,${first!.id},"${first!.artist}","${first!.title}",Attempted replacement.`,
+    `A,121,Evening,${second!.id},"${second!.artist}","${second!.title}",Imported justification for ${second!.title}.`,
+  ].join('\n')
+  await importer.locator('input[type=file]').setInputFiles({
+    name: 'editorial-comments.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(csv, 'utf8'),
+  })
+  await expect(
+    importer.getByText('2 rows · 1 to save · 1 protected · 0 unchanged · 0 with problems'),
+  ).toBeVisible()
+  await expect(importer.getByText('Current: Manual editorial note kept safe.')).toBeVisible()
+  await importer.getByRole('button', { name: 'Import (1)' }).click()
+  await expect(importer).toHaveCount(0)
+
+  await button(new RegExp(`^${first!.title}`)).dblclick()
+  await expect(dialog.getByLabel('Editorial comment')).toHaveValue(
+    'Manual editorial note kept safe.',
+  )
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await button(new RegExp(`^${second!.title}`)).dblclick()
+  await expect(dialog.getByLabel('Editorial comment')).toHaveValue(
+    `Imported justification for ${second!.title}.`,
+  )
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  // Public player never displays editorial comments.
+  const publicStation = await (await page.request.get('/api/v1/public/lobby')).text()
+  expect(publicStation).not.toContain('Manual editorial note kept safe.')
+  expect(publicStation).not.toContain(`Imported justification for ${second!.title}.`)
+
+  await page.getByRole('link', { name: /^Lobby/ }).click()
+})
+
 test('all pages open, in both languages', async () => {
   for (const name of ['History', 'Listeners', 'Settings', 'Administration']) {
     await go(name)

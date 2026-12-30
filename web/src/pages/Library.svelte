@@ -5,6 +5,7 @@
     CircleOff,
     Copy as CopyIcon,
     Ellipsis,
+    FileText,
     Folder,
     FolderInput,
     FolderOpen,
@@ -55,6 +56,7 @@
   import BulkMoods from './BulkMoods.svelte'
   import BulkTags from './BulkTags.svelte'
   import Duplicates from './Duplicates.svelte'
+  import ImportComments from './ImportComments.svelte'
   import AnalysisStatus from './AnalysisStatus.svelte'
   import FolderStations from './FolderStations.svelte'
   import InPlaylists from './InPlaylists.svelte'
@@ -142,6 +144,7 @@
     | 'tags'
     | 'playlist'
     | 'duplicates'
+    | 'comments'
     | 'stations'
     | 'names'
     | null
@@ -816,6 +819,9 @@
       <button class="btn" onclick={() => (dialog = 'duplicates')}>
         <CopyIcon size={18} />{t('duplicates')}
       </button>
+      <button class="btn" onclick={() => (dialog = 'comments')}>
+        <FileText size={18} />{t('comments.import')}
+      </button>
       <label class="btn focus-within:outline-2 focus-within:outline-accent">
         <FolderUp size={18} />{t('upload.folder')}
         <input
@@ -1233,6 +1239,8 @@
   />
 {:else if dialog === 'duplicates'}
   <Duplicates onclose={() => (dialog = null)} />
+{:else if dialog === 'comments'}
+  <ImportComments onclose={() => (dialog = null)} ondone={load} />
 {:else if dialog === 'stations' && folders[0]}
   <FolderStations
     path={folders[0]}

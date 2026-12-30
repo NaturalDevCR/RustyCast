@@ -16,6 +16,8 @@ use rustycast_store::Store;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+#[path = "server/comments.rs"]
+mod comments;
 #[path = "server/downloads.rs"]
 mod downloads;
 #[path = "server/harmonic.rs"]

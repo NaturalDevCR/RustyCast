@@ -5250,6 +5250,36 @@
         }
       }
     },
+    "/api/v1/tracks/comments": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Preview or import editorial comments from a CSV file.",
+        "operationId": "library_import_comments",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentImportReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tracks/move": {
       "post": {
         "tags": [
@@ -5645,6 +5675,47 @@
                     "format": "int32",
                     "minimum": 0
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tracks/{track}/comment": {
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Set or clear the editorial comment of a track. The audio file and the public page stay untouched.",
+        "operationId": "library_set_comment",
+        "parameters": [
+          {
+            "name": "track",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Track"
                 }
               }
             }
@@ -7179,6 +7250,155 @@
             }
           }
         ]
+      },
+      "CommentEdit": {
+        "type": "object",
+        "properties": {
+          "comment": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommentImport": {
+        "type": "object",
+        "required": [
+          "csv"
+        ],
+        "properties": {
+          "csv": {
+            "type": "string",
+            "description": "CSV content with columns for track ID, artist, title and editorial comment."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Only preview what would happen without changing the database."
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "Replace existing editorial comments that differ from the CSV."
+          },
+          "skip_invalid": {
+            "type": "boolean",
+            "description": "Import valid rows even when other rows fail validation."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommentImportAction": {
+        "type": "string",
+        "enum": [
+          "create",
+          "overwrite",
+          "protected",
+          "unchanged",
+          "invalid"
+        ]
+      },
+      "CommentImportReport": {
+        "type": "object",
+        "required": [
+          "dry_run",
+          "total",
+          "changed",
+          "create",
+          "overwrite",
+          "protected",
+          "unchanged",
+          "invalid",
+          "rows"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "description": "Tracks written (when `dry_run` is false) or that would be written (when `dry_run` is true).",
+            "minimum": 0
+          },
+          "create": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "invalid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "overwrite": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "protected": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentImportRow"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "CommentImportRow": {
+        "type": "object",
+        "required": [
+          "row",
+          "artist",
+          "title",
+          "comment",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/CommentImportAction"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "existing_comment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Existing comment in the library when the track matched."
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the row is `invalid`."
+          },
+          "row": {
+            "type": "integer",
+            "description": "1-based data row number in the CSV, excluding the header.",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "track": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
       },
       "CompBand": {
         "type": "object",
@@ -13952,6 +14172,7 @@
           "artist",
           "album",
           "genre",
+          "comment",
           "has_artwork",
           "added_at",
           "missing",
@@ -13983,6 +14204,10 @@
           "auto": {
             "$ref": "#/components/schemas/CuePoints",
             "description": "Cue points found by the analysis, in seconds."
+          },
+          "comment": {
+            "type": "string",
+            "description": "Editorial note for people managing the library. Files and the public page do not carry it."
           },
           "dislikes": {
             "type": "integer",
