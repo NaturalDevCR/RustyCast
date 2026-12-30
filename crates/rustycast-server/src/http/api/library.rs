@@ -26,6 +26,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(track))
         .routes(routes!(set_tags))
         .routes(routes!(bulk_tags))
+        .routes(routes!(set_comment))
         .routes(routes!(set_cue))
         .routes(routes!(set_rhythm))
         .routes(routes!(rename))
@@ -44,6 +45,11 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
                 .routes(routes!(undo_names))
                 // Two paths for each of up to 10000 files.
                 .layer(DefaultBodyLimit::max(16 << 20)),
+        )
+        .merge(
+            OpenApiRouter::new()
+                .routes(routes!(import_comments))
+                .layer(DefaultBodyLimit::max(8 << 20)),
         )
         .routes(routes!(trash))
         .routes(routes!(restore))
@@ -222,6 +228,90 @@ async fn set_tags(
     change(app, auth, vec![id], "track.tags", id.to_string(), move |a| {
         library::edit_tags(a, id, &edit)?;
         Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CommentEdit {
+    #[serde(default)]
+    #[schema(max_length = 2000)]
+    comment: String,
+}
+
+/// Set or clear the editorial comment of a track. The audio file and the public page stay untouched.
+#[utoipa::path(put, path = "/tracks/{track}/comment", tag = "library", params(("track" = i64, Path)),
+    responses((status = OK, body = Track)))]
+async fn set_comment(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(body): Json<CommentEdit>,
+) -> ApiResult<Json<Track>> {
+    let comment = library::clean_comment(&body.comment)?;
+    change(app, auth, vec![id], "track.comment", id.to_string(), move |a| {
+        a.store.set_comment(id, &comment)?;
+        Ok(Json(a.store.track(id)?))
+    })
+    .await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct CommentImport {
+    /// CSV content with columns for track ID, artist, title and editorial comment.
+    csv: String,
+    /// Only preview what would happen without changing the database.
+    #[serde(default)]
+    dry_run: bool,
+    /// Replace existing editorial comments that differ from the CSV.
+    #[serde(default)]
+    overwrite: bool,
+    /// Import valid rows even when other rows fail validation.
+    #[serde(default)]
+    skip_invalid: bool,
+}
+
+/// Preview or import editorial comments from a CSV file.
+#[utoipa::path(post, path = "/tracks/comments", tag = "library",
+    responses((status = OK, body = library::CommentImportReport)))]
+async fn import_comments(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Json(body): Json<CommentImport>,
+) -> ApiResult<Json<library::CommentImportReport>> {
+    auth.need(Role::Manager)?;
+    let limit = auth.limit().map(<[i64]>::to_vec);
+    if body.dry_run {
+        return app
+            .blocking(move |a| {
+                library::import_comments_csv(
+                    &a.store,
+                    &body.csv,
+                    limit.as_deref(),
+                    true,
+                    body.overwrite,
+                    body.skip_invalid,
+                )
+                .map(Json)
+            })
+            .await;
+    }
+    app.blocking(move |a| {
+        let report = library::import_comments_csv(
+            &a.store,
+            &body.csv,
+            limit.as_deref(),
+            false,
+            body.overwrite,
+            body.skip_invalid,
+        )?;
+        if report.changed > 0 {
+            a.library_changed();
+            auth.audit(a, "track.comments_import", format!("{} tracks", report.changed));
+        }
+        ApiResult::Ok(Json(report))
     })
     .await
 }

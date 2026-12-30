@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use rustycast_server::app::{App, ServerSettings, lock, random_token};
 use rustycast_server::config::Config;
+use rustycast_server::library::{CommentImportAction, import_comments_csv};
 use rustycast_server::{backup, http, mdns, start};
 use rustycast_store::{AccessPolicy, Store};
 use tracing_subscriber::EnvFilter;
@@ -40,6 +41,19 @@ enum Command {
     },
     /// Replace the database with a backup. Stop the server first.
     Restore { file: PathBuf },
+    /// Preview or import editorial comments of tracks from a CSV file.
+    ImportComments {
+        file: PathBuf,
+        /// Write the comments to the database. Without this flag, only a preview is shown.
+        #[arg(long)]
+        apply: bool,
+        /// Replace existing editorial comments that differ from the CSV.
+        #[arg(long)]
+        overwrite: bool,
+        /// Import valid rows even if other rows fail validation.
+        #[arg(long)]
+        skip_invalid: bool,
+    },
     /// Print the description of the API.
     Openapi,
     /// Used by the server itself, so that large archives do not take its memory.
@@ -112,6 +126,84 @@ fn run(cli: Cli) -> Result<()> {
             let _lock = lock_data(&config.data_dir)?;
             let before = backup::restore(&config, &file).map_err(|e| e.to_string())?;
             println!("Restored. The previous database was saved as {}.", before.display());
+            Ok(())
+        }
+        Command::ImportComments { file, apply, overwrite, skip_invalid } => {
+            let store = existing(&config)?;
+            let csv =
+                std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let preview = import_comments_csv(&store, &csv, None, true, overwrite, skip_invalid)
+                .map_err(|e| e.message)?;
+            for r in preview.rows.iter().filter(|r| r.action == CommentImportAction::Invalid) {
+                let id = r.track.map_or_else(|| "?".into(), |n| format!("#{n}"));
+                eprintln!(
+                    "Row {} ({id} {} — {}): {}",
+                    r.row,
+                    r.artist,
+                    r.title,
+                    r.problem.as_deref().unwrap_or("invalid")
+                );
+            }
+            for r in preview.rows.iter().filter(|r| r.action == CommentImportAction::Protected) {
+                println!(
+                    "Protected row {} (#{} {} — {}): kept existing comment",
+                    r.row,
+                    r.track.unwrap_or_default(),
+                    r.artist,
+                    r.title
+                );
+            }
+            if !apply {
+                for r in preview
+                    .rows
+                    .iter()
+                    .filter(|r| {
+                        matches!(
+                            r.action,
+                            CommentImportAction::Create | CommentImportAction::Overwrite
+                        )
+                    })
+                    .take(10)
+                {
+                    let verb = if r.action == CommentImportAction::Overwrite {
+                        "overwrite"
+                    } else {
+                        "add"
+                    };
+                    println!(
+                        "Preview [{verb}] #{}: {} — {} => {}",
+                        r.track.unwrap_or_default(),
+                        r.artist,
+                        r.title,
+                        r.comment
+                    );
+                }
+                if preview.changed > 10 {
+                    println!("... and {} more track(s) to update.", preview.changed - 10);
+                }
+                println!(
+                    "Preview: {} rows ({} new, {} overwrite, {} protected, {} unchanged, {} invalid).",
+                    preview.total,
+                    preview.create,
+                    preview.overwrite,
+                    preview.protected,
+                    preview.unchanged,
+                    preview.invalid
+                );
+                println!("No changes were written. Re-run with --apply to save.");
+                return Ok(());
+            }
+            let report = import_comments_csv(&store, &csv, None, false, overwrite, skip_invalid)
+                .map_err(|e| e.message)?;
+            println!(
+                "Imported {} editorial comment(s) ({} new, {} overwritten, {} protected, {} unchanged, {} invalid).",
+                report.changed,
+                report.create,
+                report.overwrite,
+                report.protected,
+                report.unchanged,
+                report.invalid
+            );
             Ok(())
         }
         Command::Openapi | Command::Unpack { .. } => unreachable!("handled above"),

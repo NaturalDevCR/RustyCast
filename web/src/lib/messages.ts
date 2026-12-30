@@ -55,6 +55,19 @@ export const messages: Record<string, string> = {
   'more data than announced': 'Llegaron más datos de los anunciados',
 
   // Tracks
+  'this text cannot contain control characters':
+    'Este texto no puede contener caracteres de control',
+  'the CSV needs columns for track ID, artist, title and comment':
+    'El CSV necesita columnas de ID de pista, artista, título y comentario',
+  'the CSV could not be read: {}': 'No se pudo leer el CSV: {}',
+  'the CSV contains no tracks': 'El CSV no contiene canciones',
+  'invalid track ID': 'ID de pista no válido',
+  'duplicate track ID in the CSV': 'ID de pista repetido en el CSV',
+  'a comment is needed': 'Hace falta un comentario',
+  'artist and title do not match (`{} — {}`)': 'El artista y el título no coinciden («{} — {}»)',
+  'artist does not match (`{}`)': 'El artista no coincide («{}»)',
+  'title does not match (`{}`)': 'El título no coincide («{}»)',
+  'some rows did not pass validation': 'Algunas filas no superaron la validación',
   'the tags could not be written: {}': 'No se pudieron guardar las etiquetas: {}',
   'the cover could not be written: {}': 'No se pudo guardar la carátula: {}',
   'this image cannot be used: {}': 'Esta imagen no se puede usar: {}',

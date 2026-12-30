@@ -49,6 +49,8 @@ pub struct Track {
     pub album: String,
     pub genre: String,
     pub year: Option<i32>,
+    /// Editorial note for people managing the library. Files and the public page do not carry it.
+    pub comment: String,
     pub has_artwork: bool,
     pub added_at: i64,
     /// The file has disappeared from the disk.
@@ -317,6 +319,7 @@ pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
         album: r.get("album")?,
         genre: r.get("genre")?,
         year: r.get("year")?,
+        comment: r.get("comment")?,
         has_artwork: r.get("has_artwork")?,
         added_at: r.get("added_at")?,
         missing: r.get::<_, Option<i64>>("missing_since")?.is_some(),
@@ -884,6 +887,31 @@ impl Store {
                 "UPDATE track SET cue_in = ?2, cue_out = ?3, mix_at = ?4, gain_db = ?5 WHERE id = ?1",
                 params![id, cue.cue_in, cue.cue_out, cue.mix_at, gain_db],
             )?)
+        })
+    }
+
+    /// Saves an editorial comment in the library without touching the audio file.
+    pub fn set_comment(&self, id: i64, comment: &str) -> Result<()> {
+        self.write(|t| {
+            found(t.execute("UPDATE track SET comment = ?2 WHERE id = ?1", params![id, comment])?)
+        })
+    }
+
+    /// Saves many editorial comments in one transaction. Without `overwrite`, tracks that already
+    /// have a non-empty comment keep theirs.
+    pub fn import_comments(&self, updates: &[(i64, String)], overwrite: bool) -> Result<usize> {
+        self.write(|t| {
+            let sql = if overwrite {
+                "UPDATE track SET comment = ?2 WHERE id = ?1 AND trashed_at IS NULL AND comment != ?2"
+            } else {
+                "UPDATE track SET comment = ?2 WHERE id = ?1 AND trashed_at IS NULL AND comment = ''"
+            };
+            let mut s = t.prepare(sql)?;
+            let mut changed = 0;
+            for (id, comment) in updates {
+                changed += s.execute(params![id, comment])?;
+            }
+            Ok(changed)
         })
     }
 

@@ -160,6 +160,7 @@ fn listeners_keep_their_recent_requests_after_an_upgrade() {
     old.execute_batch(
         "DROP TABLE track_structure; DROP TABLE wish_guest; DROP TABLE wish; DROP TABLE rating;
          ALTER TABLE download DROP COLUMN rank; ALTER TABLE download_batch DROP COLUMN rank;
+         ALTER TABLE track DROP COLUMN comment;
          PRAGMA user_version = 12;",
     )
     .unwrap();
@@ -449,6 +450,7 @@ mod downloads {
             "auto_energy",
             "auto_energy_start",
             "auto_energy_end",
+            "comment",
         ] {
             old.execute(&format!("ALTER TABLE track DROP COLUMN {column}"), []).unwrap();
         }
@@ -1499,6 +1501,7 @@ fn a_database_of_version_8_gets_rules() {
          ALTER TABLE track DROP COLUMN auto_energy;
          ALTER TABLE track DROP COLUMN auto_energy_start;
          ALTER TABLE track DROP COLUMN auto_energy_end;
+         ALTER TABLE track DROP COLUMN comment;
          INSERT INTO station (slug, name, settings, dsp, access, created_at)
          VALUES ('a', 'A', '{}', '{}', '{}', 0);
          INSERT INTO playlist (station, name, settings) VALUES (1, 'P', '{}');
@@ -1802,7 +1805,8 @@ fn manual_starts_and_energy_corrections_survive_the_new_analysis() {
     drop(s);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP TABLE track_structure; UPDATE track SET rhythm=2; PRAGMA user_version=13;",
+        "DROP TABLE track_structure; ALTER TABLE track DROP COLUMN comment;
+         UPDATE track SET rhythm=2; PRAGMA user_version=13;",
     )
     .unwrap();
     drop(db);
@@ -1892,4 +1896,53 @@ fn only_automatic_cues_signal_a_dry_end_or_a_natural_fade() {
     }
     s.save_analysis(id, "end.wav", &result).unwrap();
     assert!(read().fading_end && !read().dry_end);
+}
+
+#[test]
+fn editorial_comments_persist_across_scans_and_protect_existing_notes() {
+    let (_dir, s) = store();
+    let st = s.create_station("bar", "Bar").unwrap().id;
+    let list = s.create_playlist(st, "Evening", &PlaylistSettings::default()).unwrap().id;
+
+    let a = s.save_file(&file("bar/a.mp3", "Billy Joel", "Vienna")).unwrap();
+    let b = s.save_file(&file("bar/b.mp3", "Sade", "Smooth Operator")).unwrap();
+    s.save_analysis(a, "bar/a.mp3", &analysis(1)).unwrap();
+    s.save_analysis(b, "bar/b.mp3", &analysis(2)).unwrap();
+    s.add_playlist_tracks(list, &[a, b]).unwrap();
+
+    assert_eq!(s.track(a).unwrap().comment, "");
+    assert!(matches!(s.set_comment(999_999, "nope"), Err(StoreError::NotFound)));
+
+    s.set_comment(a, "El acordeón le da aire de viejo café.").unwrap();
+    assert_eq!(s.track(a).unwrap().comment, "El acordeón le da aire de viejo café.");
+    assert_eq!(search(&s, "acordeon"), Vec::<String>::new(), "comments stay out of FTS search");
+    assert_eq!(s.requestable(st, "acordeon", 10, 0).unwrap().1, 0);
+
+    // Rescanning, tag updates, analysis and moves must keep the editorial comment intact.
+    s.save_file(&file("bar/a.mp3", "Billy Joel", "Vienna")).unwrap();
+    s.save_tags(a, &file("bar/a.mp3", "Billy Joel", "Vienna"), &[9; 32]).unwrap();
+    s.save_analysis(a, "bar/a.mp3", &analysis(9)).unwrap();
+    s.move_track(a, "bar/vienna.mp3").unwrap();
+    assert_eq!(s.track(a).unwrap().comment, "El acordeón le da aire de viejo café.");
+
+    // Batch import protects existing comments unless overwrite is requested.
+    let batch = vec![
+        (a, "Intento de sobrescritura.".to_owned()),
+        (b, "El saxo dibuja un personaje de cine negro.".to_owned()),
+    ];
+    assert_eq!(s.import_comments(&batch, false).unwrap(), 1);
+    assert_eq!(s.track(a).unwrap().comment, "El acordeón le da aire de viejo café.");
+    assert_eq!(s.track(b).unwrap().comment, "El saxo dibuja un personaje de cine negro.");
+
+    assert_eq!(s.import_comments(&batch, true).unwrap(), 1);
+    assert_eq!(s.track(a).unwrap().comment, "Intento de sobrescritura.");
+
+    // Upgrade from user_version 15 adds the editorial comment column cleanly.
+    let path = s.path().to_owned();
+    drop(s);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE track DROP COLUMN comment; PRAGMA user_version = 15;").unwrap();
+    drop(db);
+    let s = Store::open(path).unwrap();
+    assert_eq!(s.track(a).unwrap().comment, "");
 }

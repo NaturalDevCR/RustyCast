@@ -2009,6 +2009,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tracks/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview or import editorial comments from a CSV file. */
+        post: operations["library_import_comments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tracks/move": {
         parameters: {
             query?: never;
@@ -2190,6 +2207,23 @@ export interface paths {
         /** The file itself, for listening in the browser. Supports ranges. */
         get: operations["library_audio"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tracks/{track}/comment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set or clear the editorial comment of a track. The audio file and the public page stay untouched. */
+        put: operations["library_set_comment"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2780,6 +2814,47 @@ export interface components {
              * @description Number of tracks.
              */
             count: number;
+        };
+        CommentEdit: {
+            comment?: string;
+        };
+        CommentImport: {
+            /** @description CSV content with columns for track ID, artist, title and editorial comment. */
+            csv: string;
+            /** @description Only preview what would happen without changing the database. */
+            dry_run?: boolean;
+            /** @description Replace existing editorial comments that differ from the CSV. */
+            overwrite?: boolean;
+            /** @description Import valid rows even when other rows fail validation. */
+            skip_invalid?: boolean;
+        };
+        /** @enum {string} */
+        CommentImportAction: "create" | "overwrite" | "protected" | "unchanged" | "invalid";
+        CommentImportReport: {
+            /** @description Tracks written (when `dry_run` is false) or that would be written (when `dry_run` is true). */
+            changed: number;
+            create: number;
+            dry_run: boolean;
+            invalid: number;
+            overwrite: number;
+            protected: number;
+            rows: components["schemas"]["CommentImportRow"][];
+            total: number;
+            unchanged: number;
+        };
+        CommentImportRow: {
+            action: components["schemas"]["CommentImportAction"];
+            artist: string;
+            comment: string;
+            /** @description Existing comment in the library when the track matched. */
+            existing_comment?: string | null;
+            /** @description Why the row is `invalid`. */
+            problem?: string | null;
+            /** @description 1-based data row number in the CSV, excluding the header. */
+            row: number;
+            title: string;
+            /** Format: int64 */
+            track?: number | null;
         };
         CompBand: {
             /** Format: float */
@@ -5615,6 +5690,8 @@ export interface components {
             artist: string;
             /** @description Cue points found by the analysis, in seconds. */
             auto: components["schemas"]["CuePoints"];
+            /** @description Editorial note for people managing the library. Files and the public page do not carry it. */
+            comment: string;
             /** Format: int64 */
             dislikes: number;
             /** Format: double */
@@ -9516,6 +9593,29 @@ export interface operations {
             };
         };
     };
+    library_import_comments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentImport"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentImportReport"];
+                };
+            };
+        };
+    };
     library_move_tracks: {
         parameters: {
             query?: never;
@@ -9797,6 +9897,31 @@ export interface operations {
                 };
                 content: {
                     "audio/*": number[];
+                };
+            };
+        };
+    };
+    library_set_comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                track: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommentEdit"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Track"];
                 };
             };
         };
