@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.20.0"
+    "version": "0.21.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -7827,6 +7827,40 @@
         },
         "additionalProperties": false
       },
+      "DeepExclusions": {
+        "type": "object",
+        "properties": {
+          "artists": {
+            "type": "string",
+            "default": ""
+          },
+          "files": {
+            "type": "string",
+            "default": ""
+          },
+          "folders": {
+            "type": "string",
+            "default": ""
+          },
+          "genres": {
+            "type": "string",
+            "default": ""
+          },
+          "max_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "default": 600,
+            "minimum": 0
+          },
+          "min_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "default": 30,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "DeepQueue": {
         "type": "object",
         "required": [
@@ -7834,6 +7868,16 @@
           "queued"
         ],
         "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeepTrack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "queued": {
             "type": "integer",
             "minimum": 0
@@ -7900,6 +7944,16 @@
             "format": "int32",
             "minimum": 0
           },
+          "exclusions": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeepExclusions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "paused": {
             "type": "boolean"
           },
@@ -7914,6 +7968,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "DeepState": {
+        "type": "string",
+        "enum": [
+          "done",
+          "queued",
+          "excluded",
+          "eligible"
+        ]
       },
       "DeepStatus": {
         "type": "object",
@@ -7932,6 +7995,16 @@
           "cpus": {
             "type": "integer",
             "minimum": 0
+          },
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeepTrack"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "disk": {
             "type": [
@@ -8009,6 +8082,25 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "DeepTrack": {
+        "type": "object",
+        "required": [
+          "title",
+          "artist",
+          "path"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -14969,6 +15061,17 @@
             "type": "string",
             "description": "Editorial note for people managing the library. Files and the public page do not carry it."
           },
+          "deep": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeepState",
+                "description": "Saved results remain done even in standard mode. Null when ineligible."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dislikes": {
             "type": "integer",
             "format": "int64"
@@ -15141,6 +15244,10 @@
           "problems",
           "liked",
           "disliked",
+          "deep_done",
+          "deep_queued",
+          "deep_eligible",
+          "deep_excluded",
           "trash"
         ]
       },

@@ -90,6 +90,9 @@ export const messages: Record<string, string> = {
   'this image cannot be used: {}': 'Esta imagen no se puede usar: {}',
   'deep analysis needs a song between 30 seconds and 10 minutes':
     'El análisis profundo requiere una canción de entre 30 segundos y 10 minutos',
+  'invalid deep analysis exclusions':
+    'Revisa las rutas, los límites de duración y la cantidad de reglas de exclusión',
+  'track excluded from deep analysis': 'Esta canción está excluida del análisis profundo',
   'invalid thread count or schedule': 'El número de hilos o el horario no es válido',
   'not enough memory or disk for deep analysis':
     'No hay suficiente memoria o espacio en disco para el análisis profundo',

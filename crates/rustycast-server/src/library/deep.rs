@@ -95,6 +95,9 @@ fn start_locked(
         }
         return Ok(());
     }
+    if track.deep == Some(rustycast_store::DeepState::Excluded) {
+        return Err(ApiError::conflict("track excluded from deep analysis"));
+    }
     let interpreter = python(app)
         .filter(|_| status.ready(app))
         .ok_or_else(|| ApiError::conflict("deep analysis is not configured"))?;

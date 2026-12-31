@@ -57,6 +57,8 @@ pub struct Track {
     pub missing: bool,
     pub trashed_at: Option<i64>,
     pub analysis: AnalysisState,
+    /// Saved results remain done even in standard mode. Null when ineligible.
+    pub deep: Option<crate::DeepState>,
     pub error: Option<String>,
     pub duration: Option<f64>,
     pub lufs: Option<f32>,
@@ -307,6 +309,10 @@ fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
     ))
 }
 
+pub(crate) fn columns() -> String {
+    format!("t.*, {} AS deep", crate::deep::state())
+}
+
 /// Without moods and ratings, which `add_moods` fills in.
 pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
     let analysis: String = r.get("analysis")?;
@@ -324,6 +330,13 @@ pub(crate) fn track(r: &Row) -> rusqlite::Result<Track> {
         added_at: r.get("added_at")?,
         missing: r.get::<_, Option<i64>>("missing_since")?.is_some(),
         trashed_at: r.get("trashed_at")?,
+        deep: match r.get::<_, Option<String>>("deep")?.as_deref() {
+            Some("done") => Some(crate::DeepState::Done),
+            Some("queued") => Some(crate::DeepState::Queued),
+            Some("eligible") => Some(crate::DeepState::Eligible),
+            Some("excluded") => Some(crate::DeepState::Excluded),
+            _ => None,
+        },
         analysis: match analysis.as_str() {
             "done" => AnalysisState::Done,
             "failed" => AnalysisState::Failed,
@@ -427,6 +440,10 @@ pub enum TrackFilter {
     Liked,
     /// Somebody does not like them.
     Disliked,
+    DeepDone,
+    DeepQueued,
+    DeepEligible,
+    DeepExcluded,
     Trash,
 }
 
@@ -845,7 +862,7 @@ impl Store {
     pub fn track(&self, id: i64) -> Result<Track> {
         self.read(|c| {
             let mut found = c
-                .prepare_cached("SELECT * FROM track WHERE id = ?1")?
+                .prepare_cached(&format!("SELECT {} FROM track t WHERE t.id = ?1", columns()))?
                 .query_row([id], track)
                 .optional()?
                 .ok_or(StoreError::NotFound)?;
@@ -857,7 +874,7 @@ impl Store {
     pub fn track_by_path(&self, path: &str) -> Result<Option<Track>> {
         self.read(|c| {
             let mut found = c
-                .prepare_cached("SELECT * FROM track WHERE path = ?1")?
+                .prepare_cached(&format!("SELECT {} FROM track t WHERE t.path = ?1", columns()))?
                 .query_row([path], track)
                 .optional()?;
             add_moods(c, found.as_mut_slice())?;
@@ -936,6 +953,10 @@ impl Store {
                 "EXISTS (SELECT 1 FROM rating r WHERE r.track = t.id AND r.likes = {})",
                 (q.filter == TrackFilter::Liked) as u8
             )),
+            TrackFilter::DeepDone => conditions.push(crate::deep::filter("done")),
+            TrackFilter::DeepQueued => conditions.push(crate::deep::filter("queued")),
+            TrackFilter::DeepEligible => conditions.push(crate::deep::filter("eligible")),
+            TrackFilter::DeepExcluded => conditions.push(crate::deep::filter("excluded")),
             TrackFilter::All | TrackFilter::Trash => {}
         }
         if q.playlist.is_some() {
@@ -1024,8 +1045,9 @@ impl Store {
                 .query_row(params_from_iter(&args), |r| r.get(0))?;
             let mut page: Vec<Track> = c
                 .prepare_cached(&format!(
-                    "SELECT t.* FROM {from} WHERE ?1 IS ?1 AND {conditions}
+                    "SELECT {} FROM {from} WHERE ?1 IS ?1 AND {conditions}
                      ORDER BY {order}, t.id LIMIT {} OFFSET {}",
+                    columns(),
                     q.limit.unwrap_or(100).clamp(1, 500),
                     q.offset
                 ))?
@@ -1358,7 +1380,7 @@ impl Store {
                 .query_row(params![station, query], |r| r.get(0))?;
             let mut page: Vec<Track> = c
                 .prepare_cached(&format!(
-                    "SELECT t.* {sql} ORDER BY t.artist COLLATE NOCASE, t.title COLLATE NOCASE LIMIT ?3 OFFSET ?4"
+                    "SELECT {} {sql} ORDER BY t.artist COLLATE NOCASE, t.title COLLATE NOCASE LIMIT ?3 OFFSET ?4",columns()
                 ))?
                 .query_map(params![station, query, limit.min(100), offset], track)?
                 .collect::<rusqlite::Result<_>>()?;

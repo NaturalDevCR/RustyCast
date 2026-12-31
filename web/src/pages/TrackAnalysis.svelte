@@ -10,6 +10,7 @@
   let {
     map = $bindable(),
     track,
+    excluded,
     manager,
     length,
     position,
@@ -20,6 +21,7 @@
   }: {
     map: S['Structure']
     track: number
+    excluded: boolean
     manager: boolean
     length: number
     position: number
@@ -117,7 +119,9 @@
             <button
               type="button"
               class="btn {map.deep === deep ? 'btn-primary' : 'btn-quiet'}"
-              disabled={busy || map.deep === deep || (deep && !map.available && !map.cached)}
+              disabled={busy ||
+                map.deep === deep ||
+                (deep && (excluded || !map.available) && !map.cached)}
               aria-pressed={map.deep === deep}
               onclick={() => select(deep)}
             >
@@ -133,8 +137,16 @@
       <p role="alert" class="hint">{t('entry.problem')} {@render modules()}</p>
     {:else if manager && length >= 30 && length <= 600}
       <p class="hint">
-        {t(map.cached ? 'entry.cached' : map.available ? 'entry.deep_help' : 'entry.missing')}
-        {#if !map.cached && !map.available}{@render modules()}{/if}
+        {t(
+          map.cached
+            ? 'entry.cached'
+            : excluded
+              ? 'filter.deep_excluded'
+              : map.available
+                ? 'entry.deep_help'
+                : 'entry.missing',
+        )}
+        {#if !map.cached && (excluded || !map.available)}{@render modules()}{/if}
       </p>
     {/if}
     {#if map.evidence}

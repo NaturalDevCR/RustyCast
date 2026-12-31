@@ -169,11 +169,28 @@ Open a song to listen from a section. Managers can mark a verse, rhythm change o
 
 **Deep · experimental** is available after [local model setup](installation.md#optional-deep-analysis). It separates vocals and estimates sections independently. Compare it with Standard on a difficult song. The server saves the results for that recording so you can switch back and forth without repeating the separation. Your corrections apply in both modes. Listen before making a permanent cue, especially with sound effects, spoken intros and backing vocals.
 
+In **Music library**, **Deep analysis complete** lists recordings with a saved model result, even when Standard is active. Look for **Deep ✓** next to the title. **Deep analysis queue** lists queued jobs, including the one being processed. **Ready for deep analysis** lists eligible recordings without a result or a queue entry. **Excluded from deep analysis** shows otherwise eligible songs skipped by your rules. Each view shows the number of matches across all pages. The queue in the library and in Modules shows the current artist, title and path.
+
 To process everything, open the root of **Music library**, choose **Deep analysis of entire library** and confirm. Filters do not limit this action. Inside a folder the button processes that folder and its subfolders. You can also queue selected songs. Managers assigned to particular stations can use their permitted folders or songs.
 
 The queue includes tracks that have completed standard analysis, last 30 seconds to 10 minutes, and have no deep result. An entry already waiting or running is skipped. One song runs at a time, at low priority on Linux. Successful results become active. Failed tracks keep their previous analysis and can be queued again. Progress survives a restart. The running track can start again.
 
 In **Administration → Modules → Deep analysis**, choose the CPU thread count and optionally queue new recordings after standard analysis. The schedule uses whole hours on the server clock. For example, 22 to 6 allows new jobs from 22:00 until just before 06:00. Equal times allow the entire day. Pausing and clearing apply to waiting work, so the current song can finish. The Deep button on an individual song requests immediate analysis, even outside the queue hours.
+
+#### Skipping songs
+
+Open **Administration → Modules → Deep analysis → Deep analysis exclusions**. Choose **Add a library folder** or enter one rule per line. Any match skips the song, regardless of capitalization. Leave a field blank to omit that condition.
+
+| Field | Example | Effect |
+| --- | --- | --- |
+| Folders and subfolders | `Radio/IDs` | Skip the folder and its descendants. Use the path from the library root. |
+| File names or paths | `Radio/intro.mp3` | Skip that specific path. |
+| File names or paths | `*jingle*` or `*.wav` | Match file names anywhere in the library. |
+| Artists | `Radio*` | Match artist names beginning with Radio. |
+| Genres | `Speech` | Match an individual tag, including in a list such as `News, Speech`. |
+| Minimum and maximum duration | 60 and 420 | Accept songs from 60 through 420 seconds. The supported range is 30–600 seconds. |
+
+Only `*` acts as a wildcard in files, artists and genres. Folder paths are literal. **Save settings** removes matching waiting jobs and applies the rules to future imports, bulk requests and individual requests. The current song can finish. Saved analyses remain available. If you remove a rule, queue the library again to pick up previously skipped songs.
 
 ### Smart transitions
 

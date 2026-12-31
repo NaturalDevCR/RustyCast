@@ -7,6 +7,7 @@
   import { spanish } from '../../lib/messages'
   import { attempt, toasts } from '../../lib/toast.svelte'
   import { ask } from '../../ui/ask.svelte'
+  import DeepCurrent from '../DeepCurrent.svelte'
   import Field from '../../ui/Field.svelte'
 
   const path = '/api/v1/modules/deep'
@@ -25,6 +26,50 @@
   // Polling can change the queue and the settings while someone edits the form.
   let edits = $state.raw<Partial<S['DeepSettings']>>({})
   const settings = $derived(status && { ...status.settings, ...edits })
+  const ruleFields = ['folders', 'files', 'artists', 'genres'] as const
+  const limits = ['min_seconds', 'max_seconds'] as const
+  const examples = {
+    folders: 'Spots\nRadio/IDs',
+    files: '*.wav\n*jingle*\nRadio/intro.mp3',
+    artists: 'Radio*',
+    genres: 'Podcast\nSpoken word',
+  }
+  const exclusions = $derived(
+    settings?.exclusions ?? {
+      folders: '',
+      files: '',
+      artists: '',
+      genres: '',
+      min_seconds: 30,
+      max_seconds: 600,
+    },
+  )
+  const valid = $derived(
+    limits.every((key) => Number.isInteger(exclusions[key])) &&
+      exclusions.min_seconds >= 30 &&
+      exclusions.max_seconds <= 600 &&
+      exclusions.min_seconds <= exclusions.max_seconds,
+  )
+  let folders = $state.raw<string[]>([])
+  function loadFolders(open: boolean) {
+    if (!open) return
+    void attempt(async () => {
+      folders = (await ok(api.GET('/api/v1/folders')))
+        .map((f) => f.path)
+        .filter((path) => path && !/[\r\n]/.test(path))
+    })
+  }
+  function addFolder(select: HTMLSelectElement) {
+    const next = select.value
+    select.value = ''
+    if (!next || exclusions.folders.split('\n').some((line) => line.trim() === next)) return
+    edit({
+      exclusions: {
+        ...exclusions,
+        folders: [exclusions.folders.trimEnd(), next].filter(Boolean).join('\n'),
+      },
+    })
+  }
   const dirty = $derived(Object.keys(edits).length > 0)
   const edit = (part: Partial<S['DeepSettings']>) => (edits = { ...edits, ...part })
   async function change(part: Partial<S['DeepSettings']>, save = false) {
@@ -212,10 +257,71 @@
           {/each}
         </div>
         <p class="hint">{t('deep.hours')}</p>
+        <details
+          class="rounded-lg border border-line p-3"
+          ontoggle={(e) => loadFolders(e.currentTarget.open)}
+        >
+          <summary class="cursor-pointer font-medium">{t('deep.exclusions')}</summary>
+          <div class="mt-3 grid gap-3">
+            <p class="hint max-w-prose">{t('deep.rules')} {t('deep.patterns')}</p>
+            {#if folders.length}
+              <select
+                class="input"
+                aria-label={t('deep.pick_folder')}
+                disabled={sending}
+                onchange={(e) => addFolder(e.currentTarget)}
+              >
+                <option value="">{t('deep.pick_folder')}</option>
+                {#each folders as folder (folder)}<option value={folder}>{folder}</option>{/each}
+              </select>
+            {/if}
+            <div class="grid gap-3 sm:grid-cols-2">
+              {#each ruleFields as key (key)}
+                <Field label={t(`deep.${key}`)}>
+                  <textarea
+                    class="input"
+                    rows="3"
+                    spellcheck="false"
+                    maxlength="8192"
+                    placeholder={examples[key]}
+                    value={exclusions[key]}
+                    disabled={sending}
+                    oninput={(e) =>
+                      edit({ exclusions: { ...exclusions, [key]: e.currentTarget.value } })}
+                  ></textarea>
+                </Field>
+              {/each}
+              {#each limits as key (key)}
+                <Field label={t(`deep.${key}`)}>
+                  <input
+                    class="input num"
+                    type="number"
+                    min="30"
+                    max="600"
+                    step="1"
+                    value={exclusions[key]}
+                    disabled={sending}
+                    aria-invalid={!valid}
+                    oninput={(e) =>
+                      edit({ exclusions: { ...exclusions, [key]: e.currentTarget.valueAsNumber } })}
+                  />
+                </Field>
+              {/each}
+            </div>
+            {#if !valid}<p class="text-sm text-bad" role="alert">{t('deep.duration_error')}</p>{/if}
+            <p class="hint max-w-prose">{t('deep.apply_rules')}</p>
+            {#if !dirty}<a
+                class="hint justify-self-start underline"
+                href="/library?view=deep_excluded"
+              >
+                {t('deep.review')}
+              </a>{/if}
+          </div>
+        </details>
         <button
           class="btn btn-primary justify-self-start"
-          aria-disabled={!dirty || busy}
-          onclick={() => dirty && change(edits, true)}
+          aria-disabled={!dirty || busy || !valid}
+          onclick={() => dirty && valid && change(edits, true)}
         >
           {t('deep.save')}
         </button>
@@ -226,7 +332,7 @@
         <h3>{t('deep.queue')}</h3>
         <p class="num flex flex-wrap gap-x-3 gap-y-1 text-sm" role="status">
           <span>{t('deep.pending', { n: status.queued })}</span>
-          {#if status.running != null}<span>{t('deep.running', { id: status.running })}</span>{/if}
+          <DeepCurrent queue={status} />
           {#if status.paused}<span class="font-medium">
               {has(pause) ? t(pause) : t('state.paused')}
             </span>{/if}

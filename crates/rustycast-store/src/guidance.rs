@@ -150,11 +150,11 @@ impl Store {
         running: Option<i64>,
     ) -> Result<usize> {
         self.write(|t| {
-            let sql = "INSERT OR IGNORE INTO deep_queue(track,identity)
+            let sql = format!("INSERT OR IGNORE INTO deep_queue(track,identity)
                 SELECT t.id,t.content_hash FROM track t JOIN track_structure s ON s.track=t.id
                 WHERE s.model IS NULL AND t.content_hash IS NOT NULL AND t.analysis='done'
                 AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL
-                AND t.id IS NOT ?1";
+                AND t.id IS NOT ?1 AND NOT {}",crate::deep::EXCLUDED);
             if let Some(ids) = tracks {
                 let mut insert = t.prepare(&format!("{sql} AND t.id=?2"))?;
                 let mut count = 0;
@@ -182,11 +182,11 @@ impl Store {
     pub fn next_deep(&self) -> Result<Option<(i64, bool)>> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT q.track, EXISTS(
+                &format!("SELECT q.track, EXISTS(
             SELECT 1 FROM track t JOIN track_structure s ON s.track=t.id WHERE t.id=q.track
             AND t.content_hash=q.identity AND t.analysis='done' AND s.model IS NULL
-            AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL)
-            FROM deep_queue q ORDER BY q.position LIMIT 1",
+            AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL AND NOT {})
+            FROM deep_queue q ORDER BY q.position LIMIT 1",crate::deep::EXCLUDED),
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
