@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.21.0"
+    "version": "0.22.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -7232,6 +7232,37 @@
           }
         }
       },
+      "Benchmark": {
+        "type": "object",
+        "required": [
+          "seconds",
+          "separation",
+          "structure",
+          "threads",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "separation": {
+            "type": "number",
+            "format": "double"
+          },
+          "structure": {
+            "type": "number",
+            "format": "double"
+          },
+          "threads": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "Blocked": {
         "type": "object",
         "description": "A site that is left alone for a while.",
@@ -7861,11 +7892,61 @@
         },
         "additionalProperties": false
       },
+      "DeepJob": {
+        "type": "object",
+        "required": [
+          "id",
+          "track",
+          "phase",
+          "percent",
+          "elapsed",
+          "device",
+          "threads"
+        ],
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "elapsed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "phase": {
+            "type": "string"
+          },
+          "remaining": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "threads": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "track": {
+            "$ref": "#/components/schemas/DeepTrack"
+          }
+        }
+      },
       "DeepQueue": {
         "type": "object",
         "required": [
           "ready",
-          "queued"
+          "queued",
+          "jobs"
         ],
         "properties": {
           "current": {
@@ -7877,6 +7958,12 @@
                 "type": "null"
               }
             ]
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeepJob"
+            }
           },
           "queued": {
             "type": "integer",
@@ -7954,6 +8041,20 @@
               }
             ]
           },
+          "gpu": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Zero chooses one job per four CPU threads, up to four.",
+            "minimum": 0
+          },
           "paused": {
             "type": "boolean"
           },
@@ -7988,10 +8089,22 @@
           "cpus",
           "progress",
           "logs",
+          "jobs",
+          "slots",
           "queued",
           "settings"
         ],
         "properties": {
+          "benchmark": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Benchmark"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cpus": {
             "type": "integer",
             "minimum": 0
@@ -8019,6 +8132,12 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeepJob"
+            }
           },
           "logs": {
             "type": "array",
@@ -8067,6 +8186,10 @@
           },
           "settings": {
             "$ref": "#/components/schemas/DeepSettings"
+          },
+          "slots": {
+            "type": "integer",
+            "minimum": 0
           },
           "stage": {
             "type": [
@@ -15245,6 +15368,7 @@
           "liked",
           "disliked",
           "deep_done",
+          "deep_running",
           "deep_queued",
           "deep_eligible",
           "deep_excluded",

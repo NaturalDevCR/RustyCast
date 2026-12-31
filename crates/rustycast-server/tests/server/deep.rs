@@ -7,9 +7,15 @@ fn settings_survive_and_queue_requires_an_explicit_scope() {
     let admin = s.admin();
     let mut settings = s.api(&admin, "GET", URL, Value::Null).ok()["settings"].clone();
     assert_eq!(settings["automatic"], false);
-    // A 0.20 client omits exclusions.
+    // A 0.20 client omits exclusions and the new performance controls.
     let mut old = settings.clone();
-    old.as_object_mut().unwrap().remove("exclusions");
+    for key in ["parallel", "gpu", "exclusions"] {
+        old.as_object_mut().unwrap().remove(key);
+    }
+    settings["parallel"] = json!(5);
+    assert_eq!(s.api(&admin, "PATCH", URL, settings.clone()).status, 422);
+    settings["parallel"] = json!(1);
+    settings["gpu"] = json!(true);
     settings["exclusions"]["artists"] = json!("Local FM");
     s.api(&admin, "PATCH", URL, settings.clone()).ok();
     assert_eq!(s.api(&admin, "PATCH", URL, old).ok()["settings"], settings);
@@ -55,10 +61,20 @@ fn whole_library_queue_resumes_and_preserves_cached_results() {
     fs::write(bin.join("ffprobe"), "").unwrap();
     fs::write(
         bin.join("python"),
-        r#"#!/bin/sh
-test "$RUSTYCAST_DEEP_THREADS" = 1 || exit 1
-sleep 0.3
-echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+assert os.environ["RUSTYCAST_DEEP_THREADS"] == "1"
+assert sys.argv[-1] == "--serve"
+with open(Path(__file__).with_name("starts"), "a") as f:
+    print(os.getpid(), file=f)
+for line in sys.stdin:
+    path, root = json.loads(line)
+    root = Path(root)
+    (root/"progress.json").write_text('{"phase":"separating","device":"cpu","percent":42}')
+    time.sleep(0.65)
+    (root/"result.tmp").write_text('{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}')
+    (root/"result.tmp").rename(root/"result.json")
 "#,
     )
     .unwrap();
@@ -90,6 +106,7 @@ echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
         s.api(&admin, "GET", &format!("/tracks?filter=deep_{filter}"), Value::Null).ok()
     };
     assert_eq!(browse(&s, "queued")["total"], 2);
+    assert_eq!(browse(&s, "running")["total"], 0);
     settings["exclusions"] = json!({"folders":"B/","files":"*IRST.wav"});
     assert_eq!(s.api(&admin, "PATCH", URL, settings.clone()).ok()["queued"], 0);
     assert_eq!(browse(&s, "excluded")["total"], 2);
@@ -106,12 +123,12 @@ echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
     assert_eq!(browse(&s, "eligible")["total"], 2);
     assert_eq!(add(&s, json!({"all":true})), 2);
     // An entry may become excluded without any change to the settings.
-    let (next, _) = s.app.store.next_deep().unwrap().unwrap();
+    let (next, _) = s.app.store.next_deep(&[]).unwrap().unwrap();
     let original = s.app.store.track(next).unwrap().path;
     s.app.store.move_track(next, "skip-this.wav").unwrap();
-    assert_eq!(s.app.store.next_deep().unwrap(), Some((next, false)));
+    assert_eq!(s.app.store.next_deep(&[]).unwrap(), Some((next, false)));
     s.app.store.move_track(next, &original).unwrap();
-    assert_eq!(s.app.store.next_deep().unwrap(), Some((next, true)));
+    assert_eq!(s.app.store.next_deep(&[]).unwrap(), Some((next, true)));
     settings["paused"] = json!(true);
     s.api(&admin, "PATCH", URL, settings.clone()).ok();
     let s = station_with_worker(s.shut_down(), 8192);
@@ -125,6 +142,14 @@ echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
         if q["running"].is_null() {
             return false;
         }
+        let job = &q["jobs"][0];
+        assert_eq!(job["id"], q["running"]);
+        if job["percent"] != 42 {
+            return false;
+        }
+        assert_eq!(job["phase"], "separating");
+        assert_eq!(browse(&s, "running")["total"], 1);
+        assert_eq!(browse(&s, "queued")["total"], 1);
         assert!(!q["current"]["title"].as_str().unwrap().is_empty());
         assert!(q["current"]["path"].as_str().unwrap().ends_with(".wav"));
         true
@@ -138,6 +163,7 @@ echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
             .unwrap()
             .is_some_and(|t| s.app.store.structure(t.id).unwrap().cached)
     };
+    assert_eq!(fs::read_to_string(bin.join("starts")).unwrap().lines().count(), 1);
     assert!(cached("a/first.wav") && cached("b/sub/second.wav") && !cached("short.wav"));
     s.api(&admin, "POST", &format!("/tracks/{first}/structure"), json!({"deep":false})).ok();
     let done = browse(&s, "done");
@@ -149,6 +175,44 @@ echo '{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}'
     s.wait("automatic analysis", || cached("a/new.wav"));
     s.wait("excluded file", || browse(&s, "excluded")["total"] == 1);
     assert!(!cached("a/skip.wav"));
+    assert_eq!(get(&s)["queued"], 0);
+    if get(&s)["cpus"].as_u64().unwrap() >= 2
+        && get(&s)["disk"].as_u64().unwrap_or_default() >= 2 << 30
+    {
+        let mut pair = get(&s)["settings"].clone();
+        pair["automatic"] = json!(false);
+        pair["threads"] = json!(2);
+        pair["parallel"] = json!(2);
+        assert_eq!(s.api(&admin, "PATCH", URL, pair).ok()["slots"], 2);
+        for (name, freq) in [("pair1", 490.), ("pair2", 730.)] {
+            tone(s.dir.path().join(format!("media/a/{name}.wav")), freq, 31.);
+        }
+        s.app.scan.notify();
+        s.wait("two eligible tracks", || browse(&s, "eligible")["total"] == 2);
+        assert_eq!(add(&s, json!({"all":true})), 2);
+        s.wait("simultaneous workers", || get(&s)["jobs"].as_array().unwrap().len() == 2);
+        let active = get(&s);
+        assert_eq!(active["queued"], 0);
+        assert_ne!(active["jobs"][0]["id"], active["jobs"][1]["id"]);
+        assert_eq!(active["jobs"][0]["threads"], 1);
+        assert_eq!(browse(&s, "running")["total"], 2);
+        assert_eq!(browse(&s, "queued")["total"], 0);
+        assert_eq!(add(&s, json!({"all":true})), 0);
+        s.api(&admin, "POST", URL, json!({"action":"clear"})).ok();
+        s.wait("both jobs survived clear", || {
+            cached("a/pair1.wav") && cached("a/pair2.wav") && get(&s)["running"].is_null()
+        });
+    }
+    // A manual analysis may claim a waiting song while the queue is paused.
+    let mut paused = get(&s)["settings"].clone();
+    paused["automatic"] = json!(false);
+    paused["paused"] = json!(true);
+    paused["exclusions"] = json!({});
+    s.api(&admin, "PATCH", URL, paused).ok();
+    let id = s.app.store.track_by_path("a/skip.wav").unwrap().unwrap().id;
+    assert_eq!(add(&s, json!({"tracks":[id]})), 1);
+    s.api(&admin, "POST", &format!("/tracks/{id}/structure"), json!({"deep":true})).ok();
+    s.wait("manual analysis", || cached("a/skip.wav") && get(&s)["running"].is_null());
     assert_eq!(get(&s)["queued"], 0);
     s.api(&admin, "POST", URL, json!({"action":"uninstall"})).ok();
     s.wait("uninstall", || !module.exists() && get(&s)["stage"].is_null());

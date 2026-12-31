@@ -9,7 +9,9 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/NaturalDevCR/RustyCast/m
 - **Container (LXC), recommended:** Debian without privileges, 2 cores, 512 MB of memory, 16 GB of disk. Its console in Proxmox opens without a password. To ask for one, set it with `passwd` and delete `/etc/systemd/system/container-getty@.service.d/autologin.conf`.
 - **Virtual machine:** Debian 13, 2 cores, 1 GB of memory, 16 GB of disk. It has no password. Set one with `qm guest passwd <ID> debian`, or give the installer a file with SSH keys.
 
-Choose "Choose everything" to change these values, the storage, the VLAN or the address. The same values can be given as variables, without questions; the [beginning of the script](../deploy/proxmox/rustycast.sh) lists them.
+Choose "Choose everything" to change these values, the storage, the VLAN or the address. The [script](../deploy/proxmox/rustycast.sh) lists the variables for unattended installs.
+
+For a new VM, **Choose everything → CPU type for the new VM → host** exposes the host CPU features to the guest. Use `RC_TYPE=vm RC_CPU=host` for unattended installation. Keep the default `x86-64-v2-AES` if you need to migrate between hosts with different CPU features. This choice leaves containers and existing VMs unchanged, including resumed installations.
 
 For a VM, choose an active, writable storage that accepts **ISO images** for the temporary cloud-init CD. This can be different from the disk storage. Run `pvesm status -content iso` to see the choices or set `RC_ISO_STORAGE` to a listed storage ID. The installer ejects the CD before removing the temporary ISO.
 
@@ -131,15 +133,21 @@ On Linux x86-64 or ARM64 with glibc, including the Debian containers and VMs abo
 
 Allow at least 6 GiB of free disk space for installation and 3 GiB of **available** RAM for tests and jobs. Start with 4 GB or more of assigned memory, leaving room for the operating system and your stations. The default small LXC and VM need more RAM. For analysis, 1 GiB must remain available on the data disk before starting a track. When available memory drops below 384 MiB during processing the server stops the worker and waits five minutes before retrying a queued track. Memory detection includes visible cgroup limits.
 
-Select **Test models** for an offline check. **Update** checks the runtime pinned to this server release and **Repair** reinstalls it. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
+In **Administration → Modules → Deep analysis**, start with **Parallel tracks → Automatic**. One worker gets each group of four CPU threads, with a minimum of one worker and a maximum of four. For example, eight threads allow two songs at four threads each. You can also select one to four workers. Each gets an equal whole number of threads within the saved budget. Before adding a second worker, the server checks for at least 6 GiB of available RAM and 2 GiB of free disk space. Each additional worker raises these thresholds by 3 GiB and 1 GiB respectively. Leave CPU and memory for live playback.
+
+Pause the queue, wait for active songs to finish and select **Test models** for an offline benchmark. It measures one synthetic 31-second recording with the full thread budget and shows the time spent on vocal separation and section detection. It leaves the library untouched. To compare throughput with multiple workers, check the times in the queue log.
+
+**Update** checks the runtime pinned to this server release and **Repair** reinstalls it. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
 
 ### Manual setup for developers
 
-From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup uses the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
+From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup defaults to the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
 
 ```sh
 sh deploy/setup-deep.sh /opt/rustycast-deep
 ```
+
+For optional NVIDIA acceleration on Linux x86-64, use `RUSTYCAST_DEEP_CUDA=1 sh deploy/setup-deep.sh /opt/rustycast-deep` when creating the environment. This selects the [PyTorch CUDA 12.4 wheels](https://pytorch.org/get-started/previous-versions/). The guest needs a compatible driver and the service needs GPU device access. The default systemd unit isolates devices. The installer leaves those restrictions in place. After setting the external interpreter, enable **Use GPU when available** in the panel and run **Test models** to check which device actually ran the separation. GPU mode runs one song at a time. Section detection still runs on CPU. If CUDA is unavailable or separation fails on the GPU, the worker uses the CPU. Disable GPU mode to restore CPU parallelism.
 
 The script prepares the weights inside the environment and checks their SHA-256 digests. Keep that directory readable and executable by the server. Keep FFmpeg on the service PATH. For systemd, add the following with `sudo systemctl edit rustycast` and restart the service when convenient.
 
@@ -148,4 +156,4 @@ The script prepares the weights inside the environment and checks their SHA-256 
 Environment=RUSTYCAST_DEEP_PYTHON=/opt/rustycast-deep/bin/python
 ```
 
-Open a song and choose **Deep** under **Energy and sections**. Only one job runs at a time. Analysis uses local files and cached weights. The temporary audio tracks are discarded after the job. If setup is incomplete or the job fails or exceeds 30 minutes, the previous map remains available. Check the server log and run `/opt/rustycast-deep/bin/python -I crates/rustycast-server/src/library/deep.py --prepare` from the source checkout to verify the installation. Remove the environment setting and restart to disable new jobs. Cached maps remain usable.
+Open a song and choose **Deep** under **Energy and sections**. Analysis uses local files and cached weights. The temporary audio tracks are discarded after the job. If setup is incomplete or the job fails or exceeds 30 minutes, the previous map remains available. Check the server log and run `/opt/rustycast-deep/bin/python -I crates/rustycast-server/src/library/deep.py --prepare` from the source checkout to verify the installation. Remove the environment setting and restart to disable new jobs. Cached maps remain usable.

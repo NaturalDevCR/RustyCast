@@ -441,6 +441,7 @@ pub enum TrackFilter {
     /// Somebody does not like them.
     Disliked,
     DeepDone,
+    DeepRunning,
     DeepQueued,
     DeepEligible,
     DeepExcluded,
@@ -475,6 +476,10 @@ pub struct TrackQuery {
     pub compatible: bool,
     /// Only tracks with this mood.
     pub mood: Option<i64>,
+    /// Populated from the worker pool, never supplied by clients.
+    #[serde(skip)]
+    #[param(ignore)]
+    pub deep_running: Vec<i64>,
     pub filter: TrackFilter,
     pub sort: TrackSort,
     pub descending: bool,
@@ -943,6 +948,14 @@ impl Store {
             }
             .to_owned(),
         ];
+        if matches!(
+            q.filter,
+            TrackFilter::DeepRunning | TrackFilter::DeepQueued | TrackFilter::DeepEligible
+        ) {
+            args.push(Value::Text(serde_json::to_string(&q.deep_running)?));
+            let op = if q.filter == TrackFilter::DeepRunning { "IN" } else { "NOT IN" };
+            conditions.push(format!("t.id {op} (SELECT value FROM json_each(?{}))", args.len()));
+        }
         match q.filter {
             TrackFilter::Unassigned => conditions
                 .push(format!("NOT EXISTS (SELECT 1 FROM playlist p WHERE {})", belongs())),
@@ -957,7 +970,7 @@ impl Store {
             TrackFilter::DeepQueued => conditions.push(crate::deep::filter("queued")),
             TrackFilter::DeepEligible => conditions.push(crate::deep::filter("eligible")),
             TrackFilter::DeepExcluded => conditions.push(crate::deep::filter("excluded")),
-            TrackFilter::All | TrackFilter::Trash => {}
+            TrackFilter::All | TrackFilter::Trash | TrackFilter::DeepRunning => {}
         }
         if q.playlist.is_some() {
             from = format!("({}) m JOIN track t ON t.id = m.id", members());

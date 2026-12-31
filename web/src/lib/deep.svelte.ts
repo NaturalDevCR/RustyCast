@@ -20,7 +20,7 @@ export class DeepWatch<T extends Queue> {
           if (controller.signal.aborted) return
           this.data = next
           this.error = undefined
-          const delay = next.stage ? 1000 : next.queued || next.running != null ? 4000 : 15000
+          const delay = next.stage || next.running != null ? 1000 : next.queued ? 3000 : 10000
           timer = setTimeout(() => this.refresh(), delay)
         },
         (error) => {

@@ -187,6 +187,30 @@
         {/if}
       </div>
     {/if}
+    {#if present}
+      <p class="hint max-w-prose">{t('deep.probe')}</p>
+      {#if status.benchmark && status.benchmark.seconds > 0}
+        {const b = $derived(status.benchmark)}
+        <div
+          class="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-raised/50 p-3"
+        >
+          <strong class="num text-2xl text-accent">{(31 / b.seconds).toFixed(2)}×</strong>
+          <div class="grid gap-1 text-sm">
+            <strong>{t('deep.speed')}</strong>
+            <span class="num hint">
+              {t('deep.speeds', {
+                s: b.seconds.toFixed(1),
+                v: b.separation.toFixed(1),
+                a: b.structure.toFixed(1),
+              })}
+            </span>
+          </div>
+          <span class="tag ml-auto">
+            {b.device.toUpperCase()} · {t('deep.job_threads', { n: b.threads })}
+          </span>
+        </div>
+      {/if}
+    {/if}
     {#if status.stage}
       {const label = $derived(has(stage) ? t(stage) : t('module.working'))}
       <div class="grid gap-2">
@@ -228,7 +252,8 @@
             </label>
           {/each}
         </div>
-        <div class="grid gap-3 sm:grid-cols-3">
+        {const gpu = $derived(status.external && (settings.gpu ?? false))}
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={t('deep.threads')}>
             <select
               class="input"
@@ -239,6 +264,19 @@
               {#each Array(Math.min(16, status.cpus)) as _, i (i)}<option value={i + 1}>
                   {i + 1}
                 </option>{/each}
+            </select>
+          </Field>
+          <Field label={t('deep.parallel')}>
+            <select
+              class="input"
+              value={gpu ? 1 : Math.min(settings.threads, settings.parallel ?? 0)}
+              disabled={sending || gpu}
+              onchange={(e) => edit({ parallel: Number(e.currentTarget.value) })}
+            >
+              <option value={0}>{t('deep.auto_jobs')}</option>
+              {#each [1, 2, 3, 4] as n (n)}
+                <option value={n} disabled={n > settings.threads}>{n}</option>
+              {/each}
             </select>
           </Field>
           {#each schedule as key (key)}
@@ -257,6 +295,22 @@
           {/each}
         </div>
         <p class="hint">{t('deep.hours')}</p>
+        {#if status.external}
+          <label class="flex min-h-10 items-center gap-3">
+            <input
+              type="checkbox"
+              class="switch"
+              checked={gpu}
+              disabled={sending}
+              onchange={(e) => edit({ gpu: e.currentTarget.checked })}
+            />
+            {t('deep.gpu')}
+          </label>
+        {/if}
+        <p class="hint">
+          {t('deep.capacity', { n: status.slots })}
+          {status.external ? t('deep.cuda') : t('deep.cpu_only')}
+        </p>
         <details
           class="rounded-lg border border-line p-3"
           ontoggle={(e) => loadFolders(e.currentTarget.open)}
@@ -332,11 +386,11 @@
         <h3>{t('deep.queue')}</h3>
         <p class="num flex flex-wrap gap-x-3 gap-y-1 text-sm" role="status">
           <span>{t('deep.pending', { n: status.queued })}</span>
-          <DeepCurrent queue={status} />
           {#if status.paused}<span class="font-medium">
               {has(pause) ? t(pause) : t('state.paused')}
             </span>{/if}
         </p>
+        <DeepCurrent queue={status} />
         <div class="flex flex-wrap gap-2">
           <button
             class="btn"

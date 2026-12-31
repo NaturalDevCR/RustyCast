@@ -213,6 +213,8 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
     logs: [],
     running: null,
     current: null,
+    jobs: [],
+    slots: 1,
     queued: 0,
     paused: null,
     settings: {
@@ -231,7 +233,16 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       actions.push(action)
       if (action === 'install') Object.assign(status, { stage: 'downloading', progress: 42 })
       if (action === 'test') status.problem = 'Model missing'
-      if (action === 'repair') status.problem = null
+      if (action === 'repair') {
+        status.problem = null
+        status.benchmark = {
+          seconds: 15.5,
+          separation: 11,
+          structure: 4,
+          threads: 2,
+          device: 'cpu',
+        }
+      }
       if (action === 'clear') status.queued = 0
       if (action === 'uninstall') Object.assign(status, { installed: false, ready: false })
     } else if (request.method() === 'PATCH') {
@@ -251,6 +262,7 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
         ready: status.ready,
         queued: status.queued,
         running: status.running,
+        jobs: status.jobs,
         current: status.current,
       },
     })
@@ -280,7 +292,9 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   await click('Update')
   const threads = view.getByLabel('CPU threads')
   await expect(threads.locator('option')).toHaveCount(16)
+  await expect(view.getByText('2.00×')).toBeVisible()
   await threads.selectOption('4')
+  await view.getByLabel('Parallel tracks').selectOption('2')
   await view.getByLabel('Automatically queue new songs').check()
   await view.getByLabel('Queue starts at').selectOption('22')
   await view.getByLabel('Queue stops at').selectOption('6')
@@ -313,6 +327,7 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       automatic: true,
       paused: true,
       threads: 4,
+      parallel: 2,
       start_hour: 22,
       end_hour: 6,
       exclusions: {
@@ -358,18 +373,48 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   })
   status.running = 999
   status.current = { title: 'Night song', artist: 'Demo', path: 'Mix/Night.flac' }
+  status.jobs = [
+    {
+      id: 999,
+      track: status.current,
+      phase: 'separating',
+      percent: 42,
+      elapsed: 30,
+      remaining: 41,
+      threads: 2,
+      device: 'cpu',
+    },
+    {
+      id: 1000,
+      track: { title: 'Second song', artist: '', path: 'Mix/Two.flac' },
+      phase: 'structure',
+      percent: 72,
+      elapsed: 51,
+      remaining: 20,
+      threads: 2,
+      device: 'cpu',
+    },
+  ]
   await view.goto('/library')
+  await expect(view.getByText('Second song')).toBeVisible()
+  await expect(view.getByRole('progressbar', { name: 'Demo – Night song' })).toHaveAttribute(
+    'value',
+    '42',
+  )
   await expect(view.getByText('Demo – Night song')).toBeVisible()
   await expect(view.getByText('Mix/Night.flac')).toBeVisible()
   for (const label of ['Deep ✓', 'Excluded', 'Queued', 'Analyzing now']) {
-    await expect(view.getByText(label, { exact: true })).toBeVisible()
+    await expect(view.getByRole('table').getByText(label, { exact: true })).toBeVisible()
   }
+  await click('Analyzing now')
+  await expect(view).toHaveURL(/view=deep_running/)
   await click('Deep analysis complete')
   await expect(view).toHaveURL(/view=deep_done/)
   await expect(view.getByRole('heading', { name: 'Deep analysis complete' })).toBeVisible()
   await view.goto('/admin/modules')
   await expect(view.getByText('Demo – Night song')).toBeVisible()
   status.running = null
+  status.jobs = []
   status.current = null
   status.paused = 'memory'
   await view.goto('/admin/modules')
@@ -389,6 +434,8 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   await expect(view.getByRole('alert')).toContainText('Falta FFmpeg')
   await expect(view.getByRole('button', { name: 'Desinstalar', exact: true })).toHaveCount(0)
   await expect(view.getByLabel('Hilos de CPU')).toHaveValue('4')
+  await view.getByLabel('Usar GPU si está disponible').uncheck()
+  await expect(view.getByLabel('Canciones simultáneas')).toBeEnabled()
   expect(await view.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375)
   expect(errors).toEqual([])
   await context.close()

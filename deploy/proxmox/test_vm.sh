@@ -71,21 +71,24 @@ qm() {
   esac
 }
 export -f id uname pveversion pvesh pct pveam cat curl pvesm qm
-for scenario in fresh missing full invalid failure resume running disk unused untagged stuck; do
+for scenario in fresh host badcpu missing full invalid failure resume running disk unused untagged stuck; do
   export scenario
-  unset RC_RESUME_VM RC_ISO_STORAGE
+  unset RC_RESUME_VM RC_ISO_STORAGE RC_CPU
   export RC_TYPE=vm RC_ID=122
   case "$scenario" in
     resume|running|disk|unused|untagged) unset RC_TYPE RC_ID; export RC_RESUME_VM=122 ;;
+    host) export RC_CPU=host ;;
+    badcpu) export RC_CPU=bad ;;
     invalid) export RC_ISO_STORAGE=thin ;;
   esac
   : >"$work/calls"
   code=0
   bash "$(dirname "$0")/rustycast.sh" >"$work/log" 2>&1 || code=$?
   case "$scenario" in
-    fresh|resume)
+    fresh|host|resume)
       if [ "$code" != 0 ]; then cat "$work/log"; exit 1; fi
       grep -q '^start 122$' "$work/calls"
+      if [ "$scenario" != resume ]; then grep -q -- "--cpu ${RC_CPU:-x86-64-v2-AES} " "$work/calls"; fi
       if [ "$scenario" = resume ]; then ! grep -q '^create ' "$work/calls" || exit 1; fi ;;
     failure|stuck) test "$code" != 0; grep -q '^start ' "$work/calls" ;;
     *) test "$code" != 0; ! grep -Eq '^(create|set|resize|start|destroy) ' "$work/calls" || exit 1 ;;

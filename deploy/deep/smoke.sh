@@ -22,15 +22,25 @@ python -I -c 'import sys, torch
 assert sys.prefix == sys.argv[1] and sys.version_info[:2] == (3, 11)
 assert torch.version.cuda is None' "$root"
 
-# Match the Rust worker's isolated invocation, including a fresh HOME per job.
+# Match the Rust worker's isolated invocation, including a fresh HOME per process.
 env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" RUSTYCAST_DEEP_MANAGED=1 RUSTYCAST_DEEP_THREADS=2 \
     /dist/no-jit "$root/bin/python" -I -c "$worker" "--$STAGE" >result.json
 # Host migration only accepts regular files and directories, including the model cache.
 test -z "$(find "$root" ! -type f ! -type d -print -quit)"
 if [ "$STAGE" = test ]; then
+    mkdir one two
+    printf '["%s/probe.wav","%s/one"]\n["%s/probe.wav","%s/two"]\n' "$PWD" "$PWD" "$PWD" "$PWD" |
+        env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" RUSTYCAST_DEEP_MANAGED=1 RUSTYCAST_DEEP_THREADS=2 \
+        /dist/no-jit "$root/bin/python" -I -c "$worker" --serve
     python -I -c 'import json
 result = json.load(open("result.json"))
-assert all(isinstance(result[key], list) for key in ("sections", "vocals", "bars"))'
+assert result["benchmark"]["seconds"] > 0 and result["benchmark"]["device"] == "cpu"
+for name, warm in [("one", False), ("two", True)]:
+    job = json.load(open(name+"/result.json"))
+    assert job["benchmark"]["warm"] is warm
+    assert json.load(open(name+"/progress.json"))["percent"] == 99
+    for key in ("sections", "vocals", "bars"):
+        assert isinstance(result[key], list) and result[key] == job[key]'
     for stem in bass drums other vocals; do test -s "demix/htdemucs/track/$stem.wav"; done
     # A torchaudio fallback could otherwise mask a broken FFmpeg build.
     ffprobe -v error -show_streams probe.wav >/dev/null

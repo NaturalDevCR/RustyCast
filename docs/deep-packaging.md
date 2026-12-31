@@ -12,7 +12,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/dist" debian:bookworm sh /src/d
 sh deploy/deep/test.sh dist
 ```
 
-Use a fresh output directory. Only the builder installs packages. The tests use UID 1000 in Debian 12 slim without system Python or FFmpeg. They extract the archive, run the server's embedded worker with `--prepare`, move the entire installation to a different path with spaces, then run `--test` in a new container with networking disabled. A seccomp filter exercises the executable memory restrictions of `rustycast.service`. The test checks the CPU build, four separated stems, the inference result and both audio tools. The temporary Docker volume, including downloaded weights, is deleted on exit.
+Use a fresh output directory. Only the builder installs packages. The tests use UID 1000 in Debian 12 slim without system Python or FFmpeg. They extract the archive, run the server's embedded worker with `--prepare`, move the entire installation to a different path with spaces, then run `--test` in a new container with networking disabled. A seccomp filter exercises the executable memory restrictions of `rustycast.service`. The test checks the CPU build, four separated stems, the inference result and both audio tools. Two consecutive jobs through the same offline worker verify progress reporting, model reuse and agreement with the benchmark result. The temporary Docker volume, including downloaded weights, is deleted on exit.
 
 ## Release
 

@@ -94,6 +94,16 @@ async fn tracks(
             Some(id) => auth.station(Role::Viewer, a.store.playlist(id)?.station)?,
             None => q.visible_to = auth.limit().map(<[i64]>::to_vec),
         }
+        use rustycast_store::TrackFilter;
+        if matches!(
+            q.filter,
+            TrackFilter::DeepRunning | TrackFilter::DeepQueued | TrackFilter::DeepEligible
+        ) {
+            if q.filter == TrackFilter::DeepRunning {
+                auth.need(Role::Manager)?;
+            }
+            q.deep_running = crate::app::lock(&a.deep).ids();
+        }
         let (tracks, total) = a.store.tracks(&q)?;
         ApiResult::Ok(Json(TrackPage { tracks, total }))
     })

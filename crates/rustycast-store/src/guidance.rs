@@ -51,6 +51,8 @@ impl Store {
             found(t.execute("UPDATE track_structure SET active=?3, model=coalesce(?4,model)
                 WHERE track=?1 AND EXISTS(SELECT 1 FROM track WHERE id=?1 AND content_hash=?2 AND analysis='done')
                 AND (NOT ?3 OR coalesce(?4,model) IS NOT NULL)",params![id,hash,active,model.map(Json)])?)?;
+            // A manual selection can also complete or cancel a paused queue entry.
+            t.execute("DELETE FROM deep_queue WHERE track=?1", [id])?;
             rebuild(t,id)
         })
     }
@@ -147,50 +149,60 @@ impl Store {
         &self,
         tracks: Option<&[i64]>,
         folder: Option<&str>,
-        running: Option<i64>,
+        running: &[i64],
     ) -> Result<usize> {
         self.write(|t| {
             let sql = format!("INSERT OR IGNORE INTO deep_queue(track,identity)
                 SELECT t.id,t.content_hash FROM track t JOIN track_structure s ON s.track=t.id
                 WHERE s.model IS NULL AND t.content_hash IS NOT NULL AND t.analysis='done'
                 AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL
-                AND t.id IS NOT ?1 AND NOT {}",crate::deep::EXCLUDED);
+                AND t.id NOT IN (SELECT value FROM json_each(?1)) AND NOT {}",crate::deep::EXCLUDED);
             if let Some(ids) = tracks {
                 let mut insert = t.prepare(&format!("{sql} AND t.id=?2"))?;
                 let mut count = 0;
                 for id in ids {
-                    count += insert.execute(params![running,id])?;
+                    count += insert.execute(params![Json(running),id])?;
                 }
                 Ok(count)
             } else {
-                Ok(t.execute(&format!("{sql} AND (?2 IS NULL OR t.folder=?2 OR substr(t.folder,1,length(?2)+1)=?2||'/') ORDER BY t.id"),params![running,folder])?)
+                Ok(t.execute(&format!("{sql} AND (?2 IS NULL OR t.folder=?2 OR substr(t.folder,1,length(?2)+1)=?2||'/') ORDER BY t.id"),params![Json(running),folder])?)
             }
         })
     }
 
-    pub fn deep_pending(&self, running: Option<i64>) -> Result<usize> {
+    pub fn deep_pending(&self, running: impl IntoIterator<Item = i64>) -> Result<usize> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT count(*) FROM deep_queue WHERE track IS NOT ?1",
-                [running],
+                "SELECT count(*) FROM deep_queue WHERE track NOT IN (SELECT value FROM json_each(?1))",
+                [Json(running.into_iter().collect::<Vec<_>>())],
                 |r| r.get::<_, i64>(0),
             )? as usize)
         })
     }
 
     /// Recheck eligibility after restarts, library changes or a manual analysis.
-    pub fn next_deep(&self) -> Result<Option<(i64, bool)>> {
+    pub fn next_deep(&self, running: &[i64]) -> Result<Option<(i64, bool)>> {
         self.read(|c| {
             Ok(c.query_row(
                 &format!("SELECT q.track, EXISTS(
             SELECT 1 FROM track t JOIN track_structure s ON s.track=t.id WHERE t.id=q.track
             AND t.content_hash=q.identity AND t.analysis='done' AND s.model IS NULL
             AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL AND NOT {})
-            FROM deep_queue q ORDER BY q.position LIMIT 1",crate::deep::EXCLUDED),
-                [],
+            FROM deep_queue q WHERE q.track NOT IN (SELECT value FROM json_each(?1)) ORDER BY q.position LIMIT 1",crate::deep::EXCLUDED),
+                [Json(running)],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?)
+        })
+    }
+
+    pub fn clear_deep_waiting(&self, running: &[i64]) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "DELETE FROM deep_queue WHERE track NOT IN (SELECT value FROM json_each(?1))",
+                [Json(running)],
+            )?;
+            Ok(())
         })
     }
 

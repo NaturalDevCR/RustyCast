@@ -66,6 +66,7 @@ struct DeepQueue {
     queued: usize,
     running: Option<i64>,
     current: Option<rustycast_store::DeepTrack>,
+    jobs: Vec<deep::DeepJob>,
 }
 
 #[utoipa::path(get,path="/modules/deep/queue",tag="modules",responses((status=OK,body=DeepQueue)))]
@@ -73,12 +74,13 @@ async fn queue_status(State(app): State<Arc<App>>, auth: Auth) -> ApiResult<Json
     auth.need(Role::Manager)?;
     app.blocking(move |app| {
         let state = lock(&app.deep);
-        let current = app.store.deep_track(state.running, auth.limit())?;
+        let jobs = state.jobs(app, auth.limit())?;
         ApiResult::Ok(Json(DeepQueue {
             ready: state.ready(app),
-            running: state.running.filter(|_| current.is_some()),
-            current,
-            queued: app.store.deep_pending(state.running)?,
+            running: jobs.first().map(|j| j.id),
+            current: jobs.first().map(|j| j.track.clone()),
+            jobs,
+            queued: app.store.deep_pending(state.ids())?,
         }))
     })
     .await
