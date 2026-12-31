@@ -6,8 +6,8 @@ use serde::Deserialize;
 use std::{io::Write, path::Component};
 use utoipa::ToSchema;
 
-const TAG: &str = "deep-v1";
-const RELEASE: &str = "NaturalDevCR/RustyCast/releases/tags/deep-v1";
+const TAG: &str = "deep-v2";
+const RELEASE: &str = "NaturalDevCR/RustyCast/releases/tags/deep-v2";
 
 #[derive(Clone, Copy, Debug, Deserialize, ToSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]

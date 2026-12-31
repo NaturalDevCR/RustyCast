@@ -13,7 +13,9 @@ pub struct TrackRequest {
     pub path: PathBuf,
     pub title: String,
     pub artist: Option<String>,
+    /// Manual trim and analyzed loudness correction remain independent until playback.
     pub gain_db: f32,
+    pub normalization_db: f32,
     /// Seconds from the start of the file where playback begins.
     pub cue_in: f64,
     /// Seconds from the start of the file where the track is over.
@@ -35,6 +37,12 @@ pub struct StartDelay {
 }
 
 impl TrackRequest {
+    pub fn playback_gain_db(&self, dsp: &rustycast_dsp::DspSettings) -> f32 {
+        let manual = if dsp.manual_gain { self.gain_db } else { 0.0 };
+        let normalization = if dsp.normalize_tracks { self.normalization_db } else { 0.0 };
+        (manual + normalization).clamp(-40.0, 24.0)
+    }
+
     /// Mirror the ordinary transition in the mixer. A beat match needs both tracks and
     /// can still move this estimate by a few beats.
     pub fn next_start(&self, position: f64, remaining: Option<f64>, crossfade: f64) -> StartDelay {

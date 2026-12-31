@@ -458,6 +458,7 @@ export const texts = {
   // Sound
   'sound.custom': ['Custom', 'Personalizado'],
   preset: ['Preset', 'Preajuste'],
+  'preset.hifi': ['Hi-Fi · Transparent', 'Hi-Fi · Transparente'],
   'preset.neutral': ['Neutral', 'Neutro'],
   'preset.bar': ['Bar', 'Bar'],
   'preset.lobby': ['Lobby', 'Lobby'],
@@ -475,7 +476,7 @@ export const texts = {
     'These changes are not saved. Select Save to keep them after a restart or update.',
     'Hay cambios sin guardar. Pulsa Guardar para conservarlos tras reiniciar o actualizar.',
   ],
-  'sound.bypass': ['Compare without processing', 'Comparar sin procesar'],
+  'sound.bypass': ['Bypass effects before limiter', 'Omitir efectos antes del limitador'],
   'sound.meters': ['Levels', 'Niveles'],
   'sound.input': ['Input', 'Entrada'],
   'sound.output': ['Output', 'Salida'],
@@ -485,15 +486,38 @@ export const texts = {
   'sound.limiter_reduction': ['Limiter', 'Limitador'],
   'sound.eq': ['Equalizer', 'Ecualizador'],
   'sound.eq_hint': [
-    'Drag the points, or select one and use the arrow keys. A double click sets the gain to 0.',
-    'Arrastra los puntos, o selecciona uno y usa las flechas. Un doble clic pone la ganancia en 0.',
+    'Drag a point or use the arrow keys. Scroll over it to adjust Q. Hold Shift for finer dragging or scrolling. Double-click to reset gain.',
+    'Arrastra un punto o usa las flechas. Usa la rueda sobre el punto para ajustar Q. Mantén Mayús para afinar el arrastre o la rueda. Doble clic para restablecer la ganancia.',
   ],
   'sound.side': ['Side', 'Laterales'],
   'sound.mid': ['Mid', 'Centro'],
   'sound.off': ['Bypassed', 'Sin procesar'],
   'sound.no_signal': ['Waiting for audio', 'Esperando audio'],
   'sound.correlation': ['Channel correlation', 'Correlación de canales'],
-  'sound.protected': ['Always active', 'Siempre activo'],
+  'sound.unprotected': [
+    'Limiter off. Peaks above 0 dBFS can clip, especially during crossfades. Watch the output meter and lower the station volume if needed.',
+    'Limitador desactivado. Los picos por encima de 0 dBFS pueden saturar, sobre todo durante las mezclas. Vigila la salida y baja el volumen de la estación si hace falta.',
+  ],
+  'sound.track_level': ['Track levels and Snapcast', 'Nivel de las canciones y Snapcast'],
+  'sound.normalize': ['Normalize tracks', 'Normalizar canciones'],
+  'sound.normalize_hint': [
+    'Use the station loudness target for analyzed tracks.',
+    'Aplica la sonoridad objetivo de la estación a las canciones analizadas.',
+  ],
+  'sound.manual_gain': ['Manual track gain', 'Ganancia manual por canción'],
+  'sound.manual_gain_hint': [
+    'Apply the extra gain saved in the track editor.',
+    'Aplica la ganancia extra guardada en cada canción.',
+  ],
+  'sound.dither': ['Snapcast dither', 'Dither de Snapcast'],
+  'sound.dither_hint': [
+    'Add faint noise to reduce rounding distortion. Leave off to preserve matching PCM samples.',
+    'Añade un ruido muy leve para reducir la distorsión de redondeo. Desactívalo para conservar las muestras PCM compatibles.',
+  ],
+  'sound.hifi_hint': [
+    'Hi-Fi disables track gains, effects, limiting and Snapcast dither. Volume and transitions still apply. Choose 16 or 24 bits in Listeners.',
+    'Hi-Fi desactiva las ganancias por canción, los efectos, el limitador y el dither de Snapcast. El volumen y las transiciones siguen activos. Elige 16 o 24 bits en Oyentes.',
+  ],
   'sound.peak_out': ['Output peak', 'Pico de salida'],
   'sound.analyzer': ['Spectrum', 'Espectro'],
   'sound.before': ['Before the equalizer', 'Antes del ecualizador'],
@@ -535,8 +559,8 @@ export const texts = {
   'sound.q': ['Q', 'Q'],
   'sound.agc': ['Automatic level', 'Nivel automático'],
   'sound.agc_hint': [
-    'Evens out the loudness inside tracks. Differences between tracks are already corrected by their analysis.',
-    'Empareja la sonoridad dentro de las canciones. Las diferencias entre canciones ya se corrigen con su análisis.',
+    'Evens out the loudness within each track, independently of track normalization.',
+    'Empareja la sonoridad dentro de cada canción, independientemente de la normalización por canción.',
   ],
   'sound.target': ['Target', 'Objetivo'],
   'sound.boost': ['Raise at most', 'Subir como máximo'],
@@ -704,6 +728,11 @@ export const texts = {
     'Snapcast plays it in sync in several rooms.',
     'Snapcast lo reproduce sincronizado en varias salas.',
   ],
+  'pcm.depth': ['PCM bit depth', 'Profundidad de bits PCM'],
+  'pcm.depth_hint': [
+    'Mute the rooms before changing this setting. Update the source in snapserver.conf and restart Snapserver before unmuting. Mismatched formats can produce loud noise.',
+    'Silencia las salas antes del cambio. Actualiza la fuente en snapserver.conf y reinicia Snapserver antes de volver a escucharlas. Si los formatos no coinciden puede oírse ruido fuerte.',
+  ],
   'pcm.port': ['TCP port', 'Puerto TCP'],
   'pcm.allow': ['Addresses of the Snapcast server', 'Direcciones del servidor Snapcast'],
   'pcm.allow_hint': [
@@ -749,8 +778,8 @@ export const texts = {
   crossfade: ['Crossfade', 'Crossfade'],
   loudness: ['Loudness', 'Sonoridad'],
   'loudness.hint': [
-    'All tracks are brought to this level. −16 is common for streaming.',
-    'Todas las canciones se llevan a este nivel. −16 es habitual en streaming.',
+    'Target for analyzed tracks when normalization is enabled in Sound.',
+    'Objetivo para canciones analizadas cuando la normalización está activa en Sonido.',
   ],
   'harmonic.enable': ['Mix by tempo, key and energy', 'Mezclar por tempo, tonalidad y energía'],
   'harmonic.hint': [

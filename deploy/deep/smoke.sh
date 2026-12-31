@@ -18,7 +18,8 @@ else
     mv "/data/work/initial path" "$root"
 fi
 export PATH="$root/bin:/usr/bin:/bin"
-python -I -c 'import sys, torch
+python -I -c 'import sys, torch, demucs, safetensors
+assert demucs.__version__ == "4.1.0" and safetensors.__version__ == "0.8.0"
 assert sys.prefix == sys.argv[1] and sys.version_info[:2] == (3, 11)
 assert torch.version.cuda is None' "$root"
 
@@ -42,7 +43,7 @@ for name, warm in [("one", False), ("two", True)]:
     for key in ("sections", "vocals", "bars"):
         assert isinstance(result[key], list) and result[key] == job[key]'
     for stem in bass drums other vocals; do test -s "demix/htdemucs/track/$stem.wav"; done
-    # A torchaudio fallback could otherwise mask a broken FFmpeg build.
+    # Exercise both FFmpeg tools directly as well.
     ffprobe -v error -show_streams probe.wav >/dev/null
     ffmpeg -v error -y -i probe.wav -f f32le -ar 44100 decoded.pcm
     test -s decoded.pcm

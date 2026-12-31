@@ -313,6 +313,24 @@ fn snapcast_gets_audio_and_a_refused_address_is_reported() {
     assert!(loud, "only silence");
     assert_eq!(refused(), None);
 
+    // Switching only the DSP must not change the PCM framing. A depth change
+    // reconnects with 24-bit samples in little-endian 32-bit words.
+    let preset = format!("/stations/{id}/dsp/preset");
+    let sound = s.api(&admin, "POST", &preset, json!({"preset":"hifi"})).ok();
+    assert_eq!(sound["saved"]["normalize_tracks"], false);
+    assert_eq!(sound["active"]["limiter"]["enabled"], false);
+    let mut access = s.api(&admin, "GET", &path, Value::Null).ok();
+    assert_eq!(access["pcm"]["depth"], "s16");
+    access["pcm"]["depth"] = json!("s24");
+    s.api(&admin, "PUT", &path, access).ok();
+    s.wait("24-bit audio", || {
+        let audio = raw_audio(port);
+        let samples = || audio.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+        audio.len() == 192_000
+            && samples().all(|x| (-8388608..8388608).contains(&x))
+            && samples().any(|x| x.abs() > 65536)
+    });
+
     // Nobody needs the alert when the port is closed.
     allow(true, "10.9.9.9");
     s.wait("the alert again", || raw_audio(port).is_empty() && refused().is_some());

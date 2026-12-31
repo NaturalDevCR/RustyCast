@@ -181,8 +181,6 @@
       </div>
     </section>
   {/if}
-  {#if dirty}<p class="hint" role="status">{t('sound.unsaved')}</p>{/if}
-
   <section
     class="panel grid gap-x-6 gap-y-3 p-4 sm:grid-cols-2 lg:grid-cols-3"
     aria-label={t('sound.meters')}
@@ -206,6 +204,41 @@
       unit="dBFS"
       hot={-0.1}
     />
+  </section>
+
+  <section class="panel grid gap-3 p-4">
+    <h2>{t('sound.track_level')}</h2>
+    <div class="grid gap-4 sm:grid-cols-3">
+      <Check
+        label={t('sound.normalize')}
+        hint={t('sound.normalize_hint')}
+        bind:checked={d.normalize_tracks}
+        disabled={locked}
+        onchange={changed}
+      />
+      <Check
+        label={t('sound.manual_gain')}
+        hint={t('sound.manual_gain_hint')}
+        bind:checked={d.manual_gain}
+        disabled={locked}
+        onchange={changed}
+      />
+      <Check
+        label={t('sound.dither')}
+        hint={t('sound.dither_hint')}
+        bind:checked={d.pcm_dither}
+        disabled={locked}
+        onchange={changed}
+      />
+    </div>
+    <!-- Both messages share a grid cell so the first edit never moves the graph. -->
+    <div class="grid">
+      <p class="hint col-start-1 row-start-1 {dirty ? 'invisible' : ''}">{t('sound.hifi_hint')}</p>
+      <p class="hint col-start-1 row-start-1" role="status">{dirty ? t('sound.unsaved') : ''}</p>
+    </div>
+    {#if !d.limiter.enabled}
+      <p class="text-sm text-warn" role="status">{t('sound.unprotected')}</p>
+    {/if}
   </section>
 
   <section class="panel grid gap-4 p-4 {d.bypass ? 'opacity-60' : ''}">
@@ -253,7 +286,7 @@
           bind:value={b.freq}
           min={20}
           max={20000}
-          step={1}
+          step={0.1}
           unit="Hz"
           log
           disabled={locked}
@@ -457,12 +490,15 @@
     <section class="processor panel" style="--tone:#ff9569">
       <div class="processor-head">
         <h2>{t('sound.limiter')}</h2>
-        <span class="inline-flex items-center gap-1.5 text-xs text-good">
-          <span class="size-1.5 rounded-full bg-good"></span>{t('sound.protected')}
-        </span>
+        <Check
+          label={t('enabled')}
+          bind:checked={d.limiter.enabled}
+          disabled={locked}
+          onchange={changed}
+        />
       </div>
       {#if analyzer}
-        <StageSpectrum stage="limiter" {spectrum} />
+        <StageSpectrum stage="limiter" {spectrum} bypass={!d.limiter.enabled} />
       {/if}
       <Meter
         label={t('sound.reduction')}
@@ -479,7 +515,7 @@
           max={18}
           step={0.5}
           unit="dB"
-          disabled={locked}
+          disabled={locked || !d.limiter.enabled}
           onchange={changed}
         />
         <Slider
@@ -489,7 +525,7 @@
           max={-0.1}
           step={0.1}
           unit="dBTP"
-          disabled={locked}
+          disabled={locked || !d.limiter.enabled}
           onchange={changed}
         />
         <Slider
@@ -500,7 +536,7 @@
           step={1}
           unit="ms"
           log
-          disabled={locked}
+          disabled={locked || !d.limiter.enabled}
           onchange={changed}
         />
       </div>

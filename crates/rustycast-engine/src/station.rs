@@ -66,7 +66,7 @@ pub struct StationConfig {
     /// Also offer the MP3 outputs as HLS.
     pub hls: bool,
     /// Provide raw audio for Snapcast.
-    pub pcm: bool,
+    pub pcm: Option<crate::encode::PcmDepth>,
     pub crossfade_secs: f64,
     /// Match the beats of songs that fit together.
     pub beat_match: bool,
@@ -151,7 +151,7 @@ struct Output {
 pub struct Station {
     pub name: String,
     outputs: Vec<Output>,
-    pcm: Option<Hub>,
+    pcm: Option<(Hub, crate::encode::PcmDepth)>,
     skip: AtomicBool,
     /// Choose the next track again.
     refresh: AtomicBool,
@@ -185,7 +185,7 @@ impl Station {
             name: config.name,
             outputs,
             // A burst would delay Snapcast, and it does its own buffering.
-            pcm: config.pcm.then(|| Hub::new(0.0, false)),
+            pcm: config.pcm.map(|depth| (Hub::new(0.0, false), depth)),
             skip: AtomicBool::new(false),
             refresh: AtomicBool::new(false),
             mixing: Arc::new(Mixing {
@@ -233,7 +233,7 @@ impl Station {
     }
 
     pub fn pcm(&self) -> Option<&Hub> {
-        self.pcm.as_ref()
+        self.pcm.as_ref().map(|(hub, _)| hub)
     }
 
     pub fn now(&self) -> watch::Receiver<NowPlaying> {
@@ -394,7 +394,7 @@ impl Station {
                 }
             }
 
-            mixer.render(&mut block, &mut events);
+            mixer.render(&mut block, &mut events, chain.settings());
             for event in events.drain(..) {
                 if let MixerEvent::Started { track } = &event {
                     self.now.send_modify(|now| {
@@ -449,9 +449,11 @@ impl Station {
                     output.hub.publish(packet);
                 }
             }
-            if let Some(hub) = &self.pcm
+            if let Some((hub, depth)) = &self.pcm
                 && hub.is_active()
             {
+                pcm_encoder.depth = *depth;
+                pcm_encoder.dither = chain.settings().pcm_dither;
                 let _ = pcm_encoder.encode(&block, &mut packets);
                 packets.drain(..).for_each(|p| hub.publish(p));
             }

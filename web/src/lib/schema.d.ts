@@ -3274,7 +3274,7 @@ export interface components {
              */
             agc: components["schemas"]["AgcSettings"];
             /**
-             * @description A/B comparison: when true only the limiter is applied.
+             * @description Compare without effects between track gain and the optional limiter.
              * @default false
              */
             bypass: boolean;
@@ -3437,10 +3437,16 @@ export interface components {
              * @default {
              *       "ceiling_dbtp": -1,
              *       "drive_db": 0,
+             *       "enabled": true,
              *       "release_ms": 120
              *     }
              */
             limiter: components["schemas"]["LimiterSettings"];
+            /**
+             * @description Apply manual gain from the track editor.
+             * @default true
+             */
+            manual_gain: boolean;
             /**
              * @default {
              *       "bands": [
@@ -3482,6 +3488,16 @@ export interface components {
              *     }
              */
             multiband: components["schemas"]["MultibandSettings"];
+            /**
+             * @description Apply the station loudness target to analyzed tracks.
+             * @default true
+             */
+            normalize_tracks: boolean;
+            /**
+             * @description Triangular dither at the Snapcast PCM output only.
+             * @default true
+             */
+            pcm_dither: boolean;
             /**
              * @default {
              *       "enabled": false,
@@ -4020,7 +4036,7 @@ export interface components {
             /** Format: int64 */
             trashed: number;
         };
-        /** @description The limiter has no switch: it also protects the bypassed signal. */
+        /** @description When enabled the limiter also protects the bypassed signal. */
         LimiterSettings: {
             /**
              * Format: float
@@ -4032,6 +4048,8 @@ export interface components {
              * @default 0
              */
             drive_db: number;
+            /** @default true */
+            enabled: boolean;
             /**
              * Format: float
              * @default 120
@@ -4681,6 +4699,8 @@ export interface components {
          * @enum {string}
          */
         Pause: "person" | "disk_full";
+        /** @enum {string} */
+        PcmDepth: "s16" | "s24";
         /**
          * @description Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is
          *     mandatory.
@@ -4691,6 +4711,8 @@ export interface components {
              * @default []
              */
             allow: string[];
+            /** @default s16 */
+            depth: components["schemas"]["PcmDepth"];
             /** @default false */
             enabled: boolean;
             /**
@@ -5629,6 +5651,7 @@ export interface components {
             /**
              * @default {
              *       "allow": [],
+             *       "depth": "s16",
              *       "enabled": false,
              *       "port": 0
              *     }

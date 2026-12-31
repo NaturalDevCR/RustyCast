@@ -80,7 +80,8 @@ impl Agc {
                 self.gain_db.clamp(-s.max_cut_db, s.max_boost_db)
             };
             // Turning down is twice as fast as turning up: too loud is worse than too quiet.
-            let up = s.speed_db_per_sec * dt as f32;
+            // Turning AGC off should settle in milliseconds even at the slowest speed.
+            let up = if s.enabled { s.speed_db_per_sec * dt as f32 } else { 1.0 };
             self.gain_db += (wanted - self.gain_db).clamp(-2.0 * up, up);
 
             let target = db_to_gain(self.gain_db);

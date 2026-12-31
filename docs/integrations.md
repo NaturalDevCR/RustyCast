@@ -21,13 +21,15 @@ The panel shows them under "Addresses", together with the QR code.
 2. Copy the line that the panel shows into the section `[stream]` of `/etc/snapserver.conf`:
 
    ```ini
-   source = tcp://192.168.1.20:4953?name=Main&mode=client&sampleformat=48000:16:2
+   source = tcp://192.168.1.20:4953?name=Main&mode=client&sampleformat=48000:16:2&codec=flac
    ```
 
-   If you use a program with a form instead, enter the address of RustyCast and the port as the host, such as `192.168.1.20:4953`, the mode `client` and the sample format `48000:16:2`.
+   If you use a program with a form instead, enter the address of RustyCast and the port as the host, such as `192.168.1.20:4953`, the mode `client` and the sample format `48000:16:2` for 16 bits or `48000:24:2` for 24 bits. Select FLAC for lossless transport.
 
 3. Restart the Snapcast server.
 4. Choose the new source for the group of every room, in the app or the web page of Snapcast. Rooms keep the source they had, and new ones start with the first one of `snapserver.conf`. In a fresh installation, that is an empty source called `default`.
+
+The default is 16 bits. For 24 bits, mute the rooms, choose **24 bits** in **Listeners → Snapcast**, save, copy the updated line and restart Snapserver before unmuting. Mismatched formats can produce loud noise. RustyCast sends each 24-bit sample in the low bits of a signed little-endian 32-bit word, as expected by [Snapserver's FLAC encoder](https://github.com/snapcast/snapcast/blob/develop/server/encoder/flac_encoder.cpp). Changing the bit depth restarts the station. The [Hi-Fi preset](sound.md#hi-fi--transparent) leaves this connection setting unchanged.
 
 The address has to be a number. Snapcast does not accept names here.
 

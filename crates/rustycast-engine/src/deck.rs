@@ -31,7 +31,7 @@ pub(crate) struct Deck {
     current: Vec<f32>,
     offset: usize,
     consumed: u64,
-    gain: f32,
+    gain: Option<f32>,
 }
 
 impl Deck {
@@ -60,7 +60,6 @@ impl Deck {
             *lock(&shared.failure) = Some(e.to_string());
             shared.finished.store(true, Ordering::Release);
         }
-        let gain = db_to_gain(track.gain_db.clamp(-40.0, 24.0));
         Self {
             track,
             beat_match,
@@ -70,7 +69,7 @@ impl Deck {
             current: Vec::new(),
             offset: 0,
             consumed: 0,
-            gain,
+            gain: None,
         }
     }
 
@@ -125,7 +124,10 @@ impl Deck {
     }
 
     /// Fills `out` as far as audio is available and returns the number of samples written.
-    pub fn read(&mut self, out: &mut [f32]) -> usize {
+    pub fn read(&mut self, out: &mut [f32], dsp: &rustycast_dsp::DspSettings) -> usize {
+        // Read the live preset even for preloaded or already playing tracks.
+        let target = db_to_gain(self.track.playback_gain_db(dsp));
+        let start = self.gain.unwrap_or(target);
         let mut written = 0;
         while written < out.len() {
             if self.offset == self.current.len() {
@@ -136,11 +138,20 @@ impl Deck {
             }
             let n = (out.len() - written).min(self.current.len() - self.offset);
             let source = &self.current[self.offset..self.offset + n];
-            for (o, s) in out[written..written + n].iter_mut().zip(source) {
-                *o = s * self.gain;
-            }
+            out[written..written + n].copy_from_slice(source);
             self.offset += n;
             written += n;
+        }
+        if written > 0 {
+            self.gain = Some(target);
+            if start != target || target != 1.0 {
+                let step = (target - start) / (written / 2) as f32;
+                for (i, frame) in out[..written].chunks_exact_mut(2).enumerate() {
+                    let gain = start + step * (i + 1) as f32;
+                    frame[0] *= gain;
+                    frame[1] *= gain;
+                }
+            }
         }
         self.consumed += written as u64 / 2;
         written

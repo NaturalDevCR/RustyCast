@@ -20,6 +20,9 @@ const MARGIN_DB: f32 = 0.15;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Limiter {
+    wet: Ramp,
+    // Keep the dry path sample-aligned across switches and preset crossfades.
+    dry: [[f32; 2]; DELAY],
     drive: Ramp,
     ceiling: f32,
     release: f32,
@@ -48,6 +51,8 @@ pub(crate) struct Limiter {
 impl Limiter {
     pub fn new(s: &LimiterSettings) -> Self {
         let mut limiter = Self {
+            wet: Ramp::new(if s.enabled { 1.0 } else { 0.0 }),
+            dry: [[0.0; 2]; DELAY],
             drive: Ramp::new(db_to_gain(s.drive_db)),
             ceiling: 1.0,
             release: 0.0,
@@ -72,6 +77,7 @@ impl Limiter {
     }
 
     pub fn set(&mut self, s: &LimiterSettings) {
+        self.wet.set(if s.enabled { 1.0 } else { 0.0 });
         self.drive.set(db_to_gain(s.drive_db));
         self.ceiling = db_to_gain(s.ceiling_dbtp - MARGIN_DB);
         self.release = 1.0 - (-1.0 / (s.release_ms * 0.001 * SAMPLE_RATE)).exp();
@@ -148,12 +154,16 @@ impl Limiter {
                 self.window_sum = self.window.iter().map(|&g| g as f64).sum();
             }
             let gain = ((self.window_sum / WINDOW as f64) as f32).min(1.0);
-            self.lowest_gain = self.lowest_gain.min(gain);
+            let wet = self.wet.next();
+            self.lowest_gain = self.lowest_gain.min(1.0 - wet * (1.0 - gain));
+            let dry = std::mem::replace(&mut self.dry[self.delay_pos], [frame[0], frame[1]]);
 
             let delayed = std::mem::replace(&mut self.delay[self.delay_pos], x);
             self.delay_pos = (self.delay_pos + 1) % DELAY;
-            frame[0] = (delayed[0] * gain).clamp(-self.ceiling, self.ceiling);
-            frame[1] = (delayed[1] * gain).clamp(-self.ceiling, self.ceiling);
+            for ch in 0..2 {
+                let limited = (delayed[ch] * gain).clamp(-self.ceiling, self.ceiling);
+                frame[ch] = if wet == 1.0 { limited } else { dry[ch] + wet * (limited - dry[ch]) };
+            }
         }
     }
 }

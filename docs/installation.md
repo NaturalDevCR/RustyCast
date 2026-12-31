@@ -125,7 +125,7 @@ Run these commands on the server like the one above, with the same `runuser … 
 
 ## Optional deep analysis
 
-The standard detector is built in. The experimental detector uses [Demucs](https://github.com/facebookresearch/demucs) and [All-In-One](https://github.com/mir-aidj/all-in-one) on the server CPU. Review their terms and the model terms before use. The models and Python dependencies are separate from the RustyCast distribution.
+The standard detector is built in. The experimental detector uses [Demucs](https://github.com/adefossez/demucs) and [All-In-One](https://github.com/mir-aidj/all-in-one) on the server CPU. Review their terms and the model terms before use. The models and Python dependencies are separate from the RustyCast distribution.
 
 ### Install from the panel
 
@@ -137,11 +137,11 @@ In **Administration → Modules → Deep analysis**, start with **Parallel track
 
 Pause the queue, wait for active songs to finish and select **Test models** for an offline benchmark. It measures one synthetic 31-second recording with the full thread budget and shows the time spent on vocal separation and section detection. It leaves the library untouched. To compare throughput with multiple workers, check the times in the queue log.
 
-**Update** checks the runtime pinned to this server release and **Repair** reinstalls it. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
+If you already have deep-v1, select **Update** to install deep-v2 with Demucs 4.1.0. The previous version continues working until you update. **Repair** reinstalls the runtime pinned to this server release. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
 
 ### Manual setup for developers
 
-From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup defaults to the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
+To upgrade an external installation, create a fresh environment and change the interpreter path. From a matching source checkout, run the following as a user who can create a new environment at the chosen path. Use a machine with several GB of spare memory and disk, outside broadcast hours for the first test. The small default LXC configuration is unsuitable. You need uv, Git, FFmpeg, a C/C++ build toolchain, Python 3.11 development headers (for example, python3-dev on Debian 12 with the system interpreter) and Internet access during setup. The setup targets Linux with Python 3.11. A Debian 12 ARM64 container was used to test the CPU worker. The x86-64 setup defaults to the CPU wheel index for PyTorch. NATTEN compiles with one worker by default and may fail on newer Apple Clang toolchains.
 
 ```sh
 sh deploy/setup-deep.sh /opt/rustycast-deep
