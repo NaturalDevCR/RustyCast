@@ -348,6 +348,7 @@
         <TrackAnalysis
           bind:map={structure}
           track={track.id}
+          excluded={track.deep === 'excluded'}
           {manager}
           {length}
           {position}

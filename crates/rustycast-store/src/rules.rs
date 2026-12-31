@@ -354,7 +354,8 @@ impl Store {
                 .query_row(params![playlist, rules], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut first: Vec<Track> = c
                 .prepare_cached(&format!(
-                    "SELECT t.* {from} AND {accepted} ORDER BY t.path LIMIT 5"
+                    "SELECT {} {from} AND {accepted} ORDER BY t.path LIMIT 5",
+                    crate::library::columns()
                 ))?
                 .query_map(params![playlist, rules], track)?
                 .collect::<rusqlite::Result<_>>()?;

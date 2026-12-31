@@ -212,6 +212,7 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
     problem: null,
     logs: [],
     running: null,
+    current: null,
     queued: 0,
     paused: null,
     settings: {
@@ -245,7 +246,14 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       status.queued++
       return route.fulfill({ json: { added: 1 } })
     }
-    await route.fulfill({ json: { ready: status.ready, queued: status.queued, running: null } })
+    await route.fulfill({
+      json: {
+        ready: status.ready,
+        queued: status.queued,
+        running: status.running,
+        current: status.current,
+      },
+    })
   })
   await view.route('**/api/v1/modules/deep', (route) => route.abort(), { times: 1 })
   await view.goto('/admin/modules')
@@ -276,6 +284,22 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   await view.getByLabel('Automatically queue new songs').check()
   await view.getByLabel('Queue starts at').selectOption('22')
   await view.getByLabel('Queue stops at').selectOption('6')
+  await view.route(
+    '**/api/v1/folders',
+    (route) => route.fulfill({ json: [{ path: '' }, { path: 'IDs/Station' }] }),
+    { times: 1 },
+  )
+  await view.getByText('Deep analysis exclusions', { exact: true }).click()
+  await view.getByLabel('Folders and subfolders').fill('Spots')
+  await view.getByLabel('Add a library folder').selectOption('IDs/Station', { timeout: 3000 })
+  await expect(view.getByLabel('Folders and subfolders')).toHaveValue('Spots\nIDs/Station')
+  await view.getByLabel('File names or paths').fill('*.wav\n*promo*')
+  await view.getByLabel('Artists', { exact: true }).fill('Radio*')
+  await view.getByLabel('Genres', { exact: true }).fill('Speech')
+  await view.getByLabel('Minimum duration (seconds)').fill('100')
+  await view.getByLabel('Maximum duration (seconds)').fill('90')
+  await expect(view.getByRole('button', { name: 'Save settings' })).toBeDisabled()
+  await view.getByLabel('Maximum duration (seconds)').fill('420')
   // An immediate pause neither saves nor discards the other edits.
   await click('Pause queue')
   await expect(view.getByText('Paused manually')).toBeVisible()
@@ -291,6 +315,14 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       threads: 4,
       start_hour: 22,
       end_hour: 6,
+      exclusions: {
+        folders: 'Spots\nIDs/Station',
+        files: '*.wav\n*promo*',
+        artists: 'Radio*',
+        genres: 'Speech',
+        min_seconds: 100,
+        max_seconds: 420,
+      },
     })
   await click('Resume queue')
   await expect(view.getByText('Waiting for the scheduled hours')).toBeVisible()
@@ -314,6 +346,31 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
     { folder: 'Weekend' },
   ])
 
+  await view.route('**/api/v1/tracks?*', async (route) => {
+    const response = await route.fetch()
+    const result = await response.json()
+    const states = ['done', 'excluded', 'queued', 'queued']
+    for (const [i, track] of result.tracks.entries()) {
+      track.deep = states[i] ?? null
+      if (i === 3) track.id = 999
+    }
+    await route.fulfill({ response, json: result })
+  })
+  status.running = 999
+  status.current = { title: 'Night song', artist: 'Demo', path: 'Mix/Night.flac' }
+  await view.goto('/library')
+  await expect(view.getByText('Demo – Night song')).toBeVisible()
+  await expect(view.getByText('Mix/Night.flac')).toBeVisible()
+  for (const label of ['Deep ✓', 'Excluded', 'Queued', 'Analyzing now']) {
+    await expect(view.getByText(label, { exact: true })).toBeVisible()
+  }
+  await click('Deep analysis complete')
+  await expect(view).toHaveURL(/view=deep_done/)
+  await expect(view.getByRole('heading', { name: 'Deep analysis complete' })).toBeVisible()
+  await view.goto('/admin/modules')
+  await expect(view.getByText('Demo – Night song')).toBeVisible()
+  status.running = null
+  status.current = null
   status.paused = 'memory'
   await view.goto('/admin/modules')
   await expect(view.getByText('Paused due to low memory')).toBeVisible()

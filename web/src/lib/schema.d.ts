@@ -2997,7 +2997,28 @@ export interface components {
         DeepCommand: {
             action: components["schemas"]["Action"];
         };
+        DeepExclusions: {
+            /** @default  */
+            artists: string;
+            /** @default  */
+            files: string;
+            /** @default  */
+            folders: string;
+            /** @default  */
+            genres: string;
+            /**
+             * Format: int32
+             * @default 600
+             */
+            max_seconds: number;
+            /**
+             * Format: int32
+             * @default 30
+             */
+            min_seconds: number;
+        };
         DeepQueue: {
+            current?: components["schemas"]["DeepTrack"] | null;
             queued: number;
             ready: boolean;
             /** Format: int64 */
@@ -3013,13 +3034,17 @@ export interface components {
             enabled: boolean;
             /** Format: int32 */
             end_hour: number;
+            exclusions?: components["schemas"]["DeepExclusions"] | null;
             paused: boolean;
             /** Format: int32 */
             start_hour: number;
             threads: number;
         };
+        /** @enum {string} */
+        DeepState: "done" | "queued" | "excluded" | "eligible";
         DeepStatus: {
             cpus: number;
+            current?: components["schemas"]["DeepTrack"] | null;
             /** Format: int64 */
             disk?: number | null;
             external: boolean;
@@ -3039,6 +3064,11 @@ export interface components {
             stage?: string | null;
             supported: boolean;
             version?: string | null;
+        };
+        DeepTrack: {
+            artist: string;
+            path: string;
+            title: string;
         };
         DeleteFolder: {
             path: string;
@@ -5909,6 +5939,7 @@ export interface components {
             auto: components["schemas"]["CuePoints"];
             /** @description Editorial note for people managing the library. Files and the public page do not carry it. */
             comment: string;
+            deep?: components["schemas"]["DeepState"] | null;
             /** Format: int64 */
             dislikes: number;
             /** Format: double */
@@ -5978,7 +6009,7 @@ export interface components {
             value?: number | null;
         };
         /** @enum {string} */
-        TrackFilter: "all" | "unassigned" | "problems" | "liked" | "disliked" | "trash";
+        TrackFilter: "all" | "unassigned" | "problems" | "liked" | "disliked" | "deep_done" | "deep_queued" | "deep_eligible" | "deep_excluded" | "trash";
         /** @description A list of tracks to do something with. */
         TrackIds: {
             tracks: number[];

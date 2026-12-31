@@ -3,7 +3,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeepSettings {
     enabled: bool,
@@ -12,6 +12,7 @@ pub(crate) struct DeepSettings {
     start_hour: u8,
     end_hour: u8,
     paused: bool,
+    exclusions: Option<rustycast_store::DeepExclusions>,
 }
 
 fn cpus() -> usize {
@@ -26,6 +27,7 @@ impl Default for DeepSettings {
             start_hour: 0,
             end_hour: 0,
             paused: false,
+            exclusions: Some(Default::default()),
         }
     }
 }
@@ -34,7 +36,7 @@ impl DeepSettings {
         let (a, b) = (self.start_hour, self.end_hour);
         if a < b { (a..b).contains(&hour) } else { hour >= a || hour < b }
     }
-    pub(super) fn threads(self) -> usize {
+    pub(super) fn threads(&self) -> usize {
         self.threads.clamp(1, cpus().min(16))
     }
     pub(super) fn enabled(&self) -> bool {
@@ -57,6 +59,7 @@ pub(crate) struct DeepStatus {
     problem: Option<String>,
     logs: Vec<String>,
     running: Option<i64>,
+    current: Option<rustycast_store::DeepTrack>,
     queued: usize,
     paused: Option<String>,
     settings: DeepSettings,
@@ -80,19 +83,31 @@ pub(crate) fn status(app: &App) -> ApiResult<DeepStatus> {
         problem: state.problem.clone(),
         logs: state.logs.clone(),
         running: state.running,
+        current: app.store.deep_track(state.running, None)?,
         queued: app.store.deep_pending(state.running)?,
         paused: state.pause(app).map(String::from),
-        settings: DeepSettings { threads: state.settings.threads(), ..state.settings },
+        settings: DeepSettings { threads: state.settings.threads(), ..state.settings.clone() },
     })
 }
 
-pub(crate) fn configure(app: &App, settings: DeepSettings) -> ApiResult<()> {
+pub(crate) fn configure(app: &App, mut settings: DeepSettings) -> ApiResult<()> {
     if settings.threads() != settings.threads || settings.start_hour > 23 || settings.end_hour > 23
     {
         return Err(ApiError::invalid("invalid thread count or schedule"));
     }
     let mut state = lock(&app.deep);
-    app.store.set_setting("deep", &settings)?;
+    // Older panels send all their settings on pause, without exclusions.
+    if settings.exclusions.is_none() {
+        settings.exclusions.clone_from(&state.settings.exclusions);
+    }
+    if settings.exclusions.as_ref().is_some_and(|rules| !rules.valid()) {
+        return Err(ApiError::invalid("invalid deep analysis exclusions"));
+    }
+    if settings.exclusions == state.settings.exclusions {
+        app.store.set_setting("deep", &settings)?;
+    } else {
+        app.store.save_deep_settings(&settings, state.running)?;
+    }
     state.settings = settings;
     drop(state);
     app.deep_signal.notify();
@@ -106,7 +121,11 @@ pub(crate) fn enqueue(app: &App, tracks: Option<&[i64]>, folder: Option<&str>) -
         return Err(ApiError::conflict("deep analysis is not configured"));
     }
     let added = app.store.queue_deep(tracks, folder, state.running)?;
-    app.deep_signal.notify();
+    drop(state);
+    if added > 0 {
+        app.deep_signal.notify();
+        app.library_changed();
+    }
     Ok(added)
 }
 

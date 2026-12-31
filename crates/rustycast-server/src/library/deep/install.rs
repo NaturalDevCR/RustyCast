@@ -69,6 +69,8 @@ pub(crate) fn launch(app: &Arc<App>, action: Action) -> ApiResult<()> {
     if action == Action::Clear {
         app.store.remove_deep(None)?;
         state.log("Queue cleared".into());
+        drop(state);
+        app.library_changed();
         return Ok(());
     }
     if state.running.is_some() || state.stage.is_some() {

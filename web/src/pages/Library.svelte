@@ -2,7 +2,9 @@
   import {
     ArrowUp,
     AudioLines,
+    Ban,
     ChevronRight,
+    CircleCheck,
     CircleOff,
     Copy as CopyIcon,
     Ellipsis,
@@ -13,6 +15,7 @@
     FolderPlus,
     FolderUp,
     Headphones,
+    ListClock,
     ListMusic,
     ListPlus,
     Lock,
@@ -57,6 +60,7 @@
   import AddToPlaylist from './AddToPlaylist.svelte'
   import BulkMoods from './BulkMoods.svelte'
   import BulkTags from './BulkTags.svelte'
+  import DeepCurrent from './DeepCurrent.svelte'
   import Duplicates from './Duplicates.svelte'
   import ImportComments from './ImportComments.svelte'
   import AnalysisStatus from './AnalysisStatus.svelte'
@@ -82,6 +86,10 @@
     liked: ThumbsUp,
     disliked: ThumbsDown,
     trash: Trash2,
+    deep_done: CircleCheck,
+    deep_queued: ListClock,
+    deep_eligible: AudioLines,
+    deep_excluded: Ban,
   }
   type View = keyof typeof VIEWS
 
@@ -893,9 +901,7 @@
     <p class="hint num flex flex-wrap gap-x-3 gap-y-1" role="status">
       <strong>{t('deep.queue')}</strong>
       <span>{t('deep.pending', { n: deep.data.queued })}</span>
-      {#if deep.data.running != null}<span>
-          {t('deep.running', { id: deep.data.running })}
-        </span>{/if}
+      <DeepCurrent queue={deep.data} />
       {#if live.can('admin')}<a class="underline" href="/admin/modules">
           {t('admin.modules')}
         </a>{/if}
@@ -944,6 +950,9 @@
         >
           {#if view}
             <h2 class="px-1.5">{t(`filter.${view}`)}</h2>
+            {#if view.startsWith('deep_') && tracks}<span class="hint num ml-2">
+                {count(total)}
+              </span>{/if}
           {:else}
             {#each trail(folder) as path (path)}
               {#if path}<ChevronRight size={14} class="shrink-0 text-soft" />{/if}
@@ -1091,6 +1100,7 @@
             {#each tracks ?? [] as track (track.id)}
               {const key = $derived(`t:${track.id}`)}
               {const playing = $derived(monitor.track?.id === track.id)}
+              {const running = $derived(deep.data?.running === track.id)}
               <tr
                 data-key={key}
                 class="group {chosen.has(key) ? 'bg-ink/8!' : ''}"
@@ -1109,7 +1119,23 @@
                     />
                     {#if naming === key}{@render namer(key)}{:else}
                       <button class="min-w-0 grow text-left" data-name title={track.path}>
-                        <span class="block truncate font-medium">{track.title}</span>
+                        <span class="flex items-center gap-1.5">
+                          <span class="truncate font-medium">{track.title}</span>
+                          {#if running}
+                            <span class="tag shrink-0 gap-1 bg-accent-soft! text-accent!">
+                              <AudioLines size={13} class="motion-safe:animate-pulse" />{t(
+                                'deep.now',
+                              )}
+                            </span>
+                          {:else if track.deep && track.deep !== 'eligible' && view !== 'trash'}
+                            <span
+                              class="tag shrink-0 {track.deep === 'done' ? 'text-good!' : ''}"
+                              title={t(`filter.deep_${track.deep}`)}
+                            >
+                              {t(`deep.badge.${track.deep}`)}
+                            </span>
+                          {/if}
+                        </span>
                         <span class="hint block truncate">
                           {track.artist || '–'}{track.album ? ` · ${track.album}` : ''}
                           {#if track.missing}<span class="tag">{t('track.missing')}</span>{/if}
@@ -1250,16 +1276,18 @@
 
 {#snippet views()}
   {#each Object.entries(VIEWS) as [name, Icon] (name)}
-    <button
-      class="flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-sm whitespace-nowrap {view ===
-      name
-        ? 'bg-ink/8 font-medium'
-        : 'text-soft hover:bg-ink/5 hover:text-ink'}"
-      aria-current={view === name ? 'true' : undefined}
-      onclick={() => route.go(`/library?view=${name}`)}
-    >
-      <Icon size={16} />{t(`filter.${name as View}`)}
-    </button>
+    {#if manager || !name.startsWith('deep_')}
+      <button
+        class="flex min-h-9 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-sm whitespace-nowrap lg:whitespace-normal lg:leading-tight {view ===
+        name
+          ? 'bg-ink/8 font-medium'
+          : 'text-soft hover:bg-ink/5 hover:text-ink'}"
+        aria-current={view === name ? 'true' : undefined}
+        onclick={() => route.go(`/library?view=${name}`)}
+      >
+        <Icon size={16} class="shrink-0" />{t(`filter.${name as View}`)}
+      </button>
+    {/if}
   {/each}
 {/snippet}
 

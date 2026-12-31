@@ -96,6 +96,7 @@ impl Store {
         migrate(&mut writer)?;
         crate::rules::register(&writer)?;
         crate::moods::register(&writer)?;
+        crate::deep::register(&writer)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let readers = (0..READERS)
             .map(|_| {
@@ -103,6 +104,7 @@ impl Store {
                 reader.busy_timeout(Duration::from_secs(10))?;
                 crate::rules::register(&reader)?;
                 crate::moods::register(&reader)?;
+                crate::deep::register(&reader)?;
                 Ok(Mutex::new(reader))
             })
             .collect::<Result<_>>()?;

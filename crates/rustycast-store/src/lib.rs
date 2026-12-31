@@ -2,6 +2,7 @@
 
 mod connections;
 mod db;
+mod deep;
 mod downloads;
 mod folders;
 mod guidance;
@@ -19,6 +20,7 @@ mod watches;
 
 pub use connections::*;
 pub use db::{Store, StoreError, now};
+pub use deep::{DeepExclusions, DeepState, DeepTrack};
 pub use downloads::*;
 pub use folders::FolderRules;
 pub use library::*;

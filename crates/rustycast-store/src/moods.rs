@@ -268,8 +268,9 @@ impl Store {
                 .query_row([&limits], |r| Ok((r.get(0)?, r.get(1)?)))?;
             let mut first: Vec<Track> = c
                 .prepare_cached(&format!(
-                    "SELECT t.* FROM track t WHERE {PLAYABLE} AND {accepted}
-                     ORDER BY t.path LIMIT 5"
+                    "SELECT {} FROM track t WHERE {PLAYABLE} AND {accepted}
+                     ORDER BY t.path LIMIT 5",
+                    crate::library::columns()
                 ))?
                 .query_map([&limits], track)?
                 .collect::<rusqlite::Result<_>>()?;
