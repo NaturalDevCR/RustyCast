@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustycast_dsp::DspSettings;
+
 use crate::beats::{beat_match, earliest};
 use crate::deck::Deck;
 use crate::transition::QUICK_START_SECS;
@@ -337,7 +339,7 @@ impl Mixer {
         })
     }
 
-    pub fn render(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>) {
+    pub fn render(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>, dsp: &DspSettings) {
         out.fill(0.0);
         self.receive();
         if self.wants_next() {
@@ -357,12 +359,12 @@ impl Mixer {
         let wait = self.match_in().map_or(0, |(wait, _)| wait as usize * 2);
         if !self.skip && (1..out.len()).contains(&wait) {
             let (before, after) = out.split_at_mut(wait);
-            self.mix(before, events);
+            self.mix(before, events, dsp);
             self.advance(events);
-            self.mix(after, events);
+            self.mix(after, events, dsp);
         } else {
             self.advance(events);
-            self.mix(out, events);
+            self.mix(out, events, dsp);
         }
 
         let over = self.current.as_ref().is_some_and(|p| p.deck.is_over());
@@ -396,9 +398,9 @@ impl Mixer {
     }
 
     /// Adds everything that is playing to `out`.
-    fn mix(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>) {
+    fn mix(&mut self, out: &mut [f32], events: &mut Vec<MixerEvent>, dsp: &DspSettings) {
         for leaving in &mut self.leaving {
-            let n = leaving.playing.deck.read(&mut self.scratch[..out.len()]);
+            let n = leaving.playing.deck.read(&mut self.scratch[..out.len()], dsp);
             for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
                 // A track that is skipped during its own fade-in must not jump in level.
                 let gain = leaving.fade.next_down() * leaving.playing.fade_in.next();
@@ -413,7 +415,7 @@ impl Mixer {
 
         let mut broken = false;
         if let Some(playing) = &mut self.current {
-            let n = playing.deck.read(&mut self.scratch[..out.len()]);
+            let n = playing.deck.read(&mut self.scratch[..out.len()], dsp);
             for (o, s) in out[..n].chunks_exact_mut(2).zip(self.scratch[..n].chunks_exact(2)) {
                 let gain = playing.fade_in.next();
                 playing.bass.add(o, s, gain);
@@ -642,7 +644,7 @@ mod tests {
                 }
                 let mut events = Vec::new();
                 let now = self.secs();
-                self.mixer.render(&mut block, &mut events);
+                self.mixer.render(&mut block, &mut events, &DspSettings::default());
                 self.events.extend(events.into_iter().map(|e| (now, e)));
                 self.audio.extend_from_slice(&block);
             }

@@ -1003,6 +1003,71 @@ test('the library shows the playlists and the length of songs and folders', asyn
   await expect(page.getByRole('heading', { name: 'Day' })).toBeVisible()
 })
 
+test('Hi-Fi persists, and Snapcast depth is a separate choice', async () => {
+  await go('Sound')
+  const preset = page.getByRole('combobox', { name: 'Preset' })
+  await preset.selectOption('hifi')
+  await expect(page.getByText(/Limiter off/)).toBeVisible()
+  await page.reload()
+  await expect(preset).toHaveValue('hifi')
+  const normalize = page.getByRole('checkbox', { name: /^Normalize tracks/ })
+  await expect(normalize).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: /^Snapcast dither/ })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: /^Manual track gain/ })).not.toBeChecked()
+  await normalize.check()
+  await expect(page.getByText('not saved')).toBeVisible()
+  await preset.selectOption('neutral')
+  await expect(normalize).toBeChecked()
+  await expect(page.getByText(/Limiter off/)).toHaveCount(0)
+  await go('Listeners')
+  await page.getByRole('checkbox', { name: /^Raw audio for Snapcast/ }).check()
+  const line = page.locator('input[aria-label="snapserver.conf"]')
+  await expect(line).toHaveValue(/48000:16:2&codec=flac/)
+  await page.getByLabel('PCM bit depth').selectOption('s24')
+  await expect(line).toHaveValue(/48000:24:2&codec=flac/)
+  await page.reload()
+})
+
+test('EQ dragging keeps the grab offset and scrolling changes only Q', async () => {
+  await go('Sound')
+  const band = page.getByRole('slider', { name: 'Band 5' })
+  await band.scrollIntoViewIfNeeded()
+  const box = (await band.boundingBox())!
+  const x = box.x + box.width / 2 + 8
+  const y = box.y + box.height / 2 - 6
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 19, y - 15, { steps: 6 })
+  await page.mouse.up()
+  await expect(page.getByText('not saved')).toBeVisible()
+  const moved = (await band.boundingBox())!
+  expect(Math.abs(moved.x - box.x - 19)).toBeLessThan(1)
+  expect(Math.abs(moved.y - box.y + 15)).toBeLessThan(1)
+  const value = (await band.getAttribute('aria-valuetext'))!.split(', Q')[0]
+  await page.mouse.wheel(0, -100)
+  await expect(band).toHaveAttribute('aria-valuetext', value + ', Q 1.1')
+  await page.keyboard.down('Shift')
+  await page.mouse.wheel(0, 100)
+  await page.keyboard.up('Shift')
+  await expect(band).toHaveAttribute('aria-valuetext', value + ', Q 1.09')
+  expect((await band.boundingBox())!.y).toBeCloseTo(moved.y)
+  await button('Revert').click()
+  await expect(band).toHaveAttribute('aria-valuetext', '630 Hz, 0 dB, Q 1')
+  await band.scrollIntoViewIfNeeded()
+  await band.hover()
+  await page.mouse.down()
+  await page.keyboard.down('Shift')
+  await page.mouse.move(
+    (await band.boundingBox())!.x + box.width / 2,
+    (await band.boundingBox())!.y + box.height / 2 - 33,
+  )
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  await expect(band).toHaveAttribute('aria-valuenow', '1')
+  await band.dblclick()
+  await expect(band).toHaveAttribute('aria-valuenow', '0')
+})
+
 test('the sound changes at once and is saved on request', async () => {
   await go('Sound')
   const band = page.getByRole('slider', { name: 'Band 5' })

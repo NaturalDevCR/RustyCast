@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.22.0"
+    "version": "0.23.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -8645,7 +8645,7 @@
           },
           "bypass": {
             "type": "boolean",
-            "description": "A/B comparison: when true only the limiter is applied.",
+            "description": "Compare without effects between track gain and the optional limiter.",
             "default": false
           },
           "eq": {
@@ -8808,8 +8808,14 @@
             "default": {
               "ceiling_dbtp": -1.0,
               "drive_db": 0.0,
+              "enabled": true,
               "release_ms": 120.0
             }
+          },
+          "manual_gain": {
+            "type": "boolean",
+            "description": "Apply manual gain from the track editor.",
+            "default": true
           },
           "multiband": {
             "$ref": "#/components/schemas/MultibandSettings",
@@ -8851,6 +8857,16 @@
               ],
               "enabled": false
             }
+          },
+          "normalize_tracks": {
+            "type": "boolean",
+            "description": "Apply the station loudness target to analyzed tracks.",
+            "default": true
+          },
+          "pcm_dither": {
+            "type": "boolean",
+            "description": "Triangular dither at the Snapcast PCM output only.",
+            "default": true
           },
           "stereo": {
             "$ref": "#/components/schemas/StereoSettings",
@@ -10147,7 +10163,7 @@
       },
       "LimiterSettings": {
         "type": "object",
-        "description": "The limiter has no switch: it also protects the bypassed signal.",
+        "description": "When enabled the limiter also protects the bypassed signal.",
         "properties": {
           "ceiling_dbtp": {
             "type": "number",
@@ -10158,6 +10174,10 @@
             "type": "number",
             "format": "float",
             "default": 0.0
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
           },
           "release_ms": {
             "type": "number",
@@ -11875,6 +11895,13 @@
           "disk_full"
         ]
       },
+      "PcmDepth": {
+        "type": "string",
+        "enum": [
+          "s16",
+          "s24"
+        ]
+      },
       "PcmSettings": {
         "type": "object",
         "description": "Raw audio over TCP, for Snapcast. The protocol has no login, so the list of addresses is\nmandatory.",
@@ -11886,6 +11913,10 @@
             },
             "description": "Addresses or networks in CIDR notation.",
             "default": []
+          },
+          "depth": {
+            "$ref": "#/components/schemas/PcmDepth",
+            "default": "s16"
           },
           "enabled": {
             "type": "boolean",
@@ -14358,6 +14389,7 @@
             "$ref": "#/components/schemas/PcmSettings",
             "default": {
               "allow": [],
+              "depth": "s16",
               "enabled": false,
               "port": 0
             }

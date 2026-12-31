@@ -95,19 +95,26 @@ pub struct StereoSettings {
     pub mono_below_hz: f32,
 }
 
-/// The limiter has no switch: it also protects the bypassed signal.
+/// When enabled the limiter also protects the bypassed signal.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimiterSettings {
+    pub enabled: bool,
     pub drive_db: f32,
     pub ceiling_dbtp: f32,
     pub release_ms: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct DspSettings {
-    /// A/B comparison: when true only the limiter is applied.
+    /// Apply the station loudness target to analyzed tracks.
+    pub normalize_tracks: bool,
+    /// Apply manual gain from the track editor.
+    pub manual_gain: bool,
+    /// Triangular dither at the Snapcast PCM output only.
+    pub pcm_dither: bool,
+    /// Compare without effects between track gain and the optional limiter.
     pub bypass: bool,
     pub high_pass: HighPassSettings,
     pub agc: AgcSettings,
@@ -121,6 +128,7 @@ pub struct DspSettings {
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
     Neutral,
+    Hifi,
     Bar,
     Lobby,
     Restaurant,
@@ -128,8 +136,14 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub const ALL: [Preset; 5] =
-        [Preset::Neutral, Preset::Bar, Preset::Lobby, Preset::Restaurant, Preset::Spa];
+    pub const ALL: [Preset; 6] = [
+        Preset::Neutral,
+        Preset::Hifi,
+        Preset::Bar,
+        Preset::Lobby,
+        Preset::Restaurant,
+        Preset::Spa,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -221,7 +235,24 @@ impl Default for StereoSettings {
 
 impl Default for LimiterSettings {
     fn default() -> Self {
-        Self { drive_db: 0.0, ceiling_dbtp: -1.0, release_ms: 120.0 }
+        Self { enabled: true, drive_db: 0.0, ceiling_dbtp: -1.0, release_ms: 120.0 }
+    }
+}
+
+impl Default for DspSettings {
+    fn default() -> Self {
+        Self {
+            normalize_tracks: true,
+            manual_gain: true,
+            pcm_dither: true,
+            bypass: false,
+            high_pass: Default::default(),
+            agc: Default::default(),
+            eq: Default::default(),
+            multiband: Default::default(),
+            stereo: Default::default(),
+            limiter: Default::default(),
+        }
     }
 }
 
@@ -235,6 +266,17 @@ impl DspSettings {
         };
         match preset {
             Preset::Neutral => {}
+            Preset::Hifi => {
+                s.normalize_tracks = false;
+                s.manual_gain = false;
+                s.pcm_dither = false;
+                s.high_pass.enabled = false;
+                s.agc.enabled = false;
+                s.eq.enabled = false;
+                s.multiband.enabled = false;
+                s.stereo.enabled = false;
+                s.limiter.enabled = false;
+            }
             Preset::Bar => {
                 eq([3.0, 2.0, 0.0, -1.5, -1.0, 0.0, 1.0, 1.5, 2.0, 2.0]);
                 s.agc.speed_db_per_sec = 1.5;

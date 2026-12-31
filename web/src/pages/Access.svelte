@@ -78,7 +78,7 @@
 
   const snapcast = $derived(
     access &&
-      `source = tcp://${/^[\d.]+$/.test(location.hostname) ? location.hostname : '<IP>'}:${access.pcm.port}?name=${encodeURIComponent(station.name)}&mode=client&sampleformat=48000:16:2`,
+      `source = tcp://${/^[\d.]+$/.test(location.hostname) ? location.hostname : '<IP>'}:${access.pcm.port}?name=${encodeURIComponent(station.name)}&mode=client&sampleformat=48000:${access.pcm.depth === 's24' ? 24 : 16}:2&codec=flac`,
   )
 </script>
 
@@ -192,6 +192,12 @@
             />
           </Field>
         </div>
+        <Field label={t('pcm.depth')} hint={t('pcm.depth_hint')}>
+          <select class="input" bind:value={access.pcm.depth}>
+            <option value="s16">16 bits · 48 kHz</option>
+            <option value="s24">24 bits · 48 kHz</option>
+          </select>
+        </Field>
         <Field label={t('pcm.line')} hint={t('pcm.line_hint')}>
           <Copy value={snapcast ?? ''} label="snapserver.conf" />
         </Field>

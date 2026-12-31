@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { S } from '../lib/api'
   import { onDestroy } from 'svelte'
-  import { bandDb, place } from '../lib/eq'
+  import { bandResponse, place } from '../lib/eq'
   import { t } from '../lib/i18n.svelte'
 
   let {
@@ -25,7 +25,7 @@
 
   const W = 1000
   const H = 320
-  const RANGE = 18
+  const RANGE = 24
   const MIN = 20
   const MAX = 20_000
   const x = (hz: number) => place(hz) * W
@@ -38,11 +38,16 @@
     points
       .map((p, i) => `${i ? 'L' : 'M'}${x(p).toFixed(1)} ${y(clamp(f(p), -40, 40)).toFixed(1)}`)
       .join('')
-  // Second-order high-pass (Butterworth).
-  const cut = (p: number) =>
-    highPass.enabled ? -10 * Math.log10(1 + Math.pow(highPass.freq / p, 4)) : 0
-  const sum = (bands: S['EqBand'][]) => (p: number) =>
-    cut(p) + (eq.enabled ? bands.reduce((sum, b) => sum + bandDb(b, p), 0) : 0)
+  // Compute coefficients once per band, outside the graph's sampling loop.
+  const sum = (bands: S['EqBand'][]) => {
+    const curves = eq.enabled ? bands.map(bandResponse) : []
+    const cutoff = highPass.enabled ? highPass.freq : 0
+    return (p: number) => {
+      // Two cascaded biquads form the engine's fourth-order Butterworth filter.
+      const cut = cutoff ? -10 * Math.log10(1 + Math.pow(cutoff / p, 8)) : 0
+      return curves.reduce((db, curve) => db + curve(p), cut)
+    }
+  }
   const total = $derived(path(sum(eq.bands)))
   const moves = (b: S['EqBand'] | undefined): b is S['EqBand'] & { dynamic: S['EqDynamics'] } =>
     !!b?.enabled && !!b.dynamic?.enabled && b.kind !== 'notch'
@@ -58,10 +63,10 @@
   const reach = $derived.by(() => {
     const b = eq.bands[selected]
     if (!moves(b)) return ''
-    const end = moved(b, b.dynamic.range_db ?? 0)
+    const end = bandResponse(moved(b, b.dynamic.range_db ?? 0))
     const back = [...points].reverse()
-    return `${path((p) => bandDb(b, p))}${back
-      .map((p) => `L${x(p).toFixed(1)} ${y(bandDb(end, p)).toFixed(1)}`)
+    return `${path(bandResponse(b))}${back
+      .map((p) => `L${x(p).toFixed(1)} ${y(end(p)).toFixed(1)}`)
       .join('')}Z`
   })
 
@@ -116,33 +121,113 @@
     }
   })
   onDestroy(() => cancelAnimationFrame(frame))
-  const band = $derived(eq.bands[selected] ? path((p) => bandDb(eq.bands[selected]!, p)) : '')
+  const band = $derived(eq.bands[selected] ? path(bandResponse(eq.bands[selected]!)) : '')
 
   let svg = $state<SVGSVGElement>()
-  let dragging = $state<'' | 'gain' | 'range'>('')
+  // Accumulate unrounded deltas. Grabbing the edge of a handle must not recenter it.
+  let dragState: {
+    pointer: number
+    index: number
+    range: boolean
+    lastX: number
+    lastY: number
+    x: number
+    db: number
+    width: number
+    height: number
+  } | null = null
+  let pending = 0
+  onDestroy(() => cancelAnimationFrame(pending))
   let width = $state(W)
   let height = $state(H)
   // Circles stay round although the drawing is stretched.
   const squeeze = $derived(`scale(${W / width} ${H / height})`)
 
   function set(b: S['EqBand'], freq: number, gain: number) {
-    b.freq = Math.round(clamp(freq, MIN, MAX))
-    if (b.kind !== 'notch') b.gain_db = Math.round(clamp(gain, -RANGE, RANGE) * 10) / 10
+    // At the bass end, a whole Hz can span several pixels.
+    const resolution = freq < 200 ? 10 : 1
+    const f = Math.round(clamp(freq, MIN, MAX) * resolution) / resolution
+    const db = b.kind === 'notch' ? b.gain_db : Math.round(clamp(gain, -RANGE, RANGE) * 10) / 10
+    if (b.freq === f && b.gain_db === db) return
+    b.freq = f
+    b.gain_db = db
     onchange()
   }
+  function start(e: PointerEvent, index: number, range = false) {
+    if (!svg || dragState || !e.isPrimary || e.button !== 0) return
+    selected = index
+    if (disabled) return
+    const b = eq.bands[index]!
+    dragState = {
+      pointer: e.pointerId,
+      index,
+      range,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      x: x(b.freq),
+      db: range ? (b.dynamic?.range_db ?? 0) : b.gain_db,
+      width: svg.clientWidth,
+      height: svg.clientHeight,
+    }
+    const handle = e.currentTarget as SVGGElement
+    handle.setPointerCapture(e.pointerId)
+  }
+  function paint() {
+    pending = 0
+    const d = dragState
+    if (!d || disabled) return
+    const b = eq.bands[d.index]!
+    if (d.range) stretch(b, d.db)
+    else set(b, hz(d.x), d.db)
+  }
   function drag(e: PointerEvent) {
-    if (!dragging || !svg) return
-    const box = svg.getBoundingClientRect()
-    const px = ((e.clientX - box.left) / box.width) * W
-    const py = ((e.clientY - box.top) / box.height) * H
-    const b = eq.bands[selected]!
-    const db = ((H / 2 - py) / (H / 2)) * RANGE
-    if (dragging === 'range') stretch(b, db - b.gain_db)
-    else set(b, hz(px), db)
+    const d = dragState
+    if (!d || e.pointerId !== d.pointer || disabled) return
+    const scale = e.shiftKey ? 0.2 : 1
+    d.x = clamp(d.x + ((e.clientX - d.lastX) * W * scale) / d.width, 0, W)
+    d.db = clamp(d.db - ((e.clientY - d.lastY) * RANGE * 2 * scale) / d.height, -RANGE, RANGE)
+    d.lastX = e.clientX
+    d.lastY = e.clientY
+    if (!pending) pending = requestAnimationFrame(paint)
+  }
+  function finish(e: PointerEvent) {
+    if (dragState?.pointer !== e.pointerId) return
+    if (e.type === 'pointerup') drag(e)
+    if (pending) {
+      cancelAnimationFrame(pending)
+      paint()
+    }
+    dragState = null
   }
   function stretch(b: S['EqBand'], db: number) {
     if (!b.dynamic) return
-    b.dynamic.range_db = Math.round(clamp(db, -24, 24) * 2) / 2
+    const next = Math.round(clamp(db, -24, 24) * 2) / 2
+    if (next === b.dynamic.range_db) return
+    b.dynamic.range_db = next
+    onchange()
+  }
+
+  // Trackpads send small pixel deltas, mice may send lines or whole pages.
+  let scrollBand = -1
+  let scrollDelta = 0
+  let lastWheel = 0
+  function wheel(e: WheelEvent, i: number) {
+    if (disabled || e.ctrlKey || e.metaKey || (dragState && dragState.index !== i)) return
+    const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 100 : 1
+    const delta = (e.deltaY || (e.shiftKey ? e.deltaX : 0)) * unit
+    if (!delta) return
+    e.preventDefault()
+    selected = i
+    const b = eq.bands[i]!
+    if (scrollBand !== i || e.timeStamp - lastWheel > 300) scrollDelta = 0
+    scrollBand = i
+    lastWheel = e.timeStamp
+    scrollDelta -= clamp(delta, -100, 100) * (e.shiftKey ? 0.01 : 0.1)
+    const steps = Math.trunc(scrollDelta)
+    scrollDelta -= steps
+    const q = clamp(Math.round(b.q * 100) + steps, 10, 1800) / 100
+    if (q === b.q) return
+    b.q = q
     onchange()
   }
   function key(e: KeyboardEvent, i: number) {
@@ -168,12 +253,13 @@
     bind:this={svg}
     viewBox="0 0 {W} {H}"
     preserveAspectRatio="none"
-    class="relative block h-64 w-full touch-none rounded-md border border-line sm:h-80 {eq.enabled
+    class="relative block h-64 w-full touch-none select-none rounded-md border border-line sm:h-80 {eq.enabled
       ? ''
       : 'opacity-60'}"
     onpointermove={drag}
-    onpointerup={() => (dragging = '')}
-    onpointercancel={() => (dragging = '')}
+    onpointerup={finish}
+    onpointercancel={finish}
+    onlostpointercapture={finish}
     role="group"
     aria-label={t('sound.eq')}
   >
@@ -187,7 +273,7 @@
         vector-effect="non-scaling-stroke"
       />
     {/each}
-    {#each [-12, -6, 0, 6, 12] as db (db)}
+    {#each [-18, -12, -6, 0, 6, 12, 18] as db (db)}
       <line
         x1="0"
         x2={W}
@@ -240,11 +326,7 @@
           e.preventDefault()
           stretch(chosen, range + step * (e.shiftKey ? 3 : 1))
         }}
-        onpointerdown={(e) => {
-          if (disabled) return
-          dragging = 'range'
-          svg?.setPointerCapture(e.pointerId)
-        }}
+        onpointerdown={(e) => start(e, selected, true)}
       >
         <circle r="18" fill="transparent" />
         <path d="M0 -9L9 0L0 9L-9 0Z" class="fill-raised stroke-accent" stroke-width="2" />
@@ -259,18 +341,14 @@
         aria-valuenow={b.gain_db}
         aria-valuemin={-RANGE}
         aria-valuemax={RANGE}
-        aria-valuetext="{b.freq} Hz, {b.gain_db} dB"
+        aria-valuetext="{b.freq} Hz, {b.gain_db} dB, Q {b.q}"
         aria-disabled={disabled}
         class={disabled ? '' : 'cursor-grab'}
         opacity={b.enabled ? 1 : 0.4}
         onfocus={() => (selected = i)}
         onkeydown={(e) => key(e, i)}
-        onpointerdown={(e) => {
-          selected = i
-          if (disabled) return
-          dragging = 'gain'
-          svg?.setPointerCapture(e.pointerId)
-        }}
+        onpointerdown={(e) => start(e, i)}
+        onwheel={(e) => wheel(e, i)}
         ondblclick={() => !disabled && set(b, b.freq, 0)}
       >
         <circle r="22" fill="transparent" />
@@ -289,6 +367,19 @@
       </g>
     {/each}
   </svg>
+  {#if eq.bands[selected]}
+    {const b = $derived(eq.bands[selected]!)}
+    <div
+      class="num pointer-events-none absolute top-2 left-2 rounded bg-panel/90 px-2 py-1 text-xs text-soft"
+      aria-hidden="true"
+    >
+      <strong class="text-accent">{selected + 1}</strong>
+      · {b.freq} Hz
+      {#if b.kind !== 'notch'}
+        · {b.gain_db > 0 ? '+' : ''}{b.gain_db.toFixed(1)} dB{/if}
+      · Q {b.q.toFixed(2)}
+    </div>
+  {/if}
   {#each [50, 100, 200, 500, 1000, 2000, 5000, 10000] as f (f)}
     <span
       class="num pointer-events-none absolute bottom-1 pl-1 text-xs text-soft {f === 200 ||
@@ -301,7 +392,7 @@
       {name(f)}
     </span>
   {/each}
-  {#each [-12, -6, 6, 12] as db (db)}
+  {#each [-18, -12, -6, 6, 12, 18] as db (db)}
     <span
       class="num pointer-events-none absolute right-1.5 -translate-y-1/2 text-xs text-soft"
       style:top="{(y(db) / H) * 100}%"

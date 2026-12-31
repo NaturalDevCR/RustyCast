@@ -31,7 +31,7 @@ fn config() -> StationConfig {
             OutputConfig { id: "opus".into(), format: Format::Opus { bitrate: 96 } },
         ],
         hls: true,
-        pcm: true,
+        pcm: Some(Default::default()),
         crossfade_secs: 2.0,
         beat_match: false,
         bass_swap: false,
@@ -150,4 +150,63 @@ async fn a_crash_in_the_source_is_survived() {
     let wait = now.wait_for(|n| n.state == StationState::Idle);
     tokio::time::timeout(Duration::from_secs(10), wait).await.unwrap().unwrap();
     station.stop();
+}
+
+#[test]
+fn track_gain_switches_are_independent() {
+    let track = TrackRequest { gain_db: 3., normalization_db: -7., ..Default::default() };
+    let mut dsp = DspSettings::preset(Preset::Hifi);
+    assert_eq!(track.playback_gain_db(&dsp), 0.);
+    dsp.manual_gain = true;
+    assert_eq!(track.playback_gain_db(&dsp), 3.);
+    dsp.normalize_tracks = true;
+    assert_eq!(track.playback_gain_db(&dsp), -4.);
+    dsp.manual_gain = false;
+    assert_eq!(track.playback_gain_db(&dsp), -7.);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hifi_preserves_a_stereo_24_bit_wav_through_the_station() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wav = b"RIFF".to_vec();
+    let bytes = 48_000u32 * 6;
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend(bytes.to_le_bytes());
+    wav.extend(b"\x06\0\x18\0data");
+    wav.extend(bytes.to_le_bytes());
+    let pattern = [8388607i32, -8388608, -1, 1, 724233, -58321, 0, 255];
+    for x in pattern.iter().cycle().take(96_000) {
+        wav.extend(&x.to_le_bytes()[..3]);
+    }
+    std::fs::write(dir.path().join("samples.wav"), wav).unwrap();
+
+    let config = StationConfig {
+        pcm: Some(encode::PcmDepth::S24),
+        dsp: DspSettings::preset(Preset::Hifi),
+        crossfade_secs: 0.,
+        ..config()
+    };
+    let station = Station::start(config, Box::new(FolderSource::new(dir.path()))).unwrap();
+    let mut pcm = station.pcm().unwrap().subscribe();
+    let capture = async {
+        let mut blocks = 0;
+        loop {
+            let packet = pcm.live.recv().await.unwrap();
+            if packet.data.iter().any(|&b| b != 0) {
+                blocks += 1;
+                // Past the 20 ms start fade and the fixed limiter delay.
+                if blocks == 3 {
+                    break packet;
+                }
+            }
+        }
+    };
+    let packet = tokio::time::timeout(Duration::from_secs(5), capture).await.unwrap();
+    station.stop();
+    assert_eq!(packet.data.len(), BLOCK_FRAMES * 8);
+    let samples = packet.data.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+    let offset = (BLOCK_FRAMES - 247) * 2;
+    assert!(samples.eq(pattern.into_iter().cycle().skip(offset).take(BLOCK_FRAMES * 2)));
 }

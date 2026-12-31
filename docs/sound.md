@@ -6,7 +6,21 @@ After a restart or update, the station loads the last saved settings. A schedule
 
 ![Equalizer](images/sound.webp)
 
-The parts work in this order: high-pass filter, automatic level, equalizer, multiband compressor, stereo image, limiter. The limiter also protects the signal when everything else is off.
+The station applies track gain before mixing. The mixed signal then passes through the high-pass filter, automatic level, equalizer, multiband compressor, stereo image and limiter, in that order. **Bypass effects before limiter** skips the filter through stereo image. Track gain and the limiter have independent switches.
+
+## Hi-Fi · Transparent
+
+Choose **Hi-Fi · Transparent** in **Sound** to disable all these stages and Snapcast dither. This preset applies to every output of the station. Turn individual stages back on as needed and save your own preset. **Neutral** keeps the 30 Hz high-pass filter, automatic level, track gains, limiter and Snapcast dither.
+
+- **Normalize tracks** applies a fixed correction to each analyzed song using the loudness target in station settings. **Manual track gain** applies the extra gain from the track editor. Both switches affect the playing song. **Automatic level** adjusts gain within songs.
+- **Limiter** controls both peak protection and drive. With it off, a loud mix can clip when converted to PCM. Watch the output meter, which measures the signal before station volume. Leave headroom for crossfades or turn the limiter on.
+- **Snapcast dither** adds low-level noise during conversion to integer PCM. Leave it off to preserve samples at matching precision. [Snapcast bit depth](integrations.md#snapcast) stays fixed when presets change.
+
+For a comparison, play the same file in the same room at matched listening levels. To preserve samples in the body of a 48 kHz stereo PCM song, use station volume 100%, matching or higher PCM precision, and adjust listening volume downstream. RustyCast still decodes audio to 48 kHz stereo. Cue points, the short start fade, crossfades, beat matching and playlist presets still apply. Files at other rates are resampled.
+
+## Equalizer controls
+
+Drag a band to change frequency and gain. Scroll over its handle to change Q. Hold Shift while dragging or scrolling for smaller adjustments. The arrow keys move a focused point. Double-click resets its gain.
 
 ## Spectrum
 
@@ -15,7 +29,7 @@ Behind the equalizer you see the music in real time. The filled area is what goe
 **Spectrum** also controls the four real-time analyzers below the equalizer. Point at a graph to inspect a frequency and the levels of both traces. The horizontal scale is logarithmic, from 20 Hz to 20 kHz. The charts use samples from the server. You can leave local monitoring off.
 
 - **Automatic level** compares the signal after the high-pass filter with the signal entering the EQ. The gain meter shows how many dB the controller adds or removes.
-- **Limiter** compares the signal entering the limiter with the final output. The peak meter measures samples in dBFS. The ceiling setting limits true peaks in dBTP. The limiter stays active during global bypass.
+- **Limiter** compares the signal entering the limiter with the final output. The peak meter measures samples in dBFS. The ceiling setting limits true peaks in dBTP. The limiter follows its own switch during global bypass.
 - **Stereo image** shows the mid (L+R) and side (L−R) spectra at the limiter input. Both use half the sum or difference. Correlation near +1 means the channels are similar. Negative readings suggest cancellation when summed to mono. Silence has no correlation reading.
 - **Multiband compressor** compares the signal leaving the EQ with the compressor output. The colors follow the three crossover frequencies. The reduction meters show how much each band is compressed.
 

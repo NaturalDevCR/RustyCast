@@ -35,7 +35,7 @@ install_packages numpy==1.26.4 cython==0.29.37 setuptools==69.5.1 wheel ninja 'c
 if [ "$platform" = Linux-x86_64 ]; then
     install_packages --index-url "https://download.pytorch.org/whl/$index" torch==2.5.1 torchaudio==2.5.1
 fi
-install_packages torch==2.5.1 torchaudio==2.5.1 numpy==1.26.4 demucs==4.0.1 \
+install_packages torch==2.5.1 torchaudio==2.5.1 numpy==1.26.4 demucs==4.1.0 safetensors==0.8.0 \
     huggingface-hub==0.36.2 hydra-core librosa==0.10.2.post1 matplotlib scipy==1.13.1 setuptools==69.5.1
 install_packages --no-build-isolation 'madmom @ git+https://github.com/CPJKU/madmom.git@27f032e8947204902c675e5e341a3faf5dc86dae'
 export NATTEN_N_WORKERS="${NATTEN_N_WORKERS:-1}"

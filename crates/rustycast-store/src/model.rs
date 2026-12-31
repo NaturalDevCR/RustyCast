@@ -140,6 +140,7 @@ pub struct StationAccess {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PcmSettings {
+    pub depth: rustycast_engine::encode::PcmDepth,
     pub enabled: bool,
     pub port: u16,
     /// Addresses or networks in CIDR notation.

@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use ebur128::{EbuR128, Mode};
 use rustycast_dsp::*;
 
-/// Everything off except the limiter, which has no switch.
+/// Everything off except the limiter.
 fn flat() -> DspSettings {
     let mut s = DspSettings::default();
     s.high_pass.enabled = false;
@@ -175,6 +175,39 @@ fn quiet_audio_passes_the_limiter_unchanged() {
     for (a, b) in out[delay..].iter().zip(&input) {
         assert!((a - b).abs() < 1e-6);
     }
+}
+
+#[test]
+fn hifi_is_sample_exact_after_the_fixed_delay() {
+    let mut hifi = DspSettings::preset(Preset::Hifi);
+    assert!(!hifi.normalize_tracks && !hifi.manual_gain && !hifi.pcm_dither);
+    assert!(!hifi.bypass && !hifi.limiter.enabled);
+    // Disabled drive and ceiling must not affect even full-scale transients.
+    hifi.limiter.drive_db = 12.0;
+    let mut chain = Chain::new(hifi);
+    let mut input = noise(1.0, 0.5, 21);
+    input.extend(sine(19_000.0, 1., 0.1));
+    let mut out = input.clone();
+    out.resize(input.len() + 247 * 2, 0.);
+    chain.process(&mut out);
+    assert_eq!(&out[247 * 2..], input.as_slice());
+    assert_eq!(chain.take_meters().limiter_reduction_db, 0.);
+    hifi.limiter.enabled = true;
+    chain.apply(hifi);
+    chain.process(&mut out);
+    assert!(chain.take_meters().limiter_reduction_db < -6.);
+    chain.apply(DspSettings::preset(Preset::Hifi));
+    let mut switched = input.clone();
+    chain.process(&mut switched);
+    assert_eq!(&switched[4096 + 494..], &input[4096..input.len() - 494]);
+}
+
+#[test]
+fn legacy_sound_keeps_gain_dither_and_protection() {
+    let legacy: DspSettings = serde_json::from_str(r#"{"limiter":{"drive_db":2.0}}"#).unwrap();
+    assert!(legacy.normalize_tracks && legacy.manual_gain && legacy.pcm_dither);
+    assert!(legacy.limiter.enabled);
+    assert_eq!(legacy.limiter.drive_db, 2.);
 }
 
 #[test]

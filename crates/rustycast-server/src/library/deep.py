@@ -32,32 +32,50 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import numpy as np
 import soundfile as sf
 import torch
-from demucs.apply import apply_model
-from demucs.pretrained import get_model
-from demucs.separate import load_track
+import demucs
+from demucs.apply import apply_model, BagOfModels
+from demucs.audio import AudioFile
 from huggingface_hub import hf_hub_download
 from allin1.models import load_pretrained_model
 from allin1.helpers import run_inference
 from allin1.spectrogram import extract_spectrograms
 
-def weights():
-    url = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th"
-    checkpoint = Path(torch.hub.get_dir()) / "checkpoints" / url.split("/")[-1]
-    if PREPARE and not checkpoint.exists():
-        checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        torch.hub.download_url_to_file(url, str(checkpoint), hash_prefix="8726e21a")
-    structure = hf_hub_download("taejunkim/allinone", "harmonix-fold0-0vra4ys2.pth",
-                                local_files_only=not PREPARE)
+
+# Existing deep-v1 slots and manually installed 4.0.1 environments keep using
+# their verified Torch checkpoint until the administrator updates the runtime.
+LEGACY = demucs.__version__ == "4.0.1"
+
+
+def hub_file(repo, filename, revision=None):
+    path = Path(hf_hub_download(repo, filename, revision=revision, local_files_only=not PREPARE))
     # Keep the managed directory portable across backups and host migrations.
-    if MANAGED and PREPARE and Path(structure).is_symlink():
-        Path(structure).resolve(strict=True).replace(structure)
-    for path, digest in (
-        (checkpoint, "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"),
+    if MANAGED and PREPARE and path.is_symlink():
+        path.resolve(strict=True).replace(path)
+    return path
+
+
+@cache
+def weights():
+    if LEGACY:
+        url = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th"
+        checkpoint = Path(torch.hub.get_dir()) / "checkpoints" / url.split("/")[-1]
+        if PREPARE and not checkpoint.exists():
+            checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            torch.hub.download_url_to_file(url, str(checkpoint), hash_prefix="8726e21a")
+        digest = "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4"
+    else:
+        checkpoint = hub_file("adefossez/HTDemucs", "955717e8.safetensors",
+                              "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003")
+        digest = "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd"
+    structure = hub_file("taejunkim/allinone", "harmonix-fold0-0vra4ys2.pth")
+    for path, expected in (
+        (checkpoint, digest),
         (structure, "0db596dfb0995f41d62f6267d76a9d54c046f1649bd35e1dbeca0c5f9a7b8acd"),
     ):
         with open(path, "rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
-                raise ValueError("Unexpected model version")
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError(f"Unexpected model version: {path.name}")
+    return checkpoint
 
 
 def intervals(vocal, mix, rate):
@@ -87,7 +105,15 @@ def networks():
     torch.set_num_threads(THREADS)
     if MANAGED:
         torch.backends.mkldnn.enabled = False
-    return (get_model("htdemucs").cpu().eval(),
+    if LEGACY:
+        from demucs.pretrained import get_model
+        model = get_model("htdemucs")
+    else:
+        # HTDemucs is a single-model bag. Load the exact verified file without
+        # a second lookup of a floating revision or automatic legacy fallback.
+        from demucs.hf import load_safetensors_model
+        model = BagOfModels([load_safetensors_model(weights())])
+    return (model.cpu().eval(),
             load_pretrained_model(model_name="harmonix-fold0", device="cpu"))
 
 
@@ -97,6 +123,10 @@ class Segments:
     def __init__(self, advance):
         self.advance = advance
         self.total = self.done = 0
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        # Demucs 4.1 shuts down the executor on failure. No background jobs here.
+        pass
 
     def submit(self, fn, *args, **kwargs):
         self.total += 1
@@ -128,7 +158,12 @@ def analyze(path, root):
 
     report("decoding", 2)
     rate = model.samplerate
-    wave = load_track(path, 2, rate)
+    if LEGACY:
+        # Preserve the old torchaudio fallback on installations that still have it.
+        from demucs.separate import load_track
+        wave = load_track(path, 2, rate)
+    else:
+        wave = AudioFile(path).read(streams=0, channels=2, samplerate=rate)
     if not 29 <= wave.shape[1] / rate <= 601:
         raise ValueError("Unexpected duration")
     ref = wave.mean(0)

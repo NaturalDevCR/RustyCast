@@ -8,7 +8,7 @@ mod pcm;
 pub use flac::FlacEncoder;
 pub use mp3::Mp3Encoder;
 pub use opus::{OggOpusMuxer, OpusEncoder};
-pub use pcm::{PcmEncoder, Quantizer};
+pub use pcm::{PcmDepth, PcmEncoder, Quantizer};
 
 use bytes::Bytes;
 

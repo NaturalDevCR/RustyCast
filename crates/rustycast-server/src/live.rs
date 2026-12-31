@@ -550,7 +550,7 @@ impl Live {
             name: station.name.clone(),
             outputs: station.settings.outputs.clone(),
             hls: station.settings.hls,
-            pcm: station.access.pcm.enabled,
+            pcm: station.access.pcm.enabled.then_some(station.access.pcm.depth),
             crossfade_secs: station.settings.crossfade_secs,
             beat_match: station.settings.beat_match,
             bass_swap: station.settings.auto_dj.bass_swap,
@@ -1025,6 +1025,7 @@ impl Live {
         })?;
         let mut inputs = inputs(&app.store, self.id);
         update_ratings(&app.store, &rules, &mut planner);
+        let dsp = self.heard();
         let mut result = Vec::with_capacity(count);
         for _ in 0..count {
             let previous = at;
@@ -1082,8 +1083,8 @@ impl Live {
                     overlap,
                     speed: matched.map_or(1., |m| m.speed),
                     bass_swap: plan.bass_swap,
-                    from_gain: old.gain_db,
-                    to_gain: next.gain_db,
+                    from_gain: old.playback_gain_db(&dsp),
+                    to_gain: next.playback_gain_db(&dsp),
                 })
             });
             delay = next.next_start(cue_in, Some(seconds), settings.crossfade_secs);
@@ -1351,7 +1352,8 @@ impl Live {
         TrackRequest {
             id,
             path: app.config.media_dir.join(&track.path),
-            gain_db: gain + track.gain_db,
+            gain_db: track.gain_db,
+            normalization_db: gain,
             cue_in: entry_time(&track, d),
             cue_out: cue.cue_out,
             mix_at: cue.mix_at,

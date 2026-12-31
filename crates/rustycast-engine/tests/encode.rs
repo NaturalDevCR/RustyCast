@@ -123,3 +123,27 @@ fn all_formats_can_be_created() {
         format.encoder().unwrap();
     }
 }
+
+#[test]
+fn snapcast_preserves_every_16_bit_value_without_dither() {
+    let mut encoder = PcmEncoder::default();
+    encoder.dither = false;
+    let input: Vec<_> = (i16::MIN..=i16::MAX).map(|x| x as f32 / 32768.).collect();
+    let mut packets = Vec::new();
+    encoder.encode(&input, &mut packets).unwrap();
+    let samples = packets[0].data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]));
+    assert!(samples.eq(i16::MIN..=i16::MAX));
+}
+
+#[test]
+fn snapcast_24_bit_words_are_signed_right_aligned_and_saturate() {
+    let mut encoder = PcmEncoder::default();
+    encoder.dither = false;
+    encoder.depth = PcmDepth::S24;
+    let mut packets = Vec::new();
+    let input = [-2., 2., -1., 1., -1. / 8388608., 1. / 8388608., 0., 0.5];
+    encoder.encode(&input, &mut packets).unwrap();
+    assert_eq!(packets[0].frames, 4);
+    let words = packets[0].data.chunks_exact(4).map(|b| i32::from_le_bytes(b.try_into().unwrap()));
+    assert!(words.eq([-8388608, 8388607, -8388608, 8388607, -1, 1, 0, 4194304]));
+}

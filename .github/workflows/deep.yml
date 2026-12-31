@@ -8,7 +8,7 @@ on:
       - "deploy/deep/**"
       - "**/deep.py"
   push:
-    tags: ["deep-v1"]
+    tags: ["deep-v2"]
 
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
 
   publish:
     needs: package
-    if: github.event_name == 'push' && github.ref == 'refs/tags/deep-v1'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/deep-v2'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -68,6 +68,6 @@ jobs:
           cd dist
           sha256sum rustycast-deep-linux-{x86_64,aarch64}.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --prerelease --latest=false --title "Deep Analysis runtime v1" \
-            --notes "Optional Linux CPU runtime for RustyCast 0.19. Model weights are fetched separately during installation. See sources/deep-packaging.md and licenses/ in each archive." \
+            --prerelease --latest=false --title "Deep Analysis runtime v2" \
+            --notes "Optional Linux CPU runtime with Demucs 4.1.0 for RustyCast. Model weights are fetched separately during installation. See sources/deep-packaging.md and licenses/ in each archive." \
             SHA256SUMS rustycast-deep-linux-{x86_64,aarch64}.tar.gz
