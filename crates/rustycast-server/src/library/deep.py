@@ -1,5 +1,7 @@
-"""Embedded CPU worker for one recording. Only --prepare may fetch model weights."""
+"""Embedded analysis worker. Only --prepare may fetch model weights."""
 import contextlib
+from functools import cache
+import time
 import hashlib
 import json
 import os
@@ -34,8 +36,9 @@ from demucs.apply import apply_model
 from demucs.pretrained import get_model
 from demucs.separate import load_track
 from huggingface_hub import hf_hub_download
-import allin1
-
+from allin1.models import load_pretrained_model
+from allin1.helpers import run_inference
+from allin1.spectrogram import extract_spectrograms
 
 def weights():
     url = "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th"
@@ -73,36 +76,106 @@ def intervals(vocal, mix, rate):
     return result
 
 
-@torch.no_grad()
-def analyze(path, root):
+def publish(path, data):
+    scratch = path.with_suffix(".tmp")
+    scratch.write_text(json.dumps(data, allow_nan=False), encoding="utf-8")
+    scratch.replace(path)
+
+
+@cache
+def networks():
     torch.set_num_threads(THREADS)
     if MANAGED:
         torch.backends.mkldnn.enabled = False
-    model = get_model("htdemucs").cpu().eval()
+    return (get_model("htdemucs").cpu().eval(),
+            load_pretrained_model(model_name="harmonix-fold0", device="cpu"))
+
+
+class Segments:
+    """Demucs submits all splits, then consumes the futures in order. Stay single-threaded
+    here: Torch already has its share of the server's thread budget."""
+    def __init__(self, advance):
+        self.advance = advance
+        self.total = self.done = 0
+
+    def submit(self, fn, *args, **kwargs):
+        self.total += 1
+        def compute():
+            value = fn(*args, **kwargs)
+            self.done += 1
+            self.advance(self.done, self.total)
+            return value
+        return Deferred(compute)
+
+
+class Deferred:
+    def __init__(self, compute):
+        self.result = compute
+
+
+@torch.no_grad()
+def analyze(path, root):
+    start = time.monotonic()
+    warm = networks.cache_info().currsize != 0
+    model, structure = networks()
+    # The bundled NATTEN extension is CPU-only. Accelerate separation independently.
+    device = "cpu"
+    if os.getenv("RUSTYCAST_DEEP_DEVICE") == "auto" and torch.cuda.is_available():
+        device = "cuda"
+
+    def report(phase, percent):
+        publish(root / "progress.json", dict(phase=phase, percent=percent, device=device))
+
+    report("decoding", 2)
     rate = model.samplerate
     wave = load_track(path, 2, rate)
     if not 29 <= wave.shape[1] / rate <= 601:
         raise ValueError("Unexpected duration")
     ref = wave.mean(0)
     std = ref.std().clamp_min(1e-7)
-    sources = apply_model(model, ((wave - ref.mean()) / std)[None], device="cpu",
-                          shifts=0, split=True, num_workers=0)[0] * std + ref.mean()
+    separation = time.monotonic()
+
+    def separate():
+        report("separating", 5)
+        pool = Segments(lambda n, total: report("separating", 5 + 60 * n // total))
+        return apply_model(model, ((wave - ref.mean()) / std)[None], device=device,
+                           shifts=0, split=True, pool=pool)[0] * std + ref.mean()
+
+    sources = None
+    try:
+        sources = separate()
+    except RuntimeError:
+        if device != "cuda":
+            raise
+        # Retry the same recording on the CPU if a GPU operation fails or runs out of VRAM.
+        device = "cpu"
+        os.environ["RUSTYCAST_DEEP_DEVICE"] = "cpu"
+        model.cpu()
+    if sources is None:
+        torch.cuda.empty_cache()
+        sources = separate()
+    features = time.monotonic()
+    report("spectrogram", 66)
     stems = root / "demix" / "htdemucs" / "track"
     stems.mkdir(parents=True)
     for name, stem in zip(model.sources, sources):
         sf.write(stems / (name + ".wav"), stem.numpy().T, rate)
     voice = intervals(sources[model.sources.index("vocals")].numpy(), wave.numpy(), rate)
-    del sources, model
-    # All-In-One reuses the four local stems under this stable basename.
-    alias = root / "track.wav"
-    sf.write(alias, wave.numpy().T, rate)
-    del wave
-    result = allin1.analyze(alias, model="harmonix-fold0", device="cpu", multiprocess=False,
-                            demix_dir=root / "demix", spec_dir=root / "spec", keep_byproducts=True)
+    del sources, stem, wave, ref
+    # Use the same inference path as allin1.analyze without reloading the network,
+    # rechecking separated files or writing an additional copy of the full recording.
+    spec, = extract_spectrograms([stems], root / "spec", multiprocess=False)
+    report("structure", 72)
+    result = run_inference(path=path, spec_path=spec, model=structure, device="cpu",
+                           include_activations=False, include_embeddings=False)
     labels = {"intro": "intro", "verse": "verse", "chorus": "chorus", "bridge": "bridge",
               "outro": "outro", "break": "break", "solo": "instrumental", "inst": "instrumental"}
     sections = [{"time": float(s.start), "kind": labels[s.label]} for s in result.segments if s.label in labels]
-    return dict(sections=sections, vocals=voice, bars=list(map(float, result.downbeats)))
+    report("saving", 99)
+    end = time.monotonic()
+    benchmark = dict(seconds=end-start, separation=features-separation, structure=end-features,
+                     threads=THREADS, device=device, warm=warm)
+    return dict(sections=sections, vocals=voice, bars=list(map(float, result.downbeats)), benchmark=benchmark)
 
 
 if __name__ == "__main__":
@@ -110,8 +183,12 @@ if __name__ == "__main__":
         weights()
         if PREPARE:
             raise SystemExit(0)
+        if sys.argv[1:] == ["--serve"]:
+            for line in sys.stdin.buffer:
+                path, folder = map(Path, json.loads(line))
+                publish(folder / "result.json", analyze(path, folder))
+            raise SystemExit(0)
         if TEST:
-            # Exercise decoding and both models offline without reading the music library.
             probe = Path.cwd() / "probe.wav"
             t = np.arange(31 * 44100) / 44100
             sf.write(probe, np.sin(t * 2 * np.pi * 220) * (0.25 + 0.2 * np.cos(4 * np.pi * t)), 44100)

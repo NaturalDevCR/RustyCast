@@ -67,13 +67,13 @@ pub(super) fn interpreter(app: &App) -> Option<PathBuf> {
 pub(crate) fn launch(app: &Arc<App>, action: Action) -> ApiResult<()> {
     let mut state = lock(&app.deep);
     if action == Action::Clear {
-        app.store.remove_deep(None)?;
+        app.store.clear_deep_waiting(&state.ids())?;
         state.log("Queue cleared".into());
         drop(state);
         app.library_changed();
         return Ok(());
     }
-    if state.running.is_some() || state.stage.is_some() {
+    if !state.running.is_empty() || state.stage.is_some() {
         return Err(ApiError::conflict("deep analysis is already running"));
     }
     if action == Action::Test {
@@ -94,6 +94,8 @@ pub(crate) fn launch(app: &Arc<App>, action: Action) -> ApiResult<()> {
     {
         return Err(ApiError::conflict("not enough memory or disk for deep analysis"));
     }
+    state.idle.clear();
+    state.benchmark = None;
     let worker = app.clone();
     let threads = state.settings.threads();
     std::thread::Builder::new()
@@ -136,7 +138,13 @@ fn stage(app: &App, name: &'static str) {
 
 fn test(app: &App, python: &Path, threads: usize) -> WorkerResult<()> {
     stage(app, "testing");
-    let _: Deep = serde_json::from_slice(&execute(app, python, Task::Test, threads)?)?;
+    #[derive(Deserialize)]
+    struct Probe {
+        benchmark: Option<Benchmark>,
+    }
+    let data = execute(app, python, Task::Test, threads)?;
+    let _: Deep = serde_json::from_slice(&data)?;
+    lock(&app.deep).benchmark = serde_json::from_slice::<Probe>(&data)?.benchmark;
     Ok(())
 }
 

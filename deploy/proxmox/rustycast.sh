@@ -11,6 +11,7 @@
 #   RC_TYPE      lxc or vm                    RC_BRIDGE   network bridge, vmbr0
 #   RC_ID        number of the guest          RC_VLAN     VLAN tag, none
 #   RC_NAME      host name, rustycast         RC_IP       dhcp, or an address like 192.168.1.20/24
+#   RC_CPU       VM only, x86-64-v2-AES (default) or host
 #   RC_CORES     processor cores, 2           RC_GATEWAY  gateway, for a fixed address
 #   RC_MEMORY    MB, 512 (LXC) or 1024 (VM)   RC_DNS      DNS server, the one of Proxmox
 #   RC_DISK      GB, 16                       RC_FFMPEG   1 also installs FFmpeg for rare formats
@@ -116,6 +117,12 @@ validate() {
   elif pct status "$RC_ID" >/dev/null 2>&1 || qm status "$RC_ID" >/dev/null 2>&1; then
     fail "there already is a guest $RC_ID"
   fi
+  if [ "$RC_TYPE" = vm ] && [ -z "$RC_RESUME_VM" ]; then
+    case "$RC_CPU" in
+      x86-64-v2-AES|host) ;;
+      *) fail "RC_CPU must be x86-64-v2-AES or host" ;;
+    esac
+  fi
   number RC_CORES "$RC_CORES" 1
   number RC_MEMORY "$RC_MEMORY" 256
   number RC_DISK "$RC_DISK" 4
@@ -135,7 +142,7 @@ settings() {
   : "${RC_TYPE:=}" "${RC_ID:=}" "${RC_NAME:=rustycast}" "${RC_CORES:=2}" "${RC_MEMORY:=}" "${RC_DISK:=16}"
   : "${RC_STORAGE:=}" "${RC_TEMPLATES:=}" "${RC_BRIDGE:=vmbr0}" "${RC_VLAN:=}" "${RC_IP:=dhcp}"
   : "${RC_GATEWAY:=}" "${RC_DNS:=}" "${RC_FFMPEG:=}" "${RC_SSH_KEY:=}" "${RC_VERSION:=}"
-  : "${RC_ISO_STORAGE:=}" "${RC_RESUME_VM:=}"
+  : "${RC_CPU:=x86-64-v2-AES}" "${RC_ISO_STORAGE:=}" "${RC_RESUME_VM:=}"
   if [ -n "$RC_RESUME_VM" ]; then
     if [ "${RC_TYPE:-vm}" != vm ] || [ "${RC_ID:-$RC_RESUME_VM}" != "$RC_RESUME_VM" ]; then
       fail "RC_RESUME_VM conflicts with RC_TYPE or RC_ID"
@@ -162,6 +169,11 @@ settings() {
       ask RC_ID "Number of the guest"
       ask RC_NAME "Host name"
       ask RC_CORES "Processor cores"
+      if [ "$RC_TYPE" = vm ]; then
+        choose RC_CPU "CPU type for the new VM" \
+          x86-64-v2-AES "Compatible across different hosts (default)" \
+          host "Host features, use similar CPUs for live migration"
+      fi
       ask RC_MEMORY "Memory in MB"
       ask RC_BRIDGE "Network bridge"
       ask RC_VLAN "VLAN tag, empty for none"
@@ -198,7 +210,7 @@ Install Debian on a new ${RC_DISK} GB disk on $RC_STORAGE, address $RC_IP." 12 6
   if interactive; then
     whiptail --title "$TITLE" --yesno "Create this?
 
-$([ "$RC_TYPE" = lxc ] && echo Container || echo "Virtual machine") $RC_ID, $RC_NAME
+$([ "$RC_TYPE" = lxc ] && echo Container || echo "Virtual machine ($RC_CPU)") $RC_ID, $RC_NAME
 $RC_CORES cores, $RC_MEMORY MB of memory, $RC_DISK GB on $RC_STORAGE
 Network $RC_BRIDGE${RC_VLAN:+, VLAN $RC_VLAN}, address $RC_IP" 14 68 || exit 1
   fi
@@ -328,7 +340,7 @@ create_vm() {
     check_empty_vm
   else
     say "Creating virtual machine $RC_ID"
-    qm create "$RC_ID" --name "$RC_NAME" --ostype l26 --cores "$RC_CORES" --cpu x86-64-v2-AES \
+    qm create "$RC_ID" --name "$RC_NAME" --ostype l26 --cores "$RC_CORES" --cpu "$RC_CPU" \
       --memory "$RC_MEMORY" --net0 "$net" --scsihw virtio-scsi-single --agent enabled=1 --serial0 socket \
       --onboot 1 --tags rustycast
     CREATED=vm

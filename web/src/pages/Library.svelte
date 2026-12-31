@@ -86,9 +86,10 @@
     liked: ThumbsUp,
     disliked: ThumbsDown,
     trash: Trash2,
+    deep_running: AudioLines,
     deep_done: CircleCheck,
     deep_queued: ListClock,
-    deep_eligible: AudioLines,
+    deep_eligible: ScanSearch,
     deep_excluded: Ban,
   }
   type View = keyof typeof VIEWS
@@ -245,6 +246,7 @@
   })
   $effect(() => {
     void [view, sort, descending, live.libraryVersion, folder, filters]
+    if (view?.startsWith('deep_')) void activeIds
     const timer = setTimeout(load, search ? 120 : 0)
     return () => clearTimeout(timer)
   })
@@ -589,6 +591,8 @@
 
   const queuePath = '/api/v1/modules/deep/queue'
   const deep = new DeepWatch((signal) => (manager ? ok(api.GET(queuePath, { signal })) : null))
+  const activeJobs = $derived(new Map((deep.data?.jobs ?? []).map((job) => [job.id, job])))
+  const activeIds = $derived([...activeJobs.keys()].join(','))
   const wholeLibrary = $derived(live.can('admin') || live.account?.stations == null)
   let adding = $state(false)
   type Scope = { tracks: number[] } | { folder: string } | { all: true }
@@ -901,12 +905,13 @@
     <p class="hint num flex flex-wrap gap-x-3 gap-y-1" role="status">
       <strong>{t('deep.queue')}</strong>
       <span>{t('deep.pending', { n: deep.data.queued })}</span>
-      <DeepCurrent queue={deep.data} />
+
       {#if live.can('admin')}<a class="underline" href="/admin/modules">
           {t('admin.modules')}
         </a>{/if}
       {#if deep.error}<span class="text-bad">{errorText(deep.error)}</span>{/if}
     </p>
+    <DeepCurrent queue={deep.data} />
   {/if}
   <UploadList />
 
@@ -1100,7 +1105,7 @@
             {#each tracks ?? [] as track (track.id)}
               {const key = $derived(`t:${track.id}`)}
               {const playing = $derived(monitor.track?.id === track.id)}
-              {const running = $derived(deep.data?.running === track.id)}
+              {const running = $derived(activeJobs.get(track.id))}
               <tr
                 data-key={key}
                 class="group {chosen.has(key) ? 'bg-ink/8!' : ''}"
@@ -1123,9 +1128,12 @@
                           <span class="truncate font-medium">{track.title}</span>
                           {#if running}
                             <span class="tag shrink-0 gap-1 bg-accent-soft! text-accent!">
-                              <AudioLines size={13} class="motion-safe:animate-pulse" />{t(
-                                'deep.now',
-                              )}
+                              <AudioLines size={13} class="motion-safe:animate-pulse" /><span>
+                                {t('deep.now')}
+                              </span>
+                              <span class="num" title={t('deep.estimated')}>
+                                ≈{running.percent}%
+                              </span>
                             </span>
                           {:else if track.deep && track.deep !== 'eligible' && view !== 'trash'}
                             <span

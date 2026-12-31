@@ -2811,6 +2811,16 @@ export interface components {
              */
             watch?: number | null;
         };
+        Benchmark: {
+            device: string;
+            /** Format: double */
+            seconds: number;
+            /** Format: double */
+            separation: number;
+            /** Format: double */
+            structure: number;
+            threads: number;
+        };
         /** @description A site that is left alone for a while. */
         Blocked: {
             source: components["schemas"]["DownloadSource"];
@@ -3017,8 +3027,23 @@ export interface components {
              */
             min_seconds: number;
         };
+        DeepJob: {
+            device: string;
+            /** Format: int64 */
+            elapsed: number;
+            /** Format: int64 */
+            id: number;
+            /** Format: int32 */
+            percent: number;
+            phase: string;
+            /** Format: int64 */
+            remaining?: number | null;
+            threads: number;
+            track: components["schemas"]["DeepTrack"];
+        };
         DeepQueue: {
             current?: components["schemas"]["DeepTrack"] | null;
+            jobs: components["schemas"]["DeepJob"][];
             queued: number;
             ready: boolean;
             /** Format: int64 */
@@ -3035,6 +3060,9 @@ export interface components {
             /** Format: int32 */
             end_hour: number;
             exclusions?: components["schemas"]["DeepExclusions"] | null;
+            gpu?: boolean | null;
+            /** @description Zero chooses one job per four CPU threads, up to four. */
+            parallel?: number | null;
             paused: boolean;
             /** Format: int32 */
             start_hour: number;
@@ -3043,12 +3071,14 @@ export interface components {
         /** @enum {string} */
         DeepState: "done" | "queued" | "excluded" | "eligible";
         DeepStatus: {
+            benchmark?: components["schemas"]["Benchmark"] | null;
             cpus: number;
             current?: components["schemas"]["DeepTrack"] | null;
             /** Format: int64 */
             disk?: number | null;
             external: boolean;
             installed: boolean;
+            jobs: components["schemas"]["DeepJob"][];
             logs: string[];
             /** Format: int64 */
             memory?: number | null;
@@ -3061,6 +3091,7 @@ export interface components {
             /** Format: int64 */
             running?: number | null;
             settings: components["schemas"]["DeepSettings"];
+            slots: number;
             stage?: string | null;
             supported: boolean;
             version?: string | null;
@@ -6009,7 +6040,7 @@ export interface components {
             value?: number | null;
         };
         /** @enum {string} */
-        TrackFilter: "all" | "unassigned" | "problems" | "liked" | "disliked" | "deep_done" | "deep_queued" | "deep_eligible" | "deep_excluded" | "trash";
+        TrackFilter: "all" | "unassigned" | "problems" | "liked" | "disliked" | "deep_done" | "deep_running" | "deep_queued" | "deep_eligible" | "deep_excluded" | "trash";
         /** @description A list of tracks to do something with. */
         TrackIds: {
             tracks: number[];

@@ -145,7 +145,7 @@ pub(crate) fn state() -> String {
         ELSE 'eligible' END")
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct DeepTrack {
     pub title: String,
     pub artist: String,
@@ -174,19 +174,15 @@ impl Store {
     }
 
     /// Commit the new policy and trim waiting work together. The current job may finish.
-    pub fn save_deep_settings(
-        &self,
-        settings: &impl Serialize,
-        running: Option<i64>,
-    ) -> Result<()> {
+    pub fn save_deep_settings(&self, settings: &impl Serialize, running: &[i64]) -> Result<()> {
         self.write(|t| {
             t.execute("INSERT OR REPLACE INTO setting VALUES ('deep',?1)", [Json(settings)])?;
             t.execute(
                 &format!(
-                    "DELETE FROM deep_queue WHERE track IS NOT ?1
+                    "DELETE FROM deep_queue WHERE track NOT IN (SELECT value FROM json_each(?1))
                 AND EXISTS (SELECT 1 FROM track t WHERE t.id=deep_queue.track AND {EXCLUDED})"
                 ),
-                [running],
+                [Json(running)],
             )?;
             Ok(())
         })
