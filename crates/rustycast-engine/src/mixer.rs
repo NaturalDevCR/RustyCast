@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use rustycast_dsp::DspSettings;
 
-use crate::beats::{beat_match, earliest};
+#[cfg(test)]
+use crate::beat_match;
+use crate::beats::{RAMP, earliest, plan_beats};
 use crate::deck::Deck;
 use crate::transition::QUICK_START_SECS;
 use crate::{
@@ -36,6 +38,7 @@ pub enum EndReason {
 
 #[derive(Clone, Debug)]
 pub enum MixerEvent {
+    Beat(crate::BeatOutcome),
     Started {
         track: Arc<TrackRequest>,
     },
@@ -152,9 +155,15 @@ impl Mixing {
     }
 }
 
+struct Outgoing {
+    track: Arc<TrackRequest>,
+    steady: f64,
+    earliest_exit: f64,
+}
+
 enum LoaderRequest {
     /// Choose and open a track. It follows this one, whose speed is steady from a position on.
-    Next(Option<(Arc<TrackRequest>, f64)>, Instant, StartDelay),
+    Next(Option<Outgoing>, Instant, StartDelay),
     Dropped(TrackRequest),
     Failed(TrackRequest, String),
 }
@@ -237,6 +246,9 @@ impl Mixer {
 
     fn drop_prepared(&mut self) {
         if let Some(deck) = self.next.take() {
+            if let Some(p) = &mut self.current {
+                p.deck.cancel_exit();
+            }
             let _ = self.to_loader.send(LoaderRequest::Dropped(deck.track.clone()));
         }
         self.discard |= self.loading;
@@ -258,11 +270,19 @@ impl Mixer {
     }
 
     fn receive(&mut self) {
-        while let Ok(deck) = self.from_loader.try_recv() {
+        while let Ok(mut deck) = self.from_loader.try_recv() {
             self.loading = false;
             if std::mem::take(&mut self.discard) || self.paused {
                 let _ = self.to_loader.send(LoaderRequest::Dropped(deck.track.clone()));
             } else {
+                if let Some(plan) = deck.beat_match
+                    && plan.outgoing != 1.
+                    && (self.skip
+                        || !self.current.as_mut().is_some_and(|p| p.deck.schedule_exit(plan)))
+                {
+                    deck.beat_match = None;
+                    deck.outcome = Some(crate::BeatOutcome::Late);
+                }
                 self.next = Some(deck);
             }
         }
@@ -273,7 +293,23 @@ impl Mixer {
             return false;
         }
         let Some(playing) = &self.current else { return true };
-        let matched = || earliest(&playing.track, frames_to_secs(self.mixing.crossfade()));
+        let fade = frames_to_secs(self.mixing.crossfade());
+        let matched = || {
+            earliest(&playing.track, fade).map(|at| {
+                // The outgoing WSOLA runs on the decoder, ahead of the audio thread.
+                if fade > 0.
+                    && playing
+                        .track
+                        .beats
+                        .as_ref()
+                        .is_some_and(|b| b.mode != crate::BeatMode::Conservative)
+                {
+                    at - RAMP * 1.03 - fade - LOOKAHEAD_SECS
+                } else {
+                    at
+                }
+            })
+        };
         let mix_at = playing.track.mix_point();
         let mix_at = if self.mixing.beats() { matched().or(mix_at) } else { mix_at };
         let mix_soon = mix_at.is_some_and(|at| playing.deck.position() >= at - PRELOAD_SECS);
@@ -284,9 +320,7 @@ impl Mixer {
     /// `None` if it does not, or if it is too late.
     fn match_in(&self) -> Option<(u64, u64)> {
         let m = self.next.as_ref()?.beat_match?;
-        let wait = m.start - self.current.as_ref()?.deck.position();
-        // Half a frame is a matter of rounding.
-        (wait > -1e-5).then(|| (secs_to_frames(wait), secs_to_frames(m.secs)))
+        Some((self.current.as_ref()?.deck.until_mix(m)?, secs_to_frames(m.secs)))
     }
 
     /// Decides whether the prepared track starts now, and how long the overlap lasts.
@@ -344,7 +378,11 @@ impl Mixer {
         self.receive();
         if self.wants_next() {
             let playing = self.current.as_ref();
-            let before = playing.map(|p| (p.track.clone(), p.deck.steady_from()));
+            let before = playing.filter(|_| !self.skip).map(|p| Outgoing {
+                track: p.track.clone(),
+                steady: p.deck.steady_from(),
+                earliest_exit: p.deck.earliest_exit(),
+            });
             let delay = playing.filter(|_| !self.skip).map_or_else(StartDelay::default, |p| {
                 p.track.next_start(
                     p.deck.position(),
@@ -387,6 +425,15 @@ impl Mixer {
             if swap && let Some(current) = &mut self.current {
                 current.bass.swap(fade_out, true);
                 bass.swap(fade_out, false);
+            }
+            if reason == EndReason::Finished
+                && let Some(deck) = &self.next
+                && let Some(mut outcome) = deck.outcome
+            {
+                if deck.beat_match.is_some() && !matches!(self.match_in(), Some((0, _))) {
+                    outcome = crate::BeatOutcome::Late;
+                }
+                events.push(MixerEvent::Beat(outcome));
             }
             self.leave(fade_out, reason, events);
             let deck = self.next.take().expect("transition requires a prepared track");
@@ -476,12 +523,29 @@ fn load_tracks(
                     }
                 };
                 let overlap = frames_to_secs(mixing.crossfade());
-                let matched =
-                    before.as_ref().filter(|_| mixing.beats()).and_then(|(before, steady)| {
-                        beat_match(before, &track, overlap).filter(|m| m.start >= *steady)
+                let decision = before
+                    .as_ref()
+                    .filter(|prev| {
+                        mixing.beats() && overlap > 0. && prev.track.crossfade && track.crossfade
+                    })
+                    .map(|before| {
+                        let m = plan_beats(&before.track, &track, overlap)?;
+                        let late = if m.outgoing == 1. {
+                            m.start < before.steady
+                        } else {
+                            m.ramp_start()
+                                < before.steady.max(
+                                    before.earliest_exit + requested.elapsed().as_secs_f64() + 0.5,
+                                )
+                        };
+                        if late {
+                            return Err(crate::BeatOutcome::Late);
+                        }
+                        Ok(m)
                     });
-                match open(track, matched, overlap + LOOKAHEAD_SECS) {
-                    Ok(deck) => {
+                match open(track, decision.and_then(Result::ok), overlap + LOOKAHEAD_SECS) {
+                    Ok(mut deck) => {
+                        deck.outcome = decision.map(|d| d.map_or_else(|e| e, BeatMatch::outcome));
                         failures = 0;
                         if decks.send(deck).is_err() {
                             return;
@@ -916,6 +980,8 @@ mod tests {
             cue_out: Some(secs),
             mix_at: Some(secs - 0.3),
             beats: Some(Beats {
+                mode: crate::BeatMode::Conservative,
+                profiles: Default::default(),
                 phrases: vec![],
                 grid: Grid::steady(bpm as f32, 0.25),
                 bars: true,
@@ -939,6 +1005,88 @@ mod tests {
                 }
             }
             found
+        }
+    }
+
+    #[test]
+    fn smart_preserves_the_samples_of_an_existing_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = clicks(dir.path(), "a.wav", 120., 0.5, 45.);
+        let b = clicks(dir.path(), "b.wav", 124., 0.4, 50.);
+        let render = |mode| {
+            let mut tracks = vec![a.clone(), b.clone()];
+            for t in &mut tracks {
+                t.beats.as_mut().unwrap().mode = mode;
+            }
+            let mut rig = Rig::new(tracks, 8.);
+            rig.run(74.);
+            assert!(
+                rig.events
+                    .iter()
+                    .any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::Aligned)))
+            );
+            let from = secs_to_frames(rig.onset()) as usize * 2;
+            rig.audio[from..from + 70 * 96000].to_vec()
+        };
+        let previous = render(crate::BeatMode::Conservative);
+        let smart = render(crate::BeatMode::Smart);
+        assert!(previous == smart);
+    }
+
+    #[test]
+    fn late_exit_keeps_both_decks_at_normal_speed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = clicks(dir.path(), "a.wav", 120., 0.5, 32.);
+        let mut b = clicks(dir.path(), "b.wav", 132., 0.4, 65.);
+        for t in [&mut a, &mut b] {
+            t.beats.as_mut().unwrap().mode = crate::BeatMode::Smart;
+        }
+        let mut rig = Rig::new(vec![a, b], 8.);
+        rig.run(34.);
+        assert!(
+            rig.events.iter().any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::Late)))
+        );
+        assert!(rig.mixer.current.as_ref().unwrap().deck.beat_match.is_none());
+        assert!((rig.started()[1].1 - rig.onset() - 31.7).abs() < 0.03);
+    }
+
+    #[test]
+    fn shared_tempo_aligns_the_rendered_clicks_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        for bpm in [132., 110.] {
+            let mut a = clicks(dir.path(), "a.wav", 120., 0.5, 65.);
+            let mut b = clicks(dir.path(), "b.wav", bpm, 0.4, 65.);
+            for t in [&mut a, &mut b] {
+                t.beats.as_mut().unwrap().mode = crate::BeatMode::Smart;
+            }
+            let m = beat_match(&a, &b, 8.).unwrap();
+            let mut rig = Rig::new(vec![a, b], 8.);
+            rig.run(94.);
+            let onset = rig.onset();
+            let mix = onset + m.ramp_start() + RAMP;
+            assert!((rig.started()[1].1 - mix).abs() < 0.021);
+            assert!(
+                rig.events
+                    .iter()
+                    .any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::SharedTempo)))
+            );
+            let clicks = rig.clicks();
+            let period = 0.5 / m.outgoing;
+            let first = mix + 0.25 / m.speed;
+            let errors: Vec<_> = clicks
+                .iter()
+                .filter(|&&t| t > mix && t < mix + m.secs)
+                .map(|t| {
+                    let k = (t - first) / period;
+                    (k - k.round()).abs() * period
+                })
+                .collect();
+            assert!(errors.len() >= 14 && errors.iter().all(|&e| e < 0.010), "{bpm}: {errors:?}");
+            let last: Vec<_> = clicks.iter().filter(|&&t| t > mix + 30.).collect();
+            assert!(
+                ((last[last.len() - 1] - last[0]) / (last.len() - 1) as f64 - 60. / bpm).abs()
+                    < 0.0001
+            );
         }
     }
 
@@ -1013,6 +1161,8 @@ mod tests {
             cue_out: Some(found.cue_out),
             mix_at: Some(found.mix_at),
             beats: Some(Beats {
+                mode: crate::BeatMode::Conservative,
+                profiles: Default::default(),
                 phrases: vec![],
                 grid: found.rhythm.grid,
                 bars: found.rhythm.bar_confidence > 0.0,

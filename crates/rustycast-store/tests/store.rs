@@ -1257,6 +1257,10 @@ fn stations_from_before_do_not_care_about_the_tempo() {
     let settings: StationSettings = serde_json::from_str("{}").unwrap();
     assert_eq!(settings.harmonic, Harmonic { enabled: false, tempo_percent: 6.0 });
     assert!(!settings.beat_match);
+    let old: StationSettings =
+        serde_json::from_str(r#"{"beat_match":true,"auto_dj":{"lookahead":2}}"#).unwrap();
+    assert_eq!(old.auto_dj.beat_mode, rustycast_cues::BeatMode::Smart);
+    assert!(old.beat_match);
 }
 
 fn rules(json: &str) -> Vec<TrackRule> {

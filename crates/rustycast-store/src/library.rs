@@ -224,7 +224,7 @@ pub(crate) fn mix_columns(with_structure: bool) -> String {
         "NULL"
     };
     format!(
-        "{BPM} AS mix_bpm, {KEY} AS mix_key,
+        "t.id AS mix_track, {BPM} AS mix_bpm, {KEY} AS mix_key,
          t.energy, t.auto_energy, t.auto_energy_start, t.auto_energy_end,
          t.album, t.genre, t.bpm, t.tag_bpm, t.auto_bpm, t.bpm_confidence,
          coalesce(t.mix_at,t.auto_mix_at) - coalesce(t.cue_in,t.auto_cue_in,0.0) AS mix_point,
@@ -282,6 +282,7 @@ fn mix_and_entries(r: &Row) -> rusqlite::Result<(Mix, Arc<[Section]>)> {
     let tempo = tempo(r)?;
     Ok((
         Mix {
+            track: r.get("mix_track")?,
             dry_end,
             fading_end,
             beat_start: reliable_tempo(&tempo)
@@ -1287,16 +1288,41 @@ impl Store {
             let row = c
                 .prepare_cached(sql)?
                 .query_row([track.id], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, f32>(1)?)));
-            Ok(row.optional()?.and_then(|(bytes, confidence)| {
-                let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                let anchors = bytes
-                    .chunks_exact(8)
-                    .map(|b| Anchor { time: number(&b[..4]), bpm: number(&b[4..]) })
-                    .collect::<Vec<_>>();
-                let valid = |a: &Anchor| a.time.is_finite() && (20.0..=400.0).contains(&a.bpm);
-                (!anchors.is_empty() && anchors.iter().all(valid))
-                    .then(|| TrackBeats { grid: Grid::new(anchors), bars: confidence > 0.0 })
-            }))
+            Ok(row.optional()?.and_then(|(bytes, confidence)| decode_beats(&bytes, confidence)))
+        })
+    }
+
+    /// Load only the requested reliable tracks once, even across shared playlists.
+    pub fn beat_library(&self, ids: &[i64]) -> Result<HashMap<i64, BeatData>> {
+        self.read(|c| {
+            let mut statement = c.prepare_cached(
+                "SELECT t.id, r.grid, r.bar_confidence, coalesce(t.cue_out,t.auto_cue_out),
+                        t.mix_at, coalesce(t.mix_at,t.auto_mix_at), coalesce(s.edited,s.data)
+                 FROM json_each(?1) ids JOIN track t ON t.id=ids.value
+                 JOIN track_rhythm r ON r.track=t.id
+                 LEFT JOIN track_structure s ON s.track=t.id AND t.analysis='done'",
+            )?;
+            let mut data = HashMap::new();
+            let mut rows = statement.query([Json(ids)])?;
+            while let Some(r) = rows.next()? {
+                let Some(beats) = decode_beats(&r.get::<_, Vec<u8>>(1)?, r.get(2)?) else {
+                    continue;
+                };
+                let structure =
+                    r.get::<_, Option<Json<Structure>>>(6)?.map(|s| s.0).unwrap_or_default();
+                data.insert(
+                    r.get(0)?,
+                    BeatData {
+                        beats,
+                        end: r.get(3)?,
+                        manual: r.get(4)?,
+                        mix_at: r.get(5)?,
+                        profiles: structure.profiles.into(),
+                        phrases: structure.phrases,
+                    },
+                );
+            }
+            Ok(data)
         })
     }
 
@@ -1417,4 +1443,25 @@ impl Store {
             )?)
         })
     }
+}
+
+#[derive(Debug)]
+pub struct BeatData {
+    pub beats: TrackBeats,
+    pub end: Option<f64>,
+    pub manual: Option<f64>,
+    pub mix_at: Option<f64>,
+    pub profiles: Arc<[rustycast_cues::Profile]>,
+    pub phrases: Vec<f32>,
+}
+
+fn decode_beats(bytes: &[u8], confidence: f32) -> Option<TrackBeats> {
+    let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let anchors = bytes
+        .chunks_exact(8)
+        .map(|b| Anchor { time: number(&b[..4]), bpm: number(&b[4..]) })
+        .collect::<Vec<_>>();
+    let valid = |a: &Anchor| a.time.is_finite() && (20.0..=400.0).contains(&a.bpm);
+    (!anchors.is_empty() && anchors.iter().all(valid))
+        .then(|| TrackBeats { grid: Grid::new(anchors), bars: confidence > 0.0 })
 }

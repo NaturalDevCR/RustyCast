@@ -2740,6 +2740,8 @@ export interface components {
             align_hour: boolean;
             /** @default false */
             bass_swap: boolean;
+            /** @default smart */
+            beat_mode: components["schemas"]["BeatMode"];
             /**
              * Format: int64
              * @default null
@@ -2811,6 +2813,10 @@ export interface components {
              */
             watch?: number | null;
         };
+        /** @enum {string} */
+        BeatMode: "conservative" | "smart" | "dj";
+        /** @enum {string} */
+        BeatOutcome: "aligned" | "shared_tempo" | "grid" | "key" | "energy" | "tempo" | "timing" | "vocals" | "ending" | "late";
         Benchmark: {
             device: string;
             /** Format: double */
@@ -5686,6 +5692,7 @@ export interface components {
              * @default {
              *       "align_hour": false,
              *       "bass_swap": false,
+             *       "beat_mode": "smart",
              *       "emergency_playlist": null,
              *       "energy": [],
              *       "entry": {
@@ -5791,6 +5798,10 @@ export interface components {
             timezone: string;
         };
         StationStatus: {
+            /** @description Live song transitions since station startup, excluding skips and jingles. */
+            beat_stats: {
+                [key: string]: number;
+            };
             /** @description Silent because of its closing hours. */
             closed: boolean;
             description: string;
@@ -6216,6 +6227,8 @@ export interface components {
             from_track: number;
             kind: components["schemas"]["TransitionKind"];
             /** Format: double */
+            outgoing_speed: number;
+            /** Format: double */
             overlap: number;
             /** Format: double */
             speed: number;
@@ -6237,6 +6250,7 @@ export interface components {
             at: number;
             /** @description Its beats are going to match those of the song before. */
             beat_match: boolean;
+            beat_outcome?: components["schemas"]["BeatOutcome"] | null;
             /** Format: double */
             bpm?: number | null;
             /**

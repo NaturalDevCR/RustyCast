@@ -46,7 +46,14 @@ impl Glide {
     }
 }
 
+/// Source time during a linear ramp from normal playback, then a steady exit.
+pub(crate) fn exit_source(t: f64, speed: f64) -> f64 {
+    let ramp = t.clamp(0., crate::beats::RAMP);
+    t + (speed - 1.) * (ramp * ramp / (2. * crate::beats::RAMP) + (t - ramp).max(0.))
+}
+
 pub(crate) struct Stretch {
+    exit: bool,
     glide: Glide,
     /// Rising half of the window. Together with the falling half it is always 1.
     rise: Vec<f32>,
@@ -65,6 +72,7 @@ impl Stretch {
         let rise =
             (0..HOP).map(|i| (0.5 - 0.5 * (PI * (i as f64 + 0.5) / HOP as f64).cos()) as f32);
         Self {
+            exit: false,
             glide,
             rise: rise.collect(),
             input: VecDeque::new(),
@@ -73,6 +81,12 @@ impl Stretch {
             piece: 0,
             done: false,
         }
+    }
+
+    pub fn outgoing(speed: f64) -> Self {
+        let mut s = Self::new(Glide { speed, hold: f64::INFINITY, back: 0. });
+        s.exit = true;
+        s
     }
 
     pub fn push(&mut self, audio: &[f32], out: &mut Vec<f32>) {
@@ -94,7 +108,13 @@ impl Stretch {
     /// both of its ends small.
     fn ideal(&self, piece: usize) -> usize {
         let middle = ((piece + 1) * HOP) as f64;
-        if piece == 0 { 0 } else { (self.glide.source(middle / RATE) * RATE) as usize - HOP }
+        if piece == 0 {
+            return 0;
+        }
+        let t = middle / RATE;
+        let source =
+            if self.exit { exit_source(t, self.glide.speed) } else { self.glide.source(t) };
+        (source * RATE) as usize - HOP
     }
 
     fn run(&mut self, out: &mut Vec<f32>) {

@@ -113,10 +113,20 @@ fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
         }
     }
     if consider_matching(r, a, b) {
-        if beat_pair(a, b, r.crossfade) {
+        let fits = a.reliable_beats
+            && b.reliable_beats
+            && r.beat_planner
+                .as_ref()
+                .and_then(|planner| planner.fits(a, b))
+                .unwrap_or_else(|| beat_pair(a, b, r.crossfade));
+        if fits {
             reason = Reason::Beats;
         } else {
-            score += 35;
+            score += match r.dj.beat_mode {
+                rustycast_cues::BeatMode::Conservative => 35,
+                rustycast_cues::BeatMode::Smart => 55,
+                rustycast_cues::BeatMode::Dj => 120,
+            };
         }
     }
     if let Some(goal) = energy {
@@ -131,6 +141,7 @@ fn cost(r: &Rules, a: Mix, b: Mix, energy: Option<f32>) -> (u32, Reason) {
 #[derive(Clone, Copy, Default)]
 struct Path {
     indices: [usize; MAX_DEPTH],
+    previous: Mix,
     starts: [f32; MAX_DEPTH],
     elapsed: f32,
     cost: u32,
@@ -183,9 +194,13 @@ pub(crate) fn shortlist(
         return (pool, Reason::Rotation);
     }
     let first = |i: usize| cost(r, last, crate::entry::choose(r, last, &p.tracks[i]).mix, energy);
-    let best = pool.iter().map(|&i| first(i).0).min().unwrap_or_default();
+    let mut scores = vec![0; p.tracks.len()];
+    for &i in &pool {
+        scores[i] = first(i).0;
+    }
+    let best = pool.iter().map(|&i| scores[i]).min().unwrap_or_default();
     // Keep every equally good first choice for weighted draws if there is no better sequence.
-    let mut choices: Vec<_> = pool.iter().copied().filter(|&i| first(i).0 == best).collect();
+    let mut choices: Vec<_> = pool.iter().copied().filter(|&i| scores[i] == best).collect();
     let mut reason = first(choices[0]).1;
     if depth == 1 && deadline.is_none() {
         return (choices, reason);
@@ -200,11 +215,7 @@ pub(crate) fn shortlist(
     for step in 0..depth {
         let mut paths = Vec::new();
         for path in &beam {
-            let previous = if step == 0 {
-                last
-            } else {
-                Mix { continuous: true, ..p.tracks[path.indices[step - 1]].mix }
-            };
+            let previous = if step == 0 { last } else { Mix { continuous: true, ..path.previous } };
             let at = now + SignedDuration::from_millis((path.elapsed * 1000.0) as i64);
             let goal = target(r, at);
             let candidates = if step == 0 { &pool[..] } else { &pool[..pool.len().min(SAMPLE)] };
@@ -212,7 +223,8 @@ pub(crate) fn shortlist(
                 let c = &p.tracks[idx];
                 let start = crate::entry::choose(r, previous, c);
                 let seconds = c.seconds - start.skip;
-                let change = cost(r, previous, start.mix, goal).0;
+                let change =
+                    if step == 0 { scores[idx] } else { cost(r, previous, start.mix, goal).0 };
                 if step == 0 && deadline.is_none() && change > best {
                     continue;
                 }
@@ -221,6 +233,7 @@ pub(crate) fn shortlist(
                 }
                 let mut next = *path;
                 next.indices[step] = idx;
+                next.previous = if r.beat_planner.is_some() { start.mix } else { c.mix };
                 next.starts[step] = path.elapsed;
                 next.cost += change;
                 next.elapsed += span(seconds, start.mix, r);

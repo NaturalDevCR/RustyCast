@@ -232,24 +232,27 @@ The song on air shows its tempo, key and energy below its title. So does **Up ne
 
 With **Swap bass during crossfades**, the bass of the first song gives way to the second around the middle of the overlap. This is optional and works independently of beat matching. It leaves skips, jingles, clean handoffs, direct downbeat entries and fades under 0.2 seconds alone.
 
-When **Match beats** is on, the auto-DJ prefers pairs with reliable beats, compatible keys and a tempo difference within 6%, allowing half and double tempo. The mixer checks the actual beat grids before playing the pair.
+Turn on **Match beats** in **Auto-DJ and playback** to align the beats of overlapping songs without changing their pitch. This switch is independent of **Mix by tempo, key and energy** and stays off until you enable it. Updating keeps the station’s existing switch setting. Try an 8-second crossfade as a starting point.
 
-Turn on **Match beats** in the same place, and songs that fit together are mixed like a DJ does. The new song comes in at the speed of the one before, beat on beat. After the mix it returns to its own speed within 20 seconds. Its pitch stays the same all the time. It is off at first, and it also works without **Mix by tempo, key and energy**, for example for a playlist in a fixed order.
+**Beat matching mode** controls how the station finds a transition. It is independent of the start mode that chooses the incoming cue.
 
-Beats are matched if all of this is true:
+| Mode | How it works |
+| --- | --- |
+| Conservative | Uses the original mix point search. Only the incoming song changes speed. The keys must be compatible. |
+| Smart (default) | Keeps the original match whenever it works. Otherwise tries other bars, shorter overlaps and a shared tempo. Allows different keys when the overlapping audio has strong evidence of percussion. |
+| DJ | Uses the same audio safeguards as Smart and gives beat alignment more weight in the Auto-DJ’s song selection. |
 
-- Both songs have a tempo without a question mark. If you corrected it, or the file has one in its tags, it must agree with the beats that were found, or be half or twice as fast.
-- Their keys mix well.
-- The new song begins about as energetic as the other one ends, with up to 2 points of difference.
-- The new song changes its speed by 6 % at most. Half and twice the tempo fit, too.
-- The tempo of both is steady during the mix.
-- The crossfade lasts at least one bar, about 2 seconds. 8 seconds or more sound best.
+In Smart and DJ modes, the Auto-DJ checks the actual beat grids for analyzed playlist candidates, including possible continuations. This can favour a song that connects two tempos. Fixed-order lists, requests and songs queued by hand keep their order. The audio engine checks the final pair again before playback.
 
-Smart transitions can also decline a beat match to protect a sharp ending, preserve a strong downbeat or prevent a vocal clash. Jingles and skips follow their own timing.
+For example, going from 120 to 132 BPM would require slowing the new song by more than 6%. With enough preparation time, the outgoing song gradually speeds up over 20 seconds and the new one slows down to meet it at about 126 BPM. Both hold that tempo through the overlap. The new song returns to its own tempo over the next 20 seconds. Neither song changes speed by more than 6%. A pair that already worked keeps its original timing and speed changes.
 
-- The speed match lasts for the crossfade rounded to whole beats. The volume ramps can finish sooner to protect the first line. If the bars of both songs are clear, they begin together.
-- It *ends* near the automatic mix point, so that both songs are still at full level. If you set a mix point by hand, the mix *begins* near it.
-- **Up next** has a sign next to songs that are going to come in with matched beats.
+- Both songs need reliable beat grids and known keys. Corrected or tagged tempos must agree with detected beats, allowing half or double tempo.
+- When energy is known, the opening and ending must be within two energy points. Clean endings, direct downbeats and voice protection in adaptive start modes still take priority.
+- The engine rounds the crossfade to whole beats. It needs at least four beats and checks that corresponding beats stay within 25 ms. Smart and DJ can retry with shorter lengths of 32, 16, 8 or 4 beats. A manual mix point marks the start of a blend. An automatic point marks its end.
+- For conflicting keys, the engine checks two-second profiles across both passages. At least one side must have strong rhythmic attacks, bass pulses and low spectral density. Both need very little voice activity. If only one sounds percussive, the overlap is limited to about four seconds. These are estimates. Missing profiles keep the stricter key rule.
+- If the engine cannot prepare a safe match, it uses the normal transition. Skips and jingles follow their own timing.
+
+**Up next** shows the expected transition and the reason when the beats cannot align. **Shared tempo** means both songs change speed. Expand **Beats aligned** above the list after the first transition to see the counts and percentages since startup. The totals include only live song transitions with matching enabled and a positive crossfade. Skips, jingles and previews do not count. The browser preview approximates the overlap at the planned speeds and omits the full ramps.
 
 ## Folders for single stations
 

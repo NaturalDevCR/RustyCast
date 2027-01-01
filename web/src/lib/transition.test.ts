@@ -23,6 +23,7 @@ test('an on-beat start uses its actual fade time and leaves the bass intact', ()
     fade_out: 0.35,
     overlap: 4,
     speed: 1,
+    outgoing_speed: 1,
     bass_swap: false,
     from_track: 3,
     from_time: 10,
@@ -41,6 +42,9 @@ test('an on-beat start uses its actual fade time and leaves the bass intact', ()
   expect(outgoing.gain[64]).toBeCloseTo(0)
   const blend = { ...mix, kind: 'blend' as const, fade_in: 4, fade_out: 4, bass_swap: true }
   expect(transitionText(blend, true, translate)).toContain('4 s')
+  expect(transitionText({ ...blend, outgoing_speed: 1.05 }, true, translate)).toContain(
+    'Shared tempo',
+  )
   expect(curves(blend, true, 1).bass?.[0]).toBe(-1)
   expect(curves(blend, false, 1).bass?.[64]).toBe(-1)
   expect(curves(blend, true, 1).gain[32]).toBeCloseTo(Math.SQRT1_2, 4)

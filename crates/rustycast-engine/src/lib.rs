@@ -13,10 +13,11 @@ mod stretch;
 mod transition;
 pub use transition::{SmartMix, Transition, TransitionKind};
 
-pub use beats::{BeatMatch, Beats, beat_match};
+pub use beats::{BeatMatch, BeatOutcome, Beats, beat_match, plan_beats};
 pub use hls::HlsSegmenter;
 pub use hub::{Hub, Packet, Subscription};
 pub use mixer::{EndReason, MixerEvent};
+pub use rustycast_cues::BeatMode;
 pub use source::{FolderSource, StartDelay, TrackRequest, TrackSource};
 pub use station::{
     Format, NowPlaying, OutputConfig, Station, StationConfig, StationEvent, StationState,
