@@ -12,6 +12,8 @@ pub(crate) struct DeepSettings {
     /// Zero chooses one job per four CPU threads, up to four.
     parallel: Option<usize>,
     gpu: Option<bool>,
+    separator: Option<Separator>,
+    stems: Option<bool>,
     start_hour: u8,
     end_hour: u8,
     paused: bool,
@@ -29,6 +31,8 @@ impl Default for DeepSettings {
             threads: cpus().min(2),
             parallel: Some(0),
             gpu: Some(false),
+            separator: Some(Separator::Demucs),
+            stems: Some(false),
             start_hour: 0,
             end_hour: 0,
             paused: false,
@@ -50,9 +54,18 @@ impl DeepSettings {
     pub(super) fn gpu(&self) -> bool {
         external().is_some() && self.gpu.unwrap_or(false)
     }
+    pub(super) fn reset_separator(&mut self) {
+        self.separator = Some(Separator::Demucs);
+    }
+    pub(super) fn separator(&self) -> Separator {
+        self.separator.unwrap_or_default()
+    }
+    pub(super) fn stems(&self) -> bool {
+        self.stems.unwrap_or(false)
+    }
     fn slots(&self) -> usize {
         let threads = self.threads();
-        if self.gpu() {
+        if self.gpu() || self.separator() == Separator::Small {
             return 1;
         }
         match self.parallel.unwrap_or(0) {
@@ -84,6 +97,7 @@ pub(crate) struct DeepJob {
 pub(crate) struct DeepStatus {
     supported: bool,
     installed: bool,
+    small_installed: bool,
     external: bool,
     ready: bool,
     memory: Option<u64>,
@@ -111,6 +125,7 @@ pub(crate) fn status(app: &App) -> ApiResult<DeepStatus> {
     let jobs = state.jobs(app, None)?;
     Ok(DeepStatus {
         supported: install::supported(),
+        small_installed: install::small_ready(app),
         installed: external || version.is_some(),
         external,
         ready: state.ready(app),
@@ -144,6 +159,16 @@ pub(crate) fn configure(app: &App, mut settings: DeepSettings) -> ApiResult<()> 
     let mut state = lock(&app.deep);
     settings.parallel = settings.parallel.or(state.settings.parallel);
     settings.gpu = settings.gpu.or(state.settings.gpu);
+    settings.separator = settings.separator.or(state.settings.separator);
+    settings.stems = settings.stems.or(state.settings.stems);
+    if settings.separator() != state.settings.separator() {
+        if state.stage.is_some() || !state.running.is_empty() {
+            return Err(ApiError::conflict("deep analysis is already running"));
+        }
+        if settings.separator() == Separator::Small && !install::small_ready(app) {
+            return Err(ApiError::conflict("install Stem Fission Small first"));
+        }
+    }
     // Older panels send all their settings on pause, without exclusions.
     if settings.exclusions.is_none() {
         settings.exclusions.clone_from(&state.settings.exclusions);
@@ -155,6 +180,10 @@ pub(crate) fn configure(app: &App, mut settings: DeepSettings) -> ApiResult<()> 
         app.store.set_setting("deep", &settings)?;
     } else {
         app.store.save_deep_settings(&settings, &state.ids())?;
+    }
+    if settings.separator() != state.settings.separator() {
+        state.benchmark = None;
+        state.idle.clear();
     }
     if settings.per_job() != state.settings.per_job()
         || settings.gpu() != state.settings.gpu()
@@ -175,7 +204,7 @@ pub(crate) fn enqueue(app: &App, tracks: Option<&[i64]>, folder: Option<&str>) -
     if !state.ready(app) {
         return Err(ApiError::conflict("deep analysis is not configured"));
     }
-    let added = app.store.queue_deep(tracks, folder, &state.ids())?;
+    let added = app.store.queue_deep(tracks, folder, &state.ids(), true)?;
     drop(state);
     if added > 0 {
         app.deep_signal.notify();
@@ -187,7 +216,7 @@ pub(crate) fn enqueue(app: &App, tracks: Option<&[i64]>, folder: Option<&str>) -
 pub(crate) fn automatic(app: &App, id: i64) {
     let state = lock(&app.deep);
     if state.settings.enabled && state.settings.automatic && python(app).is_some() {
-        match app.store.queue_deep(Some(&[id]), None, &state.ids()) {
+        match app.store.queue_deep(Some(&[id]), None, &state.ids(), false) {
             Err(e) => tracing::warn!("queuing deep analysis: {e}"),
             Ok(n) if n > 0 => app.deep_signal.notify(),
             _ => {}
@@ -245,13 +274,14 @@ impl Status {
         } else if !self.settings.allows(jiff::ZonedDateTime::now().hour() as u8) {
             Some("schedule")
         } else {
-            resource_limit(app)
+            resource_limit(app, self.settings.separator())
         }
     }
 }
 
-pub(super) fn resource_limit(app: &App) -> Option<&'static str> {
-    if app.config.memory.available().is_some_and(|n| n < 3 << 30) {
+pub(super) fn resource_limit(app: &App, separator: Separator) -> Option<&'static str> {
+    let gib = if separator == Separator::Small { 6 } else { 3 };
+    if app.config.memory.available().is_some_and(|n| n < gib << 30) {
         Some("memory")
     } else if super::super::free_space(&app.config.data_dir).is_some_and(|n| n < 1 << 30) {
         Some("disk")
@@ -277,7 +307,7 @@ fn tick(app: &Arc<App>) -> ApiResult<()> {
                 app.deep_signal.notify();
                 return Ok(());
             }
-            Err(_) if resource_limit(app).is_some() => return Ok(()),
+            Err(_) if resource_limit(app, state.settings.separator()).is_some() => return Ok(()),
             Err(e) => state.log(format!("#{id}: {}", e.message)),
         }
     }

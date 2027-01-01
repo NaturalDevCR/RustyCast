@@ -15,12 +15,12 @@ use crate::beats::{RAMP, earliest, plan_beats};
 use crate::deck::Deck;
 use crate::transition::QUICK_START_SECS;
 use crate::{
-    BLOCK_SAMPLES, BeatMatch, StartDelay, TrackRequest, TrackSource, frames_to_secs, lock,
-    secs_to_frames,
+    BLOCK_FRAMES, BLOCK_SAMPLES, BeatMatch, StartDelay, TrackRequest, TrackSource, frames_to_secs,
+    lock, secs_to_frames,
 };
 
 /// Audio kept in memory on top of the crossfade.
-const LOOKAHEAD_SECS: f64 = 4.0;
+pub(crate) const LOOKAHEAD_SECS: f64 = 4.0;
 /// How early the next track is prepared when the current one has a mix point.
 const PRELOAD_SECS: f64 = 5.0;
 const SKIP_FADE_SECS: f64 = 0.8;
@@ -28,6 +28,8 @@ const STOP_FADE_SECS: f64 = 3.0;
 /// A track that delivers nothing for this long is given up.
 const STARVED_SECS: f64 = 5.0;
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// A preview has its own limit, and nobody else waits for it.
+const PREVIEW_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -52,6 +54,14 @@ pub enum MixerEvent {
     },
     /// Nothing is playing any more and nothing is ready.
     Silence,
+}
+
+struct Change {
+    fade_out: u64,
+    fade_in: u64,
+    reason: EndReason,
+    swap: bool,
+    stems: Option<(u64, Option<f64>)>,
 }
 
 struct Playing {
@@ -146,6 +156,9 @@ pub(crate) struct Mixing {
     /// Whether to match beats.
     pub beats: AtomicBool,
     pub bass_swap: AtomicBool,
+    /// Whether decoding may begin near a late cue point instead of at the start of the file.
+    /// Previews need that for long recordings. On air there is time, and nothing to gain.
+    pub jump: bool,
 }
 
 impl Mixing {
@@ -183,6 +196,10 @@ pub(crate) struct Mixer {
     /// Leave the current track as soon as the next one is ready.
     skip: bool,
     paused: bool,
+    /// Begin the first track without a fade, because it goes on from where it was.
+    seamless: bool,
+    /// Tells the loader that nobody waits any more.
+    gone: Arc<AtomicBool>,
     starved: u64,
     silent: bool,
     to_loader: Sender<LoaderRequest>,
@@ -195,9 +212,11 @@ impl Mixer {
         let (to_loader, requests) = channel();
         let (sender, from_loader) = channel();
         let shared = mixing.clone();
+        let gone = Arc::new(AtomicBool::new(false));
+        let stop = gone.clone();
         thread::Builder::new()
             .name("rc-loader".into())
-            .spawn(move || load_tracks(&source, &shared, &requests, &sender))
+            .spawn(move || load_tracks(&source, &shared, &requests, &sender, &stop))
             .expect("the system can start threads");
         Self {
             current: None,
@@ -208,12 +227,54 @@ impl Mixer {
             discard: false,
             skip: false,
             paused: false,
+            seamless: false,
+            gone,
             starved: 0,
             silent: false,
             to_loader,
             from_loader,
             scratch: vec![0.0; BLOCK_SAMPLES],
         }
+    }
+
+    /// For rendering faster than real time: the first track goes on without a fade.
+    pub fn offline(mut self) -> Self {
+        self.seamless = true;
+        self
+    }
+
+    /// Whether the helper threads are as far ahead as they always are in real time. Without this,
+    /// the result of fast rendering would depend on luck. `exhausted` means that the source has
+    /// nothing more to give.
+    pub fn settled(&mut self, exhausted: bool) -> bool {
+        self.receive();
+        let full = self.mixing.crossfade() + secs_to_frames(LOOKAHEAD_SECS);
+        let short = |deck: &Deck, frames| deck.buffered() < frames && deck.remaining().is_none();
+        (exhausted || !self.loading)
+            && !self.current.as_ref().is_some_and(|p| short(&p.deck, full))
+            && !self.leaving.iter().any(|l| short(&l.playing.deck, BLOCK_FRAMES as u64))
+    }
+
+    /// The request and the position on air, and whether nothing else is heard.
+    pub fn on_air(&self) -> Option<(i64, f64, bool)> {
+        let p = self.current.as_ref()?;
+        let position = p.deck.position();
+        let steady =
+            self.leaving.is_empty() && p.fade_in.done() && position >= p.deck.steady_from();
+        Some((p.track.id, position, steady))
+    }
+
+    /// Frames until both fades of the latest change are over, and whether the vocals and the bass
+    /// of the old track are taken out separately.
+    pub fn handover(&self) -> (u64, (bool, bool)) {
+        let fade_in = self.current.as_ref().map_or(0, |p| p.fade_in.length);
+        self.leaving.last().map_or((fade_in, (false, false)), |l| {
+            (fade_in.max(l.fade.length), l.playing.deck.stems())
+        })
+    }
+
+    pub fn is_silent(&self) -> bool {
+        self.current.is_none() && self.leaving.is_empty()
     }
 
     pub fn current(&self) -> Option<(&Arc<TrackRequest>, f64)> {
@@ -321,36 +382,45 @@ impl Mixer {
     }
 
     /// Decides whether the prepared track starts now, and how long the overlap lasts.
-    fn transition(&self) -> Option<(u64, u64, EndReason, bool)> {
+    fn transition(&self) -> Option<Change> {
         let next = self.next.as_ref()?;
         let quick = secs_to_frames(QUICK_START_SECS);
+        let cut = |fade_out, reason| {
+            Some(Change { fade_out, fade_in: quick, reason, swap: false, stems: None })
+        };
         let Some(playing) = &self.current else {
-            return Some((0, quick, EndReason::Finished, false));
+            let change = cut(0, EndReason::Finished);
+            return change.map(|c| if self.seamless { Change { fade_in: 0, ..c } } else { c });
         };
         let remaining = playing.deck.remaining();
         if self.skip {
-            return Some((secs_to_frames(SKIP_FADE_SECS), quick, EndReason::Skipped, false));
+            return cut(secs_to_frames(SKIP_FADE_SECS), EndReason::Skipped);
         }
         if remaining == Some(0) {
-            return Some((0, quick, EndReason::Finished, false));
+            return cut(0, EndReason::Finished);
         }
         let crossfade = self.mixing.crossfade();
         if crossfade == 0 || !playing.track.crossfade || !next.track.crossfade {
             return None;
         }
         let finish = |fade, matched| {
-            let plan = playing.track.transition_to(
+            let first = playing.deck.stem_start(fade);
+            let plan = playing.track.plan_transition(
                 &next.track,
                 frames_to_secs(fade),
                 matched,
                 self.mixing.bass_swap.load(Ordering::Relaxed),
+                first.map(frames_to_secs),
             );
-            (
-                secs_to_frames(plan.fade_out),
-                secs_to_frames(plan.fade_in),
-                EndReason::Finished,
-                plan.bass_swap,
-            )
+            Change {
+                fade_out: secs_to_frames(plan.fade_out),
+                fade_in: secs_to_frames(plan.fade_in),
+                reason: EndReason::Finished,
+                swap: plan.bass_swap,
+                stems: first
+                    .filter(|_| plan.stem_vocal.is_some() || plan.stem_bass)
+                    .map(|at| (at, plan.stem_vocal)),
+            }
         };
         // Too late for a match, the usual crossfade is left.
         if let Some((wait, fade)) = self.match_in() {
@@ -416,12 +486,18 @@ impl Mixer {
     /// Starts the prepared track if it is time.
     fn advance(&mut self, events: &mut Vec<MixerEvent>) {
         if !self.paused
-            && let Some((fade_out, fade_in, reason, swap)) = self.transition()
+            && let Some(Change { fade_out, fade_in, reason, swap, stems }) = self.transition()
         {
             let mut bass = Bass::default();
-            if swap && let Some(current) = &mut self.current {
-                current.bass.swap(fade_out, true);
-                bass.swap(fade_out, false);
+            if let Some(current) = &mut self.current {
+                if let Some((first, vocal)) = stems {
+                    current.deck.handoff(first, fade_out, vocal, swap);
+                } else if swap {
+                    current.bass.swap(fade_out, true);
+                }
+                if swap {
+                    bass.swap(fade_out, false);
+                }
             }
             if reason == EndReason::Finished
                 && let Some(deck) = &self.next
@@ -484,12 +560,19 @@ impl Mixer {
     }
 }
 
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs next to the audio thread, because choosing and opening a track can be slow.
 fn load_tracks(
     source: &Mutex<Box<dyn TrackSource>>,
     mixing: &Mixing,
     requests: &Receiver<LoaderRequest>,
     decks: &Sender<Deck>,
+    gone: &AtomicBool,
 ) {
     let mut failures = 0u32;
     while let Ok(request) = requests.recv() {
@@ -540,7 +623,8 @@ fn load_tracks(
                         }
                         Ok(m)
                     });
-                match open(track, decision.and_then(Result::ok), overlap + LOOKAHEAD_SECS) {
+                let plan = decision.and_then(Result::ok);
+                match open(track, plan, overlap + LOOKAHEAD_SECS, mixing.jump, gone) {
                     Ok(mut deck) => {
                         deck.outcome = decision.map(|d| d.map_or_else(|e| e, BeatMatch::outcome));
                         failures = 0;
@@ -549,6 +633,8 @@ fn load_tracks(
                         }
                         break;
                     }
+                    // The track is not to blame.
+                    Err(_) if gone.load(Ordering::Relaxed) => return,
                     Err(failed) => {
                         let (track, reason) = *failed;
                         lock(source).track_failed(&track, &reason);
@@ -587,9 +673,12 @@ fn open(
     track: TrackRequest,
     beat_match: Option<BeatMatch>,
     lookahead_secs: f64,
+    jump: bool,
+    gone: &AtomicBool,
 ) -> Result<Deck, Box<(TrackRequest, String)>> {
-    let deck = Deck::open(track, beat_match, lookahead_secs);
+    let deck = Deck::open(track, beat_match, lookahead_secs, jump);
     let started = std::time::Instant::now();
+    let limit = if jump { PREVIEW_LOAD_TIMEOUT } else { LOAD_TIMEOUT };
     loop {
         if deck.is_ready() {
             return Ok(deck);
@@ -597,7 +686,7 @@ fn open(
         if let Some(reason) = deck.failure() {
             return Err(Box::new((deck.track.clone(), reason)));
         }
-        if started.elapsed() > LOAD_TIMEOUT {
+        if gone.load(Ordering::Relaxed) || started.elapsed() > limit {
             return Err(Box::new((
                 deck.track.clone(),
                 "the file could not be opened in time".into(),
@@ -676,6 +765,7 @@ mod tests {
                 crossfade: AtomicU64::new(secs_to_frames(crossfade)),
                 beats: AtomicBool::new(true),
                 bass_swap: AtomicBool::new(false),
+                jump: false,
             });
             let mixer = Mixer::new(Arc::new(Mutex::new(source)), mixing);
             Self { mixer, audio: Vec::new(), events: Vec::new(), log }
@@ -693,12 +783,8 @@ mod tests {
             while self.secs() < end - 1e-9 {
                 let start = Instant::now();
                 while start.elapsed() < Duration::from_secs(5) {
-                    self.mixer.receive();
-                    let full = self.mixer.mixing.crossfade() + secs_to_frames(LOOKAHEAD_SECS);
-                    let filling =
-                        |p: &Playing| p.deck.buffered() < full && p.deck.remaining().is_none();
-                    let loading = self.mixer.loading && !lock(&self.log).exhausted;
-                    if !loading && !self.mixer.current.as_ref().is_some_and(filling) {
+                    let exhausted = lock(&self.log).exhausted;
+                    if self.mixer.settled(exhausted) {
                         break;
                     }
                     thread::sleep(Duration::from_micros(200));
@@ -794,6 +880,28 @@ mod tests {
         assert!((rig.level(t + 3.0) - 0.5).abs() < 0.01);
         assert!((rig.level(t + 5.0) - 0.354).abs() < 0.02);
         assert!((rig.level(t + 7.0) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_cached_vocal_leaves_the_instrumental_playing_under_the_next_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = track(1, constant(dir.path(), "old.wav", 0.5, 6.));
+        a.smart = Some(crate::SmartMix { vocal_tail: Some(0.), ..Default::default() });
+        let mut b = track(2, constant(dir.path(), "new.wav", 0.1, 6.));
+        b.smart = Some(crate::SmartMix { vocal_in: Some(0.3), ..Default::default() });
+        let mut pcm = vec![0; crate::Outro::BYTES];
+        for frame in pcm[8..].chunks_exact_mut(8) {
+            frame[..4].copy_from_slice(&[0, 32, 0, 32]);
+        }
+        for enabled in [false, true] {
+            a.outro = enabled.then(|| Arc::new(crate::Outro::from_pcm(pcm.clone()).unwrap()));
+            let mut rig = Rig::new(vec![a.clone(), b.clone()], 2.);
+            rig.run(7.);
+            let t = rig.onset();
+            let expected = if enabled { 0.1 + 0.25 * 0.5_f32.sqrt() } else { 0.1 };
+            assert!((rig.level(t + 5.) - expected).abs() < 0.02);
+            assert!((rig.level(t + 3.) - 0.5).abs() < 0.01);
+        }
     }
 
     #[test]

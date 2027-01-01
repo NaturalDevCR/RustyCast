@@ -33,6 +33,7 @@
   import Cover from '../ui/Cover.svelte'
   import Dialog from '../ui/Dialog.svelte'
   import Empty from '../ui/Empty.svelte'
+  import PreviewBar from '../ui/PreviewBar.svelte'
   import SongValues from '../ui/SongValues.svelte'
   import Range from '../ui/Range.svelte'
   import { sourceText, stateText } from '../ui/state'
@@ -49,10 +50,6 @@
   let upcoming = $state.raw<S['UpcomingTrack'][]>([])
   const previewKey = (u: S['UpcomingTrack'], i: number) =>
     `${i}-${u.track}-${u.preview?.from_track}`
-  // The station may advance during an audition. Keep its stop control available.
-  const detached = $derived(
-    monitor.preview && !upcoming.some((u, i) => u.preview && previewKey(u, i) === monitor.preview),
-  )
   let presets = $state.raw<S['PresetInfo'][]>([])
   let playlists = $state.raw<S['Playlist'][]>([])
   let zone = $state('')
@@ -60,8 +57,10 @@
   let qr = $state(false)
   let minutes = $state(0)
 
+  const sound = $derived(`${s.preset}/${s.playlist_sound?.preset}`)
   $effect(() => {
-    void live.queues.get(id)
+    // The transitions of the queue depend on the sound as well.
+    void [live.queues.get(id), sound]
     ok(api.GET('/api/v1/stations/{station}/queue', { params }))
       .then((list) => (upcoming = list))
       .catch(() => {})
@@ -259,11 +258,6 @@
       <div class="flex items-center justify-between gap-3 px-5 py-3">
         <h2>{t('queue')}</h2>
         <div class="flex flex-wrap justify-end gap-2">
-          {#if detached}
-            <button class="btn btn-quiet" onclick={() => monitor.stopPreview()}>
-              <Square size={16} />{t('entry.stop')}
-            </button>
-          {/if}
           {#if live.can('manager')}
             <a class="btn btn-quiet" href="/s/{id}/settings" title={t('queue.auto_dj_hint')}>
               <Settings2 size={18} />{t('queue.auto_dj')}
@@ -317,7 +311,7 @@
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
-                onclick={() => monitor.togglePreview(key, u)}
+                onclick={() => monitor.togglePreview(key, u, id, i)}
               >
                 {#if active}<Square size={16} />{:else}<Headphones size={16} />{/if}
               </button>
@@ -463,6 +457,13 @@
     </section>
   </div>
 </div>
+
+<!-- The station may advance during a preview, so its controls are not part of the queue. -->
+<PreviewBar
+  {upcoming}
+  current={s.now?.track}
+  onrenew={(i) => monitor.togglePreview(previewKey(upcoming[i], i), upcoming[i], id, i, true)}
+/>
 
 {#if picking}
   <TrackPicker

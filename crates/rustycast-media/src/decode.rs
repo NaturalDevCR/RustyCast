@@ -8,9 +8,10 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Timestamp;
 
 use crate::ffmpeg::{FfmpegDecoder, ffmpeg_available};
 use crate::resample::Resampler;
@@ -18,6 +19,13 @@ use crate::{Support, support};
 
 /// A few damaged packets are skipped silently. Files with more than this in a row are rejected.
 const MAX_BAD_PACKETS: u32 = 200;
+/// Packets at the start that show how the timestamps relate to what is really decoded, and how many
+/// of them may be irregular.
+const PROBED_PACKETS: usize = 40;
+const IRREGULAR_PACKETS: usize = 8;
+/// What is decoded and thrown away after a jump, until codecs and filters no longer notice it.
+const CODEC_SETTLE_SECS: i64 = 1;
+const FILTER_SETTLE_FRAMES: u64 = SAMPLE_RATE_HZ as u64 / 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -42,10 +50,15 @@ struct NativeDecoder {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
+    /// Timestamps count this many per second, if they count whole frames at all.
+    ticks: Option<u32>,
     rate: u32,
     resampler: Option<Resampler>,
     samples: Vec<f32>,
+    /// The audio of the latest packet at the rate of the file.
     stereo: Vec<f32>,
+    /// Converted audio that was not asked for yet.
+    ready: Vec<f32>,
     bad_packets: u32,
 }
 
@@ -94,6 +107,24 @@ impl Decoder {
         Ok(Self { backend, frames: 0, finished: false })
     }
 
+    /// Opens the file somewhere before `frame`, counted at 48 kHz, and returns where the audio
+    /// begins. Goes on sample by sample like [`Decoder::open`] would, except for the rounding of
+    /// codecs with losses. Where that cannot be promised, it begins at 0.
+    ///
+    /// Damage in the skipped part is not noticed. A complete decoder leaves damaged packets out,
+    /// and is then a few milliseconds ahead of this one.
+    pub fn open_near(path: &Path, frame: u64) -> Result<(Self, u64), DecodeError> {
+        let mut decoder = Self::open(path)?;
+        if let Backend::Native(native) = &mut decoder.backend {
+            if let Some(start) = native.jump(frame) {
+                decoder.frames = start;
+                return Ok((decoder, start));
+            }
+            decoder = Self::open(path)?;
+        }
+        Ok((decoder, 0))
+    }
+
     fn open_ffmpeg(path: &Path) -> Result<Backend, DecodeError> {
         if !ffmpeg_available() {
             return Err(DecodeError::NeedsFfmpeg);
@@ -123,14 +154,17 @@ impl Decoder {
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .map_err(unsupported)?;
         let track_id = track.id;
+        let ticks = track.time_base.filter(|t| t.numer.get() == 1).map(|t| t.denom.get());
         Ok(Backend::Native(Box::new(NativeDecoder {
             format,
             decoder,
             track_id,
+            ticks,
             rate: 0,
             resampler: None,
             samples: Vec::new(),
             stereo: Vec::new(),
+            ready: Vec::new(),
             bad_packets: 0,
         })))
     }
@@ -170,27 +204,106 @@ impl Decoder {
 
 impl NativeDecoder {
     fn read(&mut self, out: &mut Vec<f32>) -> Result<bool, DecodeError> {
-        let Self { format, decoder, track_id, rate, resampler, samples, stereo, bad_packets } =
-            self;
-        let resample = |e: String| DecodeError::Unsupported(e);
+        if !self.ready.is_empty() {
+            out.append(&mut self.ready);
+            return Ok(true);
+        }
+        let more = self.packet()?;
+        let Some((_, rate)) = more else {
+            if let Some(r) = &mut self.resampler {
+                r.finish(out).map_err(DecodeError::Unsupported)?;
+            }
+            return Ok(false);
+        };
+        if rate != self.rate {
+            if let Some(r) = &mut self.resampler {
+                r.finish(out).map_err(DecodeError::Unsupported)?;
+            }
+            self.set_rate(rate)?;
+        }
+        self.convert(0, out)?;
+        Ok(true)
+    }
+
+    fn set_rate(&mut self, rate: u32) -> Result<(), DecodeError> {
+        self.resampler = Resampler::new(rate, SAMPLE_RATE_HZ).map_err(DecodeError::Unsupported)?;
+        self.rate = rate;
+        Ok(())
+    }
+
+    /// Turns the latest packet, without its first frames, into 48 kHz.
+    fn convert(&mut self, skip: usize, out: &mut Vec<f32>) -> Result<(), DecodeError> {
+        let stereo = &self.stereo[skip * 2..];
+        match &mut self.resampler {
+            Some(r) => r.push(stereo, out).map_err(DecodeError::Unsupported)?,
+            None => out.extend_from_slice(stereo),
+        }
+        Ok(())
+    }
+
+    /// Continues shortly before `frame`. After `None` the decoder is of no use any more.
+    fn jump(&mut self, frame: u64) -> Option<u64> {
+        // The encoder delay and packets that cannot be decoded shift the audio against the
+        // timestamps. Usually that only happens at the very start.
+        let mut frames = 0i64;
+        let mut shift = None;
+        for i in 0..PROBED_PACKETS {
+            let (pts, rate) = self.packet().ok()??;
+            if self.ticks != Some(rate) || i > 0 && rate != self.rate {
+                return None;
+            }
+            self.rate = rate;
+            let now = Some(frames - pts);
+            if i > IRREGULAR_PACKETS && shift != now {
+                return None;
+            }
+            shift = now;
+            frames += self.stereo.len() as i64 / 2;
+        }
+        let (shift, rate) = (shift?, self.rate);
+
+        // Both rates meet again after this many frames, so no fraction of a frame gets lost.
+        let common = gcd(rate, SAMPLE_RATE_HZ);
+        let (from, to) = (u64::from(rate / common), u64::from(SAMPLE_RATE_HZ / common));
+        let steps = frame.checked_sub(FILTER_SETTLE_FRAMES)? / to;
+        let start = i64::try_from(steps * from).ok()?;
+        let seek = start - shift - CODEC_SETTLE_SECS * i64::from(rate);
+        if seek <= frames {
+            return None;
+        }
+        let to_ts = SeekTo::Timestamp { ts: Timestamp::from(seek), track_id: self.track_id };
+        self.format.seek(SeekMode::Accurate, to_ts).ok()?;
+        self.decoder.reset();
+        self.set_rate(rate).ok()?;
+        loop {
+            let (pts, now) = self.packet().ok()??;
+            let skip = start - (pts + shift);
+            if skip < 0 || now != rate {
+                return None;
+            }
+            let skip = skip as usize;
+            if skip < self.stereo.len() / 2 {
+                let mut ready = Vec::new();
+                self.convert(skip, &mut ready).ok()?;
+                self.ready = ready;
+                return Some(steps * to);
+            }
+        }
+    }
+
+    /// Decodes the next packet with audio. Returns its timestamp and rate, or `None` at the end.
+    fn packet(&mut self) -> Result<Option<(i64, u32)>, DecodeError> {
+        let Self { format, decoder, track_id, samples, stereo, bad_packets, .. } = self;
         loop {
             let packet = match format.next_packet() {
                 Ok(Some(packet)) => packet,
                 // A chained Ogg stream starts over here. The first link is the actual track.
-                Ok(None) | Err(SymphoniaError::ResetRequired) => {
-                    if let Some(r) = resampler {
-                        r.finish(out).map_err(resample)?;
-                    }
-                    return Ok(false);
-                }
+                Ok(None) | Err(SymphoniaError::ResetRequired) => return Ok(None),
                 // Truncated downloads are common. Whatever came before is still playable.
                 Err(SymphoniaError::IoError(e))
                     if e.kind() == std::io::ErrorKind::UnexpectedEof =>
                 {
-                    if let Some(r) = resampler {
-                        r.finish(out).map_err(resample)?;
-                    }
-                    return Ok(false);
+                    return Ok(None);
                 }
                 Err(SymphoniaError::DecodeError(e)) => {
                     *bad_packets += 1;
@@ -219,27 +332,20 @@ impl NativeDecoder {
             if decoded.frames() == 0 {
                 continue;
             }
-            let (new_rate, channels) = (decoded.spec().rate(), decoded.num_planes());
+            let (rate, channels) = (decoded.spec().rate(), decoded.num_planes());
             decoded.copy_to_vec_interleaved(samples);
-            if channels == 0 || new_rate == 0 {
+            if channels == 0 || rate == 0 {
                 return Err(DecodeError::Unsupported("invalid audio parameters".into()));
-            }
-            if new_rate != *rate {
-                if let Some(r) = resampler {
-                    r.finish(out).map_err(resample)?;
-                }
-                *resampler = Resampler::new(new_rate, SAMPLE_RATE_HZ).map_err(resample)?;
-                *rate = new_rate;
             }
             stereo.clear();
             to_stereo(samples, channels, stereo);
-            match resampler {
-                Some(r) => r.push(stereo, out).map_err(resample)?,
-                None => out.extend_from_slice(stereo),
-            }
-            return Ok(true);
+            return Ok(Some((packet.pts.get(), rate)));
         }
     }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 /// Mono goes to both sides. Surround follows the usual order: L, R, C, LFE, then pairs.

@@ -210,3 +210,77 @@ async fn hifi_preserves_a_stereo_24_bit_wav_through_the_station() {
     let offset = (BLOCK_FRAMES - 247) * 2;
     assert!(samples.eq(pattern.into_iter().cycle().skip(offset).take(BLOCK_FRAMES * 2)));
 }
+
+struct Songs(Vec<TrackRequest>);
+
+impl TrackSource for Songs {
+    fn next_track(&mut self) -> Option<TrackRequest> {
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
+}
+
+/// The preview is made while the first song is on air, and then the transition really happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_from_the_state_on_air_is_what_the_encoders_get() {
+    let music = folder_with_music();
+    let song = |n: i64, cue_out: f64| TrackRequest {
+        id: 40 + n,
+        path: music.path().join(format!("Artist - Track {n}.wav")),
+        cue_out: Some(cue_out),
+        crossfade: true,
+        gain_db: -2.0,
+        ..Default::default()
+    };
+    let (old, new) = (song(0, 9.0), song(1, 12.0));
+    let mut dsp = DspSettings::preset(Preset::Bar);
+    dsp.pcm_dither = false;
+    let config = StationConfig { pcm: Some(encode::PcmDepth::S24), dsp, volume: 0.7, ..config() };
+    let source = Songs(vec![old.clone(), new.clone()]);
+    let station = Station::start(config, Box::new(source)).unwrap();
+    let mut events = station.events();
+    let mut pcm = station.pcm().unwrap().subscribe();
+    station.now().wait_for(|n| n.position > 1.0).await.unwrap();
+
+    let running = station.clone();
+    let clip = tokio::task::spawn_blocking(move || {
+        let live = running.snapshot().unwrap();
+        assert_eq!(live.track(), old.id);
+        let audition = Audition {
+            old,
+            new,
+            at: 7.0,
+            matched: None,
+            crossfade_secs: 2.0,
+            beat_match: false,
+            bass_swap: false,
+            before: running.dsp(),
+            after: running.dsp(),
+            sound_fade_secs: 2.0,
+            volume: running.volume(),
+            live: Some(live),
+        };
+        audition.render(Duration::from_secs(20), || false).unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(clip.live);
+    // Nothing has happened on air.
+    assert_eq!(station.now().borrow().track.as_ref().unwrap().id, 40);
+    assert_eq!(station.dsp(), dsp);
+    let started = |e| matches!(e, Ok(StationEvent::Mixer(MixerEvent::Started { .. })));
+    assert!(!started(events.try_recv()));
+
+    let clip: Vec<f32> = clip.samples.chunks_exact(4).flat_map(|f| [f[0], f[1]]).collect();
+    assert_eq!(clip.len(), 9 * 96_000);
+    let mut heard = Vec::new();
+    while heard.len() < 14 * 96_000 {
+        let data = pcm.live.recv().await.unwrap().data;
+        let sample = |b: &[u8]| i32::from_le_bytes(b.try_into().unwrap()) as f32 / 8_388_608.0;
+        heard.extend(data.chunks_exact(4).map(sample));
+    }
+    station.stop();
+    let same =
+        |at: usize, n: usize| clip[..n].iter().zip(&heard[at..]).all(|(a, b)| (a - b).abs() < 2e-6);
+    let at = (0..heard.len() - clip.len()).step_by(2).find(|&at| same(at, 2_000)).unwrap();
+    assert!(same(at, clip.len()));
+}

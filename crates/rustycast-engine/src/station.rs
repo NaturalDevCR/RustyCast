@@ -2,16 +2,17 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use rustycast_dsp::{Chain, DspSettings, Meters, SAMPLE_RATE, Spectrum};
+use rustycast_dsp::{DspSettings, Meters, Spectrum};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
 use crate::encode::{EncodeError, Encoder, FlacEncoder, Mp3Encoder, OpusEncoder, PcmEncoder};
+use crate::master::{Master, Wanted};
 use crate::mixer::{Mixer, Mixing};
 use crate::{
     BLOCK_FRAMES, BLOCK_SAMPLES, HlsSegmenter, Hub, MixerEvent, Packet, TrackRequest, TrackSource,
@@ -21,6 +22,8 @@ use crate::{
 const BLOCK_TIME: Duration = Duration::from_micros(BLOCK_FRAMES as u64 * 1_000_000 / 48_000);
 /// After a longer interruption, such as a suspended machine, the clock starts over.
 const MAX_LAG: Duration = Duration::from_secs(2);
+/// Several blocks, in case the machine is busy.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(250);
 const BLOCKS_PER_METER: u32 = 5;
 const BLOCKS_PER_SPECTRUM: u32 = 3;
 const SILENCE_ALERT_BLOCKS: u32 = 50 * 5;
@@ -105,40 +108,27 @@ pub enum StationEvent {
     Restarted,
 }
 
-fn crossfade_frames(secs: f64) -> u64 {
+/// What is on air between two blocks, with everything that the processing remembers.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub(crate) master: Arc<Master>,
+    /// Of the track request.
+    pub(crate) track: i64,
+    /// In the file, in seconds.
+    pub(crate) position: f64,
+    /// Nothing but this track is heard, at its own speed.
+    pub(crate) steady: bool,
+}
+
+impl Snapshot {
+    /// The id of the request on air.
+    pub fn track(&self) -> i64 {
+        self.track
+    }
+}
+
+pub(crate) fn crossfade_frames(secs: f64) -> u64 {
     secs_to_frames(secs.clamp(0.0, 12.0))
-}
-
-/// Moves from one sound to another. Both chains work until the old one is no longer heard.
-struct SoundFade {
-    old: Box<Chain>,
-    block: Vec<f32>,
-    /// Share of the new sound, from 0 to 1.
-    share: f32,
-    step: f32,
-}
-
-impl SoundFade {
-    /// `chain` gets the new settings. The copy keeps its state, so both continue without a gap.
-    fn start(chain: &mut Chain, settings: DspSettings, secs: f32) -> Self {
-        let mut old = Box::new(chain.clone());
-        old.analyze(false);
-        chain.apply(settings);
-        let step = 1.0 / (secs * SAMPLE_RATE);
-        Self { old, block: vec![0.0; BLOCK_SAMPLES], share: 0.0, step }
-    }
-
-    fn process(&mut self, chain: &mut Chain, block: &mut [f32]) {
-        self.block.copy_from_slice(block);
-        self.old.process(&mut self.block);
-        chain.process(block);
-        for (new, old) in block.chunks_exact_mut(2).zip(self.block.chunks_exact(2)) {
-            self.share = (self.share + self.step).min(1.0);
-            for ch in 0..2 {
-                new[ch] = old[ch] + self.share * (new[ch] - old[ch]);
-            }
-        }
-    }
 }
 
 struct Output {
@@ -156,8 +146,9 @@ pub struct Station {
     /// Choose the next track again.
     refresh: AtomicBool,
     mixing: Arc<Mixing>,
-    /// The settings, and the seconds to get there if that has not happened yet.
-    dsp: Mutex<(DspSettings, Option<f32>)>,
+    dsp: Mutex<Wanted>,
+    /// Previews that want to go on from what is on air.
+    snapshots: Mutex<Vec<mpsc::Sender<Snapshot>>>,
     volume: AtomicU32,
     paused: AtomicBool,
     stop: AtomicBool,
@@ -192,8 +183,10 @@ impl Station {
                 crossfade: AtomicU64::new(crossfade_frames(config.crossfade_secs)),
                 beats: AtomicBool::new(config.beat_match),
                 bass_swap: AtomicBool::new(config.bass_swap),
+                jump: false,
             }),
             dsp: Mutex::new((config.dsp, None)),
+            snapshots: Mutex::default(),
             volume: AtomicU32::new(config.volume.clamp(0.0, 1.0).to_bits()),
             paused: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -265,6 +258,31 @@ impl Station {
     /// Changes the sound gradually. The settings must have been validated.
     pub fn fade_dsp(&self, settings: DspSettings, secs: f32) {
         *lock(&self.dsp) = (settings, Some(secs));
+    }
+
+    /// Copies the state of the sound without touching it. `None` if nothing is on air.
+    /// Waits for the next block, so this is not for async code.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let (sender, answer) = mpsc::channel();
+        lock(&self.snapshots).push(sender);
+        answer.recv_timeout(SNAPSHOT_TIMEOUT).ok()
+    }
+
+    /// Runs on the audio thread. It never waits for anybody, and copies a few kilobytes at most
+    /// once per request.
+    fn answer_snapshots(&self, mixer: &Mixer, master: &mut Master) {
+        let Ok(mut waiting) = self.snapshots.try_lock() else { return };
+        if waiting.is_empty() {
+            return;
+        }
+        if let Some((track, position, steady)) = mixer.on_air() {
+            let master = Arc::new(master.copy_state());
+            let snapshot = Snapshot { master, track, position, steady };
+            for sender in waiting.iter() {
+                let _ = sender.send(snapshot.clone());
+            }
+        }
+        waiting.clear();
     }
 
     pub fn volume(&self) -> f32 {
@@ -349,15 +367,13 @@ impl Station {
 
     fn run(&self, source: Arc<Mutex<Box<dyn TrackSource>>>) {
         let mut mixer = Mixer::new(source, self.mixing.clone());
-        let mut chain = Chain::new(self.dsp());
-        let mut fade: Option<SoundFade> = None;
+        let mut master = Master::new(self.dsp(), self.volume());
         let mut encoders: Vec<Option<Box<dyn Encoder>>> =
             self.outputs.iter().map(|_| None).collect();
         let mut pcm_encoder = PcmEncoder::default();
         let mut block = vec![0.0f32; BLOCK_SAMPLES];
         let mut packets: Vec<Packet> = Vec::new();
         let mut events = Vec::new();
-        let mut volume = self.volume();
         let mut counter = 0u32;
         let mut idle_blocks = 0u32;
         let mut due = Instant::now();
@@ -374,27 +390,9 @@ impl Station {
             } else {
                 mixer.resume();
             }
-            {
-                let mut dsp = lock(&self.dsp);
-                match dsp.1 {
-                    Some(secs) if secs > 0.0 => {
-                        // One after the other: a second one has to wait.
-                        if fade.is_none() {
-                            dsp.1 = None;
-                            if dsp.0 != *chain.settings() {
-                                fade = Some(SoundFade::start(&mut chain, dsp.0, secs));
-                            }
-                        }
-                    }
-                    Some(_) => {
-                        dsp.1 = None;
-                        chain.apply(dsp.0);
-                    }
-                    None => {}
-                }
-            }
+            master.adopt(&mut lock(&self.dsp));
 
-            mixer.render(&mut block, &mut events, chain.settings());
+            mixer.render(&mut block, &mut events, master.chain.settings());
             for event in events.drain(..) {
                 if let MixerEvent::Started { track } = &event {
                     self.now.send_modify(|now| {
@@ -406,24 +404,9 @@ impl Station {
             }
 
             let watched = self.spectrum.receiver_count() > 0;
-            chain.analyze(watched);
-            match &mut fade {
-                Some(f) => {
-                    f.process(&mut chain, &mut block);
-                    fade.take_if(|f| f.share >= 1.0);
-                }
-                None => chain.process(&mut block),
-            }
-            let target = self.volume();
-            if volume != 1.0 || target != 1.0 {
-                let step = (target - volume) / BLOCK_FRAMES as f32;
-                for frame in block.chunks_exact_mut(2) {
-                    volume += step;
-                    frame[0] *= volume;
-                    frame[1] *= volume;
-                }
-                volume = target;
-            }
+            master.chain.analyze(watched);
+            master.process(&mut block, self.volume());
+            self.answer_snapshots(&mixer, &mut master);
 
             for (output, encoder) in self.outputs.iter().zip(&mut encoders) {
                 if !output.hub.is_active() {
@@ -453,7 +436,7 @@ impl Station {
                 && hub.is_active()
             {
                 pcm_encoder.depth = *depth;
-                pcm_encoder.dither = chain.settings().pcm_dither;
+                pcm_encoder.dither = master.chain.settings().pcm_dither;
                 let _ = pcm_encoder.encode(&block, &mut packets);
                 packets.drain(..).for_each(|p| hub.publish(p));
             }
@@ -461,12 +444,12 @@ impl Station {
             counter = counter.wrapping_add(1);
             if watched
                 && counter.is_multiple_of(BLOCKS_PER_SPECTRUM)
-                && let Some(spectrum) = chain.spectrum()
+                && let Some(spectrum) = master.chain.spectrum()
             {
                 self.spectrum.send_replace(spectrum);
             }
             if counter.is_multiple_of(BLOCKS_PER_METER) {
-                self.meters.send_replace(chain.take_meters());
+                self.meters.send_replace(master.chain.take_meters());
                 match mixer.current() {
                     Some((_, position)) => {
                         idle_blocks = 0;

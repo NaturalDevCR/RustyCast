@@ -53,6 +53,9 @@ fn peak(audio: &[f32]) -> f32 {
 }
 
 impl Chain {
+    /// How many frames later the audio comes out. It does not depend on the settings.
+    pub const DELAY_FRAMES: usize = crate::limiter::DELAY;
+
     pub fn new(settings: DspSettings) -> Self {
         Self {
             high_pass: HighPass::new(&settings.high_pass),
@@ -68,6 +71,14 @@ impl Chain {
             analyzer: None,
             settings,
         }
+    }
+
+    /// A second chain that goes on from the same state. It does not prepare any spectrum.
+    pub fn copy_state(&mut self) -> Self {
+        let analyzer = self.analyzer.take();
+        let copy = self.clone();
+        self.analyzer = analyzer;
+        copy
     }
 
     pub fn settings(&self) -> &DspSettings {

@@ -92,12 +92,19 @@ export const messages: Record<string, string> = {
     'El análisis profundo requiere una canción de entre 30 segundos y 10 minutos',
   'invalid deep analysis exclusions':
     'Revisa las rutas, los límites de duración y la cantidad de reglas de exclusión',
+  'preview busy': 'Hay otras preescuchas en curso',
   'track excluded from deep analysis': 'Esta canción está excluida del análisis profundo',
   'invalid thread count or schedule': 'El número de hilos o el horario no es válido',
   'not enough memory or disk for deep analysis':
     'No hay suficiente memoria o espacio en disco para el análisis profundo',
   'select tracks, a folder or the entire library':
     'Selecciona canciones, una carpeta o toda la biblioteca',
+  'Stem Fission Small is already installed': 'Stem Fission Small ya está instalado',
+  'install Stem Fission Small first': 'Instala primero Stem Fission Small',
+  'interrupted or excessive audio': 'La lectura se interrumpió o el audio es demasiado largo',
+  'invalid stem file': 'El archivo de pistas separadas no es válido',
+  'invalid stem offset': 'La posición de las pistas separadas no es válida',
+  'invalid stem directory': 'La carpeta de pistas separadas no es válida',
   'deep analysis is already running': 'Ya hay un análisis profundo en curso',
   'deep analysis is not configured': 'El análisis profundo no está configurado',
   'use up to 64 marks within the song, at least 0.75 seconds apart':

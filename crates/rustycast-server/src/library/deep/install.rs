@@ -13,19 +13,23 @@ const RELEASE: &str = "NaturalDevCR/RustyCast/releases/tags/deep-v2";
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
     Install,
+    InstallSmall,
     Repair,
     Update,
     Test,
     Uninstall,
     Clear,
+    ClearStems,
 }
 impl Action {
     pub(crate) fn audit(self) -> &'static str {
         match self {
+            Self::InstallSmall => "module.deep.install_small",
             Self::Install => "module.deep.install",
             Self::Repair => "module.deep.repair",
             Self::Update => "module.deep.update",
             Self::Uninstall => "module.deep.uninstall",
+            Self::ClearStems => "module.deep.clear_stems",
             Self::Clear => "module.deep.clear",
             Self::Test => "module.deep.test",
         }
@@ -40,6 +44,12 @@ pub(super) fn supported() -> bool {
 }
 fn root(app: &App) -> PathBuf {
     app.config.modules_dir().join("deep")
+}
+pub(super) fn small_dir(app: &App) -> PathBuf {
+    root(app).join("small-v1")
+}
+pub(super) fn small_ready(app: &App) -> bool {
+    small_dir(app).join("verified").is_file()
 }
 fn active(app: &App) -> Option<PathBuf> {
     let dir = root(app);
@@ -76,19 +86,24 @@ pub(crate) fn launch(app: &Arc<App>, action: Action) -> ApiResult<()> {
     if !state.running.is_empty() || state.stage.is_some() {
         return Err(ApiError::conflict("deep analysis is already running"));
     }
-    if action == Action::Test {
+    if matches!(action, Action::Test | Action::InstallSmall) {
         if python(app).is_none() {
             return Err(ApiError::conflict("deep analysis is not configured"));
         }
-    } else if external().is_some() {
+    } else if action != Action::ClearStems && external().is_some() {
         return Err(ApiError::conflict(
             "the external Python environment is managed outside RustyCast",
         ));
-    } else if action != Action::Uninstall && !supported() {
+    } else if !matches!(action, Action::Uninstall | Action::ClearStems) && !supported() {
         return Err(ApiError::conflict("unsupported deep analysis platform"));
     }
-    if action != Action::Uninstall
-        && (queue::resource_limit(app).is_some()
+    if action == Action::InstallSmall && small_ready(app) {
+        return Err(ApiError::conflict("Stem Fission Small is already installed"));
+    }
+    let separator =
+        if action == Action::InstallSmall { Separator::Small } else { state.settings.separator() };
+    if !matches!(action, Action::Uninstall | Action::ClearStems)
+        && (queue::resource_limit(app, separator).is_some()
             || (action != Action::Test
                 && super::super::free_space(&app.config.data_dir).is_some_and(|n| n < 6 << 30)))
     {
@@ -150,12 +165,34 @@ fn test(app: &App, python: &Path, threads: usize) -> WorkerResult<()> {
 
 fn perform(app: &App, action: Action, threads: usize) -> WorkerResult<()> {
     let dir = root(app);
+    if action == Action::ClearStems {
+        let cache = stems::directory(app);
+        app.store.clear_stem_cache()?;
+        if cache.try_exists()? {
+            fs::remove_dir_all(cache)?;
+        }
+        return Ok(());
+    }
+    if action == Action::InstallSmall {
+        let python = python(app).ok_or("missing interpreter")?;
+        fs::create_dir_all(&dir)?;
+        stage(app, "models");
+        let mut runner =
+            Runner::spawn(app, &python, threads, false, Separator::Small, "--install-small")?;
+        let ready = runner.install_small(app)?;
+        fs::write(ready.join("verified"), b"v1")?;
+        fs::rename(ready, small_dir(app))?;
+        return Ok(());
+    }
     if action == Action::Uninstall {
         stage(app, "uninstalling");
         if dir.try_exists()? {
             fs::remove_dir_all(dir)?;
         }
         app.store.remove_deep(None)?;
+        let mut state = lock(&app.deep);
+        state.settings.reset_separator();
+        app.store.set_setting("deep", &state.settings)?;
         return Ok(());
     }
     if action == Action::Test {

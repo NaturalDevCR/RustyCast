@@ -1809,6 +1809,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stations/{station}/queue/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hear the transition into an entry of the queue without playing it. The server renders it with the
+         *     engine and the sound processing of the station, up to where the encoders begin.
+         * @description The body is PCM at 48 kHz in frames of four little-endian f32: left and right as processed for
+         *     the broadcast, then left and right of the same moment before processing. Gains of the tracks and
+         *     the volume of the station are part of both.
+         */
+        post: operations["queue_audition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stations/{station}/queue/{item}": {
         parameters: {
             query?: never;
@@ -2614,7 +2637,7 @@ export interface components {
             stations?: number[] | null;
         };
         /** @enum {string} */
-        Action: "install" | "repair" | "update" | "test" | "uninstall" | "clear";
+        Action: "install" | "install_small" | "repair" | "update" | "test" | "uninstall" | "clear" | "clear_stems";
         /** @description Slow automatic gain that keeps loudness close to a target. */
         AgcSettings: {
             /** @default true */
@@ -2733,6 +2756,14 @@ export interface components {
             /** Format: int64 */
             id: number;
             ip: string;
+        };
+        Audition: {
+            /** Format: int64 */
+            from_track: number;
+            /** @description Zero-based row in the queue. Both IDs must still match that row. */
+            index: number;
+            /** Format: int64 */
+            track: number;
         };
         /** @description Preferences applied only to songs the station is free to choose. */
         AutoDj: {
@@ -3070,8 +3101,10 @@ export interface components {
             /** @description Zero chooses one job per four CPU threads, up to four. */
             parallel?: number | null;
             paused: boolean;
+            separator?: components["schemas"]["Separator"] | null;
             /** Format: int32 */
             start_hour: number;
+            stems?: boolean | null;
             threads: number;
         };
         /** @enum {string} */
@@ -3098,6 +3131,7 @@ export interface components {
             running?: number | null;
             settings: components["schemas"]["DeepSettings"];
             slots: number;
+            small_installed: boolean;
             stage?: string | null;
             supported: boolean;
             version?: string | null;
@@ -5183,6 +5217,8 @@ export interface components {
              */
             track_minutes: number;
         };
+        /** @enum {string} */
+        Separator: "demucs" | "small";
         /** @description Settings of the whole server, edited in the panel by an administrator. */
         ServerSettings: {
             /**
@@ -5916,8 +5952,12 @@ export interface components {
             profiles: components["schemas"]["Profile"][];
             /** @default [] */
             sections: components["schemas"]["Section"][];
+            /** @default null */
+            separator: components["schemas"]["Separator"] | null;
             /** @default [] */
             speech: number[][];
+            /** @default null */
+            stems: boolean | null;
             /**
              * @description Estimated voice activity as half-open time intervals.
              * @default []
@@ -6219,7 +6259,7 @@ export interface components {
         };
         /** @enum {string} */
         TransitionKind: "clean" | "on_beat" | "blend" | "quick";
-        /** @description Positions for auditioning an upcoming transition locally in the panel. */
+        /** @description Forecast for the panel. The server renders the transition itself on demand. */
         TransitionPreview: {
             bass_swap: boolean;
             /** Format: double */
@@ -6237,8 +6277,17 @@ export interface components {
             outgoing_speed: number;
             /** Format: double */
             overlap: number;
+            /**
+             * @description Another value means that the processing before or after the transition is no longer the
+             *     same. Says nothing else, and differs after a restart.
+             */
+            sound: string;
+            /** @description The sound of the station or of a playlist differs between the two songs. */
+            sound_change: boolean;
             /** Format: double */
             speed: number;
+            stem_bass: boolean;
+            stem_vocal: boolean;
             /** Format: float */
             to_gain: number;
         };
@@ -9666,6 +9715,56 @@ export interface operations {
         };
         responses: {
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    queue_audition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                station: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Audition"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    /** @description `live` if the processing went on from its exact state on air, `settled` if it was prepared with the audio before */
+                    "x-preview-state"?: string;
+                    /** @description Separated stems that were used: `none`, `vocals`, `bass` or `vocals,bass` */
+                    "x-preview-stems"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
+                };
+            };
+            /** @description These tracks no longer follow each other there */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Other previews are being rendered */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rendering failed or took too long */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

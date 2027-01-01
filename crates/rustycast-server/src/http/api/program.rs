@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, StatusCode, header};
 use axum::response::IntoResponse;
 use jiff::Timestamp;
 use rustycast_scheduler::{PlaylistKind, StepContent, same_mood};
@@ -11,6 +12,7 @@ use rustycast_store::{
     RequestStatus, Role, SongRequest, Track,
 };
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -38,6 +40,7 @@ pub fn routes() -> OpenApiRouter<Arc<App>> {
         .routes(routes!(clockwheels, create_clockwheel))
         .routes(routes!(update_clockwheel, delete_clockwheel))
         .routes(routes!(queue, enqueue, clear_queue))
+        .routes(routes!(audition))
         .routes(routes!(dequeue))
         .routes(routes!(exclude))
         .routes(routes!(requests))
@@ -590,6 +593,77 @@ async fn queue(
     auth.station(Role::Viewer, id)?;
     Ok(Json(
         app.blocking(move |a| live(a, id)?.upcoming(q.count.unwrap_or(20).clamp(1, 100))).await?,
+    ))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct Audition {
+    /// Zero-based row in the queue. Both IDs must still match that row.
+    index: usize,
+    from_track: i64,
+    track: i64,
+}
+
+/// Hear the transition into an entry of the queue without playing it. The server renders it with the
+/// engine and the sound processing of the station, up to where the encoders begin.
+///
+/// The body is PCM at 48 kHz in frames of four little-endian f32: left and right as processed for
+/// the broadcast, then left and right of the same moment before processing. Gains of the tracks and
+/// the volume of the station are part of both.
+#[utoipa::path(post, path = "/stations/{station}/queue/preview", tag = "queue",
+    params(("station" = i64, Path)), request_body = Audition,
+    responses((status = OK, content_type = "application/octet-stream", body = Vec<u8>, headers(
+                  ("x-preview-stems" = String, description = "Separated stems that were used: `none`, `vocals`, `bass` or `vocals,bass`"),
+                  ("x-preview-state" = String, description = "`live` if the processing went on from its exact state on air, `settled` if it was prepared with the audio before"))),
+              (status = NOT_FOUND, description = "These tracks no longer follow each other there"),
+              (status = TOO_MANY_REQUESTS, description = "Other previews are being rendered"),
+              (status = SERVICE_UNAVAILABLE, description = "Rendering failed or took too long")))]
+async fn audition(
+    State(app): State<Arc<App>>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Json(q): Json<Audition>,
+) -> ApiResult<impl IntoResponse> {
+    auth.station(Role::Viewer, id)?;
+    if q.index >= 100 {
+        return Err(ApiError::not_found());
+    }
+    // Limit even abandoned requests until their blocking work has really ended. Whoever goes from
+    // one song to the next only has to wait for the end of the preview before.
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let slot = tokio::time::timeout(Duration::from_secs(3), SLOTS.acquire())
+        .await
+        .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "busy", "preview busy"))?
+        .map_err(ApiError::internal)?;
+    // Nobody waits any more when this function is dropped.
+    let canceled = CancellationToken::new();
+    let _guard = canceled.clone().drop_guard();
+    let (pcm, stems, state) = app
+        .blocking(move |a| -> ApiResult<_> {
+            let _slot = slot;
+            auth.hears(a, &[q.from_track, q.track])?;
+            let tracks = (q.from_track, q.track);
+            let clip = live(a, id)?.audition(q.index, tracks, || canceled.is_cancelled())?;
+            let stems = match (clip.stem_vocal, clip.stem_bass) {
+                (false, false) => "none",
+                (true, false) => "vocals",
+                (false, true) => "bass",
+                (true, true) => "vocals,bass",
+            };
+            let mut pcm = Vec::with_capacity(clip.samples.len() * 4);
+            pcm.extend(clip.samples.into_iter().flat_map(f32::to_le_bytes));
+            Ok((pcm, stems, if clip.live { "live" } else { "settled" }))
+        })
+        .await?;
+    let name = HeaderName::from_static;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (name("x-preview-stems"), stems),
+            (name("x-preview-state"), state),
+        ],
+        pcm,
     ))
 }
 

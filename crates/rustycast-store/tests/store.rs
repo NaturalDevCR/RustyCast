@@ -1858,6 +1858,8 @@ fn deep_results_and_corrections_are_reversible_and_cache_is_tied_to_audio() {
     s.save_analysis(id, "song.wav", &analysis(1)).unwrap();
     let mark = Mark { time: 12., kind: Some(SectionKind::Rhythm) };
     let model = Deep {
+        separator: Default::default(),
+        stem_digest: None,
         vocals: vec![[20., 41.]],
         sections: vec![Mark { time: 20., kind: Some(SectionKind::Verse) }],
         bars: vec![20.],

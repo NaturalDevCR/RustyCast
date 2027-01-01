@@ -15,6 +15,7 @@ pub(crate) fn rebuild(t: &Transaction, id: i64) -> Result<()> {
             map.marks = r.get::<_, Json<Vec<Mark>>>(1)?.0;
             if let Some(model) = r.get::<_, Option<Json<Deep>>>(2)? {
                 map.cached = true;
+                map.separator = Some(model.0.separator);
                 if r.get(3)? {
                     map.apply_deep(&model.0);
                 }
@@ -38,6 +39,32 @@ impl Store {
 
     pub fn audio_identity(&self, id: i64) -> Result<Vec<u8>> {
         self.read(|c| c.query_row("SELECT content_hash FROM track WHERE id=?1 AND analysis='done' AND content_hash IS NOT NULL",[id],|r|r.get(0)).optional()?.ok_or(StoreError::NotFound))
+    }
+
+    pub fn clear_stem_cache(&self) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "UPDATE track_structure SET model=json_remove(model,'$.stem_digest')
+                WHERE json_extract(model,'$.stem_digest') IS NOT NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Only the current recording and its active analysis can supply an outro.
+    pub fn stem_identity(&self, id: i64) -> Result<Option<(Vec<u8>, String)>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT t.content_hash, json_extract(s.model,'$.stem_digest')
+             FROM track t JOIN track_structure s ON s.track=t.id
+             WHERE t.id=?1 AND t.analysis='done' AND s.active AND t.content_hash IS NOT NULL
+             AND json_extract(s.model,'$.stem_digest') IS NOT NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+        })
     }
 
     pub fn use_model(
@@ -144,17 +171,28 @@ impl Calibration {
 }
 
 impl Store {
-    /// None selects the whole library. Only recordings without a cached result qualify.
+    /// Explicit batches can upgrade an older result. Automatic imports never
+    /// replace existing analyses. Selected tracks can also repair lost stem files.
     pub fn queue_deep(
         &self,
         tracks: Option<&[i64]>,
         folder: Option<&str>,
         running: &[i64],
+        upgrade: bool,
     ) -> Result<usize> {
         self.write(|t| {
+            let needs = if !upgrade {
+                "s.model IS NULL".to_string()
+            } else {
+                let selected = tracks.is_some();
+                format!("(s.model IS NULL OR coalesce(json_extract(s.model,'$.separator'),'demucs') !=
+                   coalesce((SELECT json_extract(value,'$.separator') FROM setting WHERE key='deep'),'demucs')
+                   OR ((SELECT json_extract(value,'$.stems') FROM setting WHERE key='deep')=1
+                       AND ({selected} OR json_extract(s.model,'$.stem_digest') IS NULL)))")
+            };
             let sql = format!("INSERT OR IGNORE INTO deep_queue(track,identity)
                 SELECT t.id,t.content_hash FROM track t JOIN track_structure s ON s.track=t.id
-                WHERE s.model IS NULL AND t.content_hash IS NOT NULL AND t.analysis='done'
+                WHERE {needs} AND t.content_hash IS NOT NULL AND t.analysis='done'
                 AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL
                 AND t.id NOT IN (SELECT value FROM json_each(?1)) AND NOT {}",crate::deep::EXCLUDED);
             if let Some(ids) = tracks {
@@ -186,7 +224,7 @@ impl Store {
             Ok(c.query_row(
                 &format!("SELECT q.track, EXISTS(
             SELECT 1 FROM track t JOIN track_structure s ON s.track=t.id WHERE t.id=q.track
-            AND t.content_hash=q.identity AND t.analysis='done' AND s.model IS NULL
+            AND t.content_hash=q.identity AND t.analysis='done'
             AND t.duration BETWEEN 30 AND 600 AND t.trashed_at IS NULL AND t.missing_since IS NULL AND NOT {})
             FROM deep_queue q WHERE q.track NOT IN (SELECT value FROM json_each(?1)) ORDER BY q.position LIMIT 1",crate::deep::EXCLUDED),
                 [Json(running)],

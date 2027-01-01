@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.25.0"
+    "version": "0.26.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -4735,6 +4735,76 @@
         }
       }
     },
+    "/api/v1/stations/{station}/queue/preview": {
+      "post": {
+        "tags": [
+          "queue"
+        ],
+        "summary": "Hear the transition into an entry of the queue without playing it. The server renders it with the\nengine and the sound processing of the station, up to where the encoders begin.",
+        "description": "The body is PCM at 48 kHz in frames of four little-endian f32: left and right as processed for\nthe broadcast, then left and right of the same moment before processing. Gains of the tracks and\nthe volume of the station are part of both.",
+        "operationId": "queue_audition",
+        "parameters": [
+          {
+            "name": "station",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Audition"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "headers": {
+              "x-preview-state": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`live` if the processing went on from its exact state on air, `settled` if it was prepared with the audio before"
+              },
+              "x-preview-stems": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Separated stems that were used: `none`, `vocals`, `bass` or `vocals,bass`"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "These tracks no longer follow each other there"
+          },
+          "429": {
+            "description": "Other previews are being rendered"
+          },
+          "503": {
+            "description": "Rendering failed or took too long"
+          }
+        }
+      }
+    },
     "/api/v1/stations/{station}/queue/{item}": {
       "delete": {
         "tags": [
@@ -6780,11 +6850,13 @@
         "type": "string",
         "enum": [
           "install",
+          "install_small",
           "repair",
           "update",
           "test",
           "uninstall",
-          "clear"
+          "clear",
+          "clear_stems"
         ]
       },
       "AgcSettings": {
@@ -7074,6 +7146,29 @@
           },
           "ip": {
             "type": "string"
+          }
+        }
+      },
+      "Audition": {
+        "type": "object",
+        "required": [
+          "index",
+          "from_track",
+          "track"
+        ],
+        "properties": {
+          "from_track": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "index": {
+            "type": "integer",
+            "description": "Zero-based row in the queue. Both IDs must still match that row.",
+            "minimum": 0
+          },
+          "track": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -8085,10 +8180,26 @@
           "paused": {
             "type": "boolean"
           },
+          "separator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Separator"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "start_hour": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "stems": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "threads": {
             "type": "integer",
@@ -8111,6 +8222,7 @@
         "required": [
           "supported",
           "installed",
+          "small_installed",
           "external",
           "ready",
           "cpus",
@@ -8217,6 +8329,9 @@
           "slots": {
             "type": "integer",
             "minimum": 0
+          },
+          "small_installed": {
+            "type": "boolean"
           },
           "stage": {
             "type": [
@@ -13169,6 +13284,13 @@
           }
         }
       },
+      "Separator": {
+        "type": "string",
+        "enum": [
+          "demucs",
+          "small"
+        ]
+      },
       "ServerSettings": {
         "type": "object",
         "description": "Settings of the whole server, edited in the panel by an administrator.",
@@ -14999,6 +15121,17 @@
             },
             "default": []
           },
+          "separator": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Separator"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "speech": {
             "type": "array",
             "items": {
@@ -15009,6 +15142,13 @@
               }
             },
             "default": []
+          },
+          "stems": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
           },
           "vocals": {
             "type": "array",
@@ -15983,17 +16123,21 @@
       },
       "TransitionPreview": {
         "type": "object",
-        "description": "Positions for auditioning an upcoming transition locally in the panel.",
+        "description": "Forecast for the panel. The server renders the transition itself on demand.",
         "required": [
           "kind",
           "fade_in",
           "fade_out",
+          "stem_vocal",
+          "stem_bass",
           "from_track",
           "from_time",
           "overlap",
           "speed",
           "outgoing_speed",
           "bass_swap",
+          "sound_change",
+          "sound",
           "from_gain",
           "to_gain"
         ],
@@ -16032,9 +16176,23 @@
             "type": "number",
             "format": "double"
           },
+          "sound": {
+            "type": "string",
+            "description": "Another value means that the processing before or after the transition is no longer the\nsame. Says nothing else, and differs after a restart."
+          },
+          "sound_change": {
+            "type": "boolean",
+            "description": "The sound of the station or of a playlist differs between the two songs."
+          },
           "speed": {
             "type": "number",
             "format": "double"
+          },
+          "stem_bass": {
+            "type": "boolean"
+          },
+          "stem_vocal": {
+            "type": "boolean"
           },
           "to_gain": {
             "type": "number",

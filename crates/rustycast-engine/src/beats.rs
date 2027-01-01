@@ -255,6 +255,8 @@ pub fn plan_beats(
                 && let Some((tail, lead)) = a.vocal_tail.zip(b.vocal_in)
                 && start + lead / speed * outgoing < end - tail
                 && lead / speed < secs
+                && !(outgoing == 1.
+                    && before.outro.as_ref().is_some_and(|o| o.covers_secs(start, secs)))
             {
                 reason = Vocals;
                 continue;

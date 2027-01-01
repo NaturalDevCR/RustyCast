@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use axum::http::StatusCode;
 use jiff::{Timestamp, tz::TimeZone};
 use rustycast_dsp::{DspSettings, Preset};
 use rustycast_engine::{
@@ -124,18 +125,25 @@ pub struct StreamInfo {
     pub url: String,
 }
 
-/// Positions for auditioning an upcoming transition locally in the panel.
+/// Forecast for the panel. The server renders the transition itself on demand.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct TransitionPreview {
     pub kind: engine::TransitionKind,
     pub fade_in: f64,
     pub fade_out: f64,
+    pub stem_vocal: bool,
+    pub stem_bass: bool,
     pub from_track: i64,
     pub from_time: f64,
     pub overlap: f64,
     pub speed: f64,
     pub outgoing_speed: f64,
     pub bass_swap: bool,
+    /// The sound of the station or of a playlist differs between the two songs.
+    pub sound_change: bool,
+    /// Another value means that the processing before or after the transition is no longer the
+    /// same. Says nothing else, and differs after a restart.
+    pub sound: String,
     pub from_gain: f32,
     pub to_gain: f32,
 }
@@ -375,6 +383,17 @@ pub struct Live {
     slot: Mutex<Option<usize>>,
 }
 
+/// The panel waits a little longer before it makes a preview of its own.
+const AUDITION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// To notice that a sound has changed without sending all of its settings.
+fn fingerprint(sounds: &[DspSettings]) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{sounds:?}").hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// For changes that do not come with a new track.
 const SOUND_FADE_SECS: f32 = 2.0;
 
@@ -404,6 +423,47 @@ pub fn timezone(name: &str) -> Result<TimeZone, String> {
         return Ok(TimeZone::system());
     }
     TimeZone::get(name).map_err(|_| format!("`{name}` is not a time zone"))
+}
+
+/// The own sound of a playlist, if it has any.
+fn find_playlist_sound(app: &App, playlist: Option<i64>) -> Option<PlaylistSound> {
+    let id = playlist?;
+    let playlist = app.store.playlist(id).ok()?;
+    let (preset, dsp) = find_preset(&app.store, &playlist.settings.preset?).ok()??;
+    Some(PlaylistSound { playlist: id, name: playlist.name, preset, dsp })
+}
+
+/// Whether the sound follows this track. A short announcement between two songs is no reason to
+/// change the sound twice.
+fn decides_sound(app: &App, d: Decision) -> bool {
+    !d.jingle
+        || d.source
+            .playlist()
+            .and_then(|p| app.store.playlist(p).ok())
+            .is_some_and(|p| p.settings.preset.is_some())
+}
+
+/// The sound changes along with the songs.
+fn sound_fade_secs(crossfade: f64) -> f32 {
+    (crossfade as f32).clamp(0.3, 12.0)
+}
+
+/// The entry of the sound schedule that applies.
+fn sound_slot(station: &Station, time: Timestamp) -> Option<usize> {
+    let tz = timezone(&station.settings.timezone).unwrap_or(TimeZone::UTC);
+    station
+        .settings
+        .dsp_schedule
+        .iter()
+        .position(|s| rustycast_scheduler::is_active(std::slice::from_ref(&s.window), time, &tz))
+}
+
+/// The sound that the schedule turns on. Without an entry it is that of the settings.
+fn slot_sound(store: &Store, station: &Station, slot: Option<usize>) -> DspSettings {
+    match slot.map(|i| find_preset(store, &station.settings.dsp_schedule[i].preset)) {
+        Some(Ok(Some((_, dsp)))) => dsp,
+        _ => station.dsp,
+    }
 }
 
 #[derive(Debug)]
@@ -951,11 +1011,7 @@ impl Live {
 
     /// Uses the preset of a playlist, or the sound of the station if there is none.
     fn use_playlist_sound(&self, app: &App, playlist: Option<i64>, fade_secs: f32) {
-        let wanted = playlist.and_then(|id| {
-            let playlist = app.store.playlist(id).ok()?;
-            let (preset, dsp) = find_preset(&app.store, &playlist.settings.preset?).ok()??;
-            Some(PlaylistSound { playlist: id, name: playlist.name, preset, dsp })
-        });
+        let wanted = find_playlist_sound(app, playlist);
         let changed = {
             let mut sound = lock(&self.playlist_sound);
             let changed = *sound != wanted;
@@ -1082,8 +1138,54 @@ impl Live {
 
     /// What is going to play. Blocks on the database.
     pub fn upcoming(&self, count: usize) -> ApiResult<Vec<UpcomingTrack>> {
+        Ok(self.forecast(count, None)?.0)
+    }
+
+    /// Renders the transition into an entry of the upcoming queue, as long as it is still the one
+    /// between these two tracks. Only reads: the program, the sound and the history stay as they
+    /// are. Blocks for as long as that takes.
+    pub(crate) fn audition(
+        &self,
+        index: usize,
+        (from, to): (i64, i64),
+        canceled: impl Fn() -> bool,
+    ) -> ApiResult<engine::Clip> {
+        let (_, plan) = self.forecast(index + 1, Some((from, to)))?;
+        let mut plan = plan.ok_or_else(ApiError::not_found)?;
+        // Forecasts have no number of their own, unlike what the engine has been given.
+        if plan.old.id != 0
+            && let Some(live) = self.engine().and_then(|e| e.snapshot())
+        {
+            if live.track() != plan.old.id {
+                return Err(ApiError::not_found());
+            }
+            plan.live = Some(live);
+        }
+        plan.render(AUDITION_TIMEOUT, canceled).map_err(|e| {
+            tracing::debug!(station = self.id, "preview: {e}");
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "preview_failed", e.to_string())
+        })
+    }
+
+    /// What is going to play, and everything about the transition into the last entry if it is the
+    /// one between the tracks `wanted`.
+    fn forecast(
+        &self,
+        count: usize,
+        wanted: Option<(i64, i64)>,
+    ) -> ApiResult<(Vec<UpcomingTrack>, Option<Box<engine::Audition>>)> {
+        let mut audition = None;
         let app = self.app().ok_or_else(ApiError::not_found)?;
-        let settings = &self.station().settings;
+        let station = self.station();
+        let settings = &station.settings;
+        let slot = *lock(&self.slot);
+        // The sound changes with the playlists and with the hours, as in `started` and `tick`.
+        let station_sound = |at| match sound_slot(&station, at) {
+            now if now == slot => self.dsp(),
+            later => slot_sound(&app.store, &station, later),
+        };
+        let mut playlist_sound = lock(&self.playlist_sound).as_ref().map(|p| p.dsp);
+        let mut playlist_sounds = HashMap::new();
         let mut at = Timestamp::now();
         let mut delay = StartDelay::default();
         let mut before = None;
@@ -1122,7 +1224,6 @@ impl Live {
         })?;
         let mut inputs = inputs(&app.store, self.id);
         update_ratings(&app.store, &rules, &mut planner);
-        let dsp = self.heard();
         let mut result = Vec::with_capacity(count);
         for _ in 0..count {
             let previous = at;
@@ -1165,6 +1266,15 @@ impl Live {
             if let (Some(m), Some((_, position))) = (matched, &before) {
                 at = previous + Duration::from_secs_f64(m.starts_in(*position));
             }
+            let usual = station_sound(at);
+            let sound_before = playlist_sound.unwrap_or(usual);
+            if decides_sound(&app, d) {
+                let playlist = d.source.playlist();
+                playlist_sound = *playlist_sounds
+                    .entry(playlist)
+                    .or_insert_with(|| find_playlist_sound(&app, playlist).map(|p| p.dsp));
+            }
+            let sound_after = playlist_sound.unwrap_or(usual);
             let preview = before.as_ref().and_then(|(old, position)| {
                 if !old.crossfade || !next.crossfade {
                     return None;
@@ -1182,19 +1292,61 @@ impl Live {
                 if overlap <= 0. {
                     return None;
                 }
-                let plan = old.transition_to(&next, overlap, matched, settings.auto_dj.bass_swap);
+                let from_track = previous_id?;
+                let from_time = matched.map_or(position + delay.mix.as_secs_f64(), |m| m.start);
+                let swap = settings.auto_dj.bass_swap;
+                let plan = old.forecast_transition(&next, from_time, overlap, matched, swap);
+                if wanted == Some((from_track, d.track))
+                    && result.len() + 1 == count
+                    && track.trashed_at.is_none()
+                {
+                    // Revalidate against both the library and the cache, including
+                    // a song which was already loaded when this request arrived.
+                    let original = app.store.track(from_track).ok()?;
+                    if original.trashed_at.is_some()
+                        || app.config.media_dir.join(original.path) != old.path
+                    {
+                        return None;
+                    }
+                    let mut outgoing = old.as_ref().clone();
+                    // The forecast only knows their place. Without the stems themselves the
+                    // engine mixes without them, on air as well as here.
+                    outgoing.outro = old
+                        .outro
+                        .is_some()
+                        .then(|| crate::library::deep::outro(&app, from_track, &old.path))
+                        .flatten();
+                    audition = Some(Box::new(engine::Audition {
+                        old: outgoing,
+                        new: next.clone(),
+                        at: from_time,
+                        matched,
+                        crossfade_secs: settings.crossfade_secs,
+                        beat_match: settings.beat_match,
+                        bass_swap: swap,
+                        before: sound_before,
+                        after: sound_after,
+                        sound_fade_secs: sound_fade_secs(settings.crossfade_secs),
+                        volume: station.volume,
+                        live: None,
+                    }));
+                }
                 Some(TransitionPreview {
+                    stem_vocal: plan.stem_vocal.is_some(),
+                    stem_bass: plan.stem_bass,
                     kind: plan.kind,
                     fade_in: plan.fade_in,
                     fade_out: plan.fade_out,
-                    from_track: previous_id?,
-                    from_time: matched.map_or(position + delay.mix.as_secs_f64(), |m| m.start),
+                    from_track,
+                    from_time,
                     overlap,
                     speed: matched.map_or(1., |m| m.speed),
                     outgoing_speed: matched.map_or(1., |m| m.outgoing),
                     bass_swap: plan.bass_swap,
-                    from_gain: old.playback_gain_db(&dsp),
-                    to_gain: next.playback_gain_db(&dsp),
+                    sound_change: sound_before != sound_after,
+                    sound: fingerprint(&[sound_before, sound_after]),
+                    from_gain: old.playback_gain_db(&sound_before),
+                    to_gain: next.playback_gain_db(&sound_after),
                 })
             });
             delay = next.next_start(cue_in, Some(seconds), settings.crossfade_secs);
@@ -1228,7 +1380,7 @@ impl Live {
                 relaxed: d.relaxed,
             });
         }
-        Ok(result)
+        Ok((result, audition))
     }
 
     /// Called every second.
@@ -1245,17 +1397,10 @@ impl Live {
             self.announce();
         }
 
-        let slots = &station.settings.dsp_schedule;
-        let slot = slots.iter().position(|s| {
-            rustycast_scheduler::is_active(std::slice::from_ref(&s.window), time, &tz)
-        });
+        let slot = sound_slot(&station, time);
         let changed = std::mem::replace(&mut *lock(&self.slot), slot) != slot;
         if changed {
-            let dsp = match slot.map(|i| find_preset(&app.store, &slots[i].preset)) {
-                Some(Ok(Some((_, dsp)))) => dsp,
-                _ => station.dsp,
-            };
-            let _ = self.change_sound(dsp, false);
+            let _ = self.change_sound(slot_sound(&app.store, &station, slot), false);
             if let Some(engine) = self.engine() {
                 engine.fade_dsp(self.heard(), SOUND_FADE_SECS);
             }
@@ -1410,14 +1555,9 @@ impl Live {
             );
         }
         *lock(&self.current) = Some(Current { now, instance });
-        let playlist = d.source.playlist();
-        let own = playlist
-            .and_then(|p| app.store.playlist(p).ok())
-            .is_some_and(|p| p.settings.preset.is_some());
-        // A short announcement between two songs is no reason to change the sound twice.
-        if own || !d.jingle {
-            let secs = self.station().settings.crossfade_secs as f32;
-            self.use_playlist_sound(app, playlist, secs.clamp(0.3, 12.0));
+        if decides_sound(app, d) {
+            let secs = sound_fade_secs(self.station().settings.crossfade_secs);
+            self.use_playlist_sound(app, d.source.playlist(), secs);
         }
         self.announce();
         app.emit(Event::Queue { station: self.id });
@@ -1478,9 +1618,18 @@ impl Live {
                 mix_at: track.manual.mix_at,
             })
         };
+        let path = app.config.media_dir.join(&track.path);
+        let outro = if jingle || !settings.auto_dj.entry.mode.adaptive() {
+            None
+        } else if id == 0 {
+            crate::library::deep::forecast_outro(app, track.id)
+        } else {
+            crate::library::deep::outro(app, track.id, &path)
+        };
         TrackRequest {
             id,
-            path: app.config.media_dir.join(&track.path),
+            path,
+            outro,
             gain_db: track.gain_db,
             normalization_db: gain,
             cue_in: entry_time(&track, d),

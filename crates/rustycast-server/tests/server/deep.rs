@@ -7,15 +7,21 @@ fn settings_survive_and_queue_requires_an_explicit_scope() {
     let admin = s.admin();
     let mut settings = s.api(&admin, "GET", URL, Value::Null).ok()["settings"].clone();
     assert_eq!(settings["automatic"], false);
+    assert_eq!(settings["separator"], "demucs");
+    assert_eq!(settings["stems"], false);
+    let mut pending = settings.clone();
+    pending["separator"] = json!("small");
+    assert_eq!(s.api(&admin, "PATCH", URL, pending).status, 409);
     // A 0.20 client omits exclusions and the new performance controls.
     let mut old = settings.clone();
-    for key in ["parallel", "gpu", "exclusions"] {
+    for key in ["parallel", "gpu", "exclusions", "separator", "stems"] {
         old.as_object_mut().unwrap().remove(key);
     }
     settings["parallel"] = json!(5);
     assert_eq!(s.api(&admin, "PATCH", URL, settings.clone()).status, 422);
     settings["parallel"] = json!(1);
     settings["gpu"] = json!(true);
+    settings["stems"] = json!(true);
     settings["exclusions"]["artists"] = json!("Local FM");
     s.api(&admin, "PATCH", URL, settings.clone()).ok();
     assert_eq!(s.api(&admin, "PATCH", URL, old).ok()["settings"], settings);
@@ -65,12 +71,19 @@ fn whole_library_queue_resumes_and_preserves_cached_results() {
 import json, os, sys, time
 from pathlib import Path
 assert os.environ["RUSTYCAST_DEEP_THREADS"] == "1"
+if sys.argv[-1] == "--install-small":
+    assert os.environ["RUSTYCAST_SEPARATOR"] == "small"
+    Path(os.environ["RUSTYCAST_FISSION_DIR"]).mkdir()
+    raise SystemExit(0)
 assert sys.argv[-1] == "--serve"
 with open(Path(__file__).with_name("starts"), "a") as f:
     print(os.getpid(), file=f)
 for line in sys.stdin:
     path, root = json.loads(line)
     root = Path(root)
+    if (root/"mix.f32").exists():
+        assert (root/"mix.f32").stat().st_size == 31 * 48000 * 8
+        (root/"tail.pcm").write_bytes((11 * 48000).to_bytes(8, "little") + bytes(7680000))
     (root/"progress.json").write_text('{"phase":"separating","device":"cpu","percent":42}')
     time.sleep(0.65)
     (root/"result.tmp").write_text('{"sections":[{"time":1,"kind":"intro"}],"vocals":[],"bars":[]}')
@@ -169,6 +182,48 @@ for line in sys.stdin:
     let done = browse(&s, "done");
     assert_eq!(done["total"], 2);
     assert_eq!(done["tracks"][0]["deep"], "done");
+    let mut upgrade = get(&s)["settings"].clone();
+    upgrade["stems"] = json!(true);
+    s.api(&admin, "PATCH", URL, upgrade.clone()).ok();
+    assert_eq!(add(&s, json!({"folder":"a"})), 1);
+    s.wait("cached track upgraded", || get(&s)["running"].is_null() && get(&s)["queued"] == 0);
+    assert!(!s.app.store.structure(first).unwrap().deep);
+    let selection = format!("/tracks/{first}/structure");
+    s.api(&admin, "POST", &selection, json!({"deep":true})).ok();
+    let details = s.api(&admin, "GET", &selection, Value::Null).ok();
+    assert_eq!(details["separator"], "demucs");
+    assert_eq!(details["stems"], true);
+    let cache = s.dir.path().join(format!("modules/stems-v1/{first}.pcm"));
+    assert_eq!(fs::metadata(&cache).unwrap().len(), 7680008);
+    assert_eq!(add(&s, json!({"folder":"a"})), 0);
+    fs::remove_file(&cache).unwrap();
+    assert_eq!(add(&s, json!({"tracks":[first]})), 1);
+    s.wait("missing stems regenerated", || cache.exists() && get(&s)["running"].is_null());
+    s.api(&admin, "POST", URL, json!({"action":"clear_stems"})).ok();
+    s.wait("clear stems", || get(&s)["stage"].is_null());
+    assert!(!cache.exists() && s.app.store.stem_identity(first).unwrap().is_none());
+    assert!(s.app.store.structure(first).unwrap().deep);
+    if get(&s)["disk"].as_u64().unwrap_or_default() >= 6 << 30 {
+        s.api(&admin, "POST", URL, json!({"action":"install_small"})).ok();
+        s.wait("optional model installed", || {
+            get(&s)["small_installed"] == true && get(&s)["stage"].is_null()
+        });
+        assert_eq!(get(&s)["settings"]["separator"], "demucs");
+        let mut small = upgrade.clone();
+        small["separator"] = json!("small");
+        small["parallel"] = json!(4);
+        assert_eq!(s.api(&admin, "PATCH", URL, small).ok()["slots"], 1);
+        assert_eq!(add(&s, json!({"folder":"b"})), 1);
+        s.wait("different separator", || get(&s)["running"].is_null() && get(&s)["queued"] == 0);
+        assert_eq!(add(&s, json!({"folder":"b"})), 0);
+    }
+    upgrade["stems"] = json!(false);
+    s.api(&admin, "PATCH", URL, upgrade).ok();
+    if get(&s)["small_installed"] == true {
+        assert_eq!(add(&s, json!({"folder":"b"})), 1);
+        s.wait("back to Demucs", || get(&s)["running"].is_null() && get(&s)["queued"] == 0);
+        assert_eq!(add(&s, json!({"folder":"b"})), 0);
+    }
     tone(s.dir.path().join("media/a/skip.wav"), 655., 31.);
     tone(s.dir.path().join("media/a/new.wav"), 600., 31.);
     s.app.scan.notify();
@@ -248,5 +303,70 @@ fn restricted_managers_cannot_install_or_queue_other_stations() {
     assert_eq!(s.api(&manager, "POST", queue, json!({"tracks":[id]})).status, 404);
     assert!(s.app.store.deep_track(Some(id), Some(&[own])).unwrap().is_none());
     assert!(s.app.store.deep_track(Some(id), None).unwrap().is_some());
+    s.shut_down();
+}
+
+#[test]
+fn preview_renders_only_the_selected_queue_pair_and_rechecks_its_audio() {
+    use sha2::{Digest, Sha256};
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let mut settings = s.api(&admin, "GET", URL, Value::Null).ok()["settings"].clone();
+    settings["stems"] = json!(true);
+    s.api(&admin, "PATCH", URL, settings).ok();
+    let path = format!("/stations/{id}/settings");
+    let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
+    station["settings"]["auto_dj"]["entry"]["mode"] = json!("smart");
+    station["settings"]["auto_dj"]["bass_swap"] = json!(true);
+    station["settings"]["crossfade_secs"] = json!(2.);
+    station["settings"]["beat_match"] = json!(false);
+    s.api(&admin, "PUT", &path, station).ok();
+    let songs = s.api(&admin, "GET", "/tracks", Value::Null).ok();
+    let cache = s.dir.path().join("modules/stems-v1");
+    std::fs::create_dir_all(&cache).unwrap();
+    let mut pcm = vec![0; rustycast_engine::Outro::BYTES];
+    for frame in pcm[8..].chunks_exact_mut(8) {
+        frame[5] = 12;
+    }
+    for song in songs["tracks"].as_array().unwrap() {
+        let track = song["id"].as_i64().unwrap();
+        let cue = json!({"cue_in":1., "cue_out":7., "mix_at":5.});
+        s.api(&admin, "PUT", &format!("/tracks/{track}/cue"), cue).ok();
+        let hash = s.app.store.audio_identity(track).unwrap();
+        let key = Sha256::new().chain_update(&hash).chain_update(&pcm).finalize();
+        let model = rustycast_cues::Deep {
+            separator: Default::default(),
+            stem_digest: Some(rustycast_server::app::hex(&key)),
+            vocals: vec![],
+            sections: vec![],
+            bars: vec![],
+        };
+        s.app.store.use_model(track, &hash, true, Some(&model)).unwrap();
+        std::fs::write(cache.join(format!("{track}.pcm")), &pcm).unwrap();
+    }
+    let url = format!("/stations/{id}/queue/preview");
+    let queue = format!("/stations/{id}/queue?count=4");
+    let rows = s.api(&admin, "GET", &queue, Value::Null).ok();
+    let row = &rows[3];
+    assert_eq!(row["preview"]["stem_bass"], true, "{row}");
+    let from = row["preview"]["from_track"].as_i64().unwrap();
+    let mut body = json!({"from_track":from, "track":row["track"], "index":3});
+    let post = |body| s.api(&admin, "POST", &url, body);
+    let answer = post(body.clone());
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.header("cache-control"), "private, no-store");
+    assert_eq!(answer.header("x-preview-stems"), "bass");
+    // Three seconds before, two of fades and four after, in two versions.
+    let frames = 9 * 48_000;
+    assert_eq!(answer.body.len(), frames * 16, "{row}");
+    assert!(answer.body.chunks_exact(8).any(|f| f[..4] != f[4..]));
+    // As on air, damaged stems are left out and the filters take their place.
+    pcm[100] = 1;
+    std::fs::write(cache.join(format!("{from}.pcm")), &pcm).unwrap();
+    let answer = post(body.clone());
+    assert_eq!((answer.status, answer.header("x-preview-stems")), (200, "none"));
+    body["track"] = json!(9999);
+    assert_eq!(post(body).status, 404);
     s.shut_down();
 }

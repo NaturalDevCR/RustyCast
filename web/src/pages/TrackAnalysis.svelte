@@ -131,6 +131,12 @@
         </div>
       {/if}
     </div>
+    {#if map.cached}
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="tag">{map.separator === 'small' ? 'Stem Fission Small' : 'Demucs'}</span>
+        {#if map.stems}<span class="tag">{t('deep.stems_ready')}</span>{/if}
+      </div>
+    {/if}
     {#if map.processing}
       <p role="status" class="hint">{t(retry ? 'reconnecting' : 'entry.wait')}</p>
     {:else if map.failed}
