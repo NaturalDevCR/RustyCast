@@ -11,3 +11,4 @@ run() {
 }
 run -e STAGE=prepare
 run -e STAGE=test --network none
+run -e STAGE=small
