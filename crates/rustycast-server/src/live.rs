@@ -29,7 +29,11 @@ use crate::error::{ApiError, ApiResult};
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct StationStatus {
-    /// Live song transitions since station startup, excluding skips and jingles.
+    /// Active matching mode. Disabled stations keep their previous counts.
+    pub beat_mode: Option<engine::BeatMode>,
+    /// Persisted song transitions per mode. Skips, jingles and previews are excluded.
+    pub beat_stats_by_mode: BTreeMap<engine::BeatMode, BTreeMap<engine::BeatOutcome, u64>>,
+    /// Combined totals for clients predating the per-mode breakdown.
     pub beat_stats: BTreeMap<engine::BeatOutcome, u64>,
     pub id: i64,
     pub slug: String,
@@ -345,7 +349,7 @@ struct Current {
 }
 
 pub struct Live {
-    beat_stats: Mutex<BTreeMap<engine::BeatOutcome, u64>>,
+    beat_stats: Mutex<rustycast_store::BeatStats>,
     pub id: i64,
     app: Weak<App>,
     station: RwLock<Arc<Station>>,
@@ -430,8 +434,8 @@ impl rustycast_scheduler::BeatPlanner for BeatLibrary {
                 mix_at: data.mix_at,
                 crossfade: true,
                 smart: self.adaptive.then(|| m.smart()),
+                beat_mode: self.mode,
                 beats: Some(Beats {
-                    mode: self.mode,
                     profiles: data.profiles.clone(),
                     phrases: if self.phrases && data.beats.bars {
                         data.phrases.clone()
@@ -574,7 +578,7 @@ impl Live {
         let mood = app.store.planner_state(id)?.and_then(|s| s.mood);
         let moods = app.store.moods(id)?;
         let live = Arc::new(Self {
-            beat_stats: Mutex::default(),
+            beat_stats: Mutex::new(app.store.beat_stats(id)?),
             id,
             app: Arc::downgrade(app),
             station: RwLock::new(Arc::new(station)),
@@ -825,8 +829,15 @@ impl Live {
         });
         let has_mp3 =
             station.settings.outputs.iter().any(|o| matches!(o.format, Format::Mp3 { .. }));
+        let beat_stats_by_mode = lock(&self.beat_stats).clone();
+        let mut beat_stats = BTreeMap::new();
+        for (&outcome, &count) in beat_stats_by_mode.values().flatten() {
+            *beat_stats.entry(outcome).or_default() += count;
+        }
         StationStatus {
-            beat_stats: lock(&self.beat_stats).clone(),
+            beat_mode: station.settings.beat_match.then_some(station.settings.auto_dj.beat_mode),
+            beat_stats_by_mode,
+            beat_stats,
             id: self.id,
             slug: slug.clone(),
             name: station.name.clone(),
@@ -1310,8 +1321,14 @@ impl Live {
                 }
             }
             StationEvent::Mixer(MixerEvent::Silence) => {}
-            StationEvent::Mixer(MixerEvent::Beat(outcome)) => {
-                *lock(&self.beat_stats).entry(outcome).or_default() += 1;
+            StationEvent::Mixer(MixerEvent::Beat { mode, outcome }) => {
+                // This runs on the event worker, outside the audio thread.
+                if let Err(e) = app.store.count_beat(self.id, mode, outcome) {
+                    tracing::error!(station = self.id, "saving beat statistics: {e}");
+                } else {
+                    *lock(&self.beat_stats).entry(mode).or_default().entry(outcome).or_default() +=
+                        1;
+                }
             }
             StationEvent::State(state) => {
                 if state == StationState::Idle {
@@ -1452,7 +1469,6 @@ impl Live {
                 Vec::new()
             };
             Some(Beats {
-                mode,
                 profiles: structure.profiles.into(),
                 phrases,
                 grid: beats.grid,
@@ -1472,6 +1488,7 @@ impl Live {
             mix_at: cue.mix_at,
             crossfade: !jingle,
             smart: (settings.auto_dj.entry.mode.adaptive() && !jingle).then(|| d.mix.smart()),
+            beat_mode: settings.auto_dj.beat_mode,
             beats: if jingle || !settings.beat_match { None } else { beats() },
             title: track.title,
             artist: (!track.artist.is_empty()).then_some(track.artist),

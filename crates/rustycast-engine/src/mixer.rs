@@ -38,7 +38,10 @@ pub enum EndReason {
 
 #[derive(Clone, Debug)]
 pub enum MixerEvent {
-    Beat(crate::BeatOutcome),
+    Beat {
+        mode: crate::BeatMode,
+        outcome: crate::BeatOutcome,
+    },
     Started {
         track: Arc<TrackRequest>,
     },
@@ -297,13 +300,7 @@ impl Mixer {
         let matched = || {
             earliest(&playing.track, fade).map(|at| {
                 // The outgoing WSOLA runs on the decoder, ahead of the audio thread.
-                if fade > 0.
-                    && playing
-                        .track
-                        .beats
-                        .as_ref()
-                        .is_some_and(|b| b.mode != crate::BeatMode::Conservative)
-                {
+                if fade > 0. && playing.track.beat_mode != crate::BeatMode::Conservative {
                     at - RAMP * 1.03 - fade - LOOKAHEAD_SECS
                 } else {
                     at
@@ -433,7 +430,7 @@ impl Mixer {
                 if deck.beat_match.is_some() && !matches!(self.match_in(), Some((0, _))) {
                     outcome = crate::BeatOutcome::Late;
                 }
-                events.push(MixerEvent::Beat(outcome));
+                events.push(MixerEvent::Beat { mode: deck.track.beat_mode, outcome });
             }
             self.leave(fade_out, reason, events);
             let deck = self.next.take().expect("transition requires a prepared track");
@@ -979,8 +976,8 @@ mod tests {
         TrackRequest {
             cue_out: Some(secs),
             mix_at: Some(secs - 0.3),
+            beat_mode: crate::BeatMode::Conservative,
             beats: Some(Beats {
-                mode: crate::BeatMode::Conservative,
                 profiles: Default::default(),
                 phrases: vec![],
                 grid: Grid::steady(bpm as f32, 0.25),
@@ -1009,6 +1006,29 @@ mod tests {
     }
 
     #[test]
+    fn missing_grids_count_under_the_incoming_mode_only_on_air() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = track(1, constant(dir.path(), "a.wav", 0.3, 6.));
+        let b = TrackRequest {
+            beat_mode: crate::BeatMode::Dj,
+            ..track(2, constant(dir.path(), "b.wav", 0.2, 6.))
+        };
+        let mut rig = Rig::new(vec![a, b], 2.);
+        rig.run(2.);
+        assert!(!rig.events.iter().any(|(_, e)| matches!(e, MixerEvent::Beat { .. })));
+        rig.run(4.);
+        let events: Vec<_> = rig
+            .events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                MixerEvent::Beat { mode, outcome } => Some((*mode, *outcome)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events, [(crate::BeatMode::Dj, crate::BeatOutcome::Grid)]);
+    }
+
+    #[test]
     fn smart_preserves_the_samples_of_an_existing_match() {
         let dir = tempfile::tempdir().unwrap();
         let a = clicks(dir.path(), "a.wav", 120., 0.5, 45.);
@@ -1016,14 +1036,14 @@ mod tests {
         let render = |mode| {
             let mut tracks = vec![a.clone(), b.clone()];
             for t in &mut tracks {
-                t.beats.as_mut().unwrap().mode = mode;
+                t.beat_mode = mode;
             }
             let mut rig = Rig::new(tracks, 8.);
             rig.run(74.);
             assert!(
                 rig.events
                     .iter()
-                    .any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::Aligned)))
+                    .any(|(_, e)| matches!(e, MixerEvent::Beat { mode: actual, outcome: crate::BeatOutcome::Aligned } if *actual == mode))
             );
             let from = secs_to_frames(rig.onset()) as usize * 2;
             rig.audio[from..from + 70 * 96000].to_vec()
@@ -1039,13 +1059,14 @@ mod tests {
         let mut a = clicks(dir.path(), "a.wav", 120., 0.5, 32.);
         let mut b = clicks(dir.path(), "b.wav", 132., 0.4, 65.);
         for t in [&mut a, &mut b] {
-            t.beats.as_mut().unwrap().mode = crate::BeatMode::Smart;
+            t.beat_mode = crate::BeatMode::Smart;
         }
         let mut rig = Rig::new(vec![a, b], 8.);
         rig.run(34.);
-        assert!(
-            rig.events.iter().any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::Late)))
-        );
+        assert!(rig.events.iter().any(|(_, e)| matches!(
+            e,
+            MixerEvent::Beat { mode: crate::BeatMode::Smart, outcome: crate::BeatOutcome::Late }
+        )));
         assert!(rig.mixer.current.as_ref().unwrap().deck.beat_match.is_none());
         assert!((rig.started()[1].1 - rig.onset() - 31.7).abs() < 0.03);
     }
@@ -1057,7 +1078,7 @@ mod tests {
             let mut a = clicks(dir.path(), "a.wav", 120., 0.5, 65.);
             let mut b = clicks(dir.path(), "b.wav", bpm, 0.4, 65.);
             for t in [&mut a, &mut b] {
-                t.beats.as_mut().unwrap().mode = crate::BeatMode::Smart;
+                t.beat_mode = crate::BeatMode::Smart;
             }
             let m = beat_match(&a, &b, 8.).unwrap();
             let mut rig = Rig::new(vec![a, b], 8.);
@@ -1065,11 +1086,13 @@ mod tests {
             let onset = rig.onset();
             let mix = onset + m.ramp_start() + RAMP;
             assert!((rig.started()[1].1 - mix).abs() < 0.021);
-            assert!(
-                rig.events
-                    .iter()
-                    .any(|(_, e)| matches!(e, MixerEvent::Beat(crate::BeatOutcome::SharedTempo)))
-            );
+            assert!(rig.events.iter().any(|(_, e)| matches!(
+                e,
+                MixerEvent::Beat {
+                    mode: crate::BeatMode::Smart,
+                    outcome: crate::BeatOutcome::SharedTempo
+                }
+            )));
             let clicks = rig.clicks();
             let period = 0.5 / m.outgoing;
             let first = mix + 0.25 / m.speed;
@@ -1160,8 +1183,8 @@ mod tests {
             cue_in: found.cue_in,
             cue_out: Some(found.cue_out),
             mix_at: Some(found.mix_at),
+            beat_mode: crate::BeatMode::Conservative,
             beats: Some(Beats {
-                mode: crate::BeatMode::Conservative,
                 profiles: Default::default(),
                 phrases: vec![],
                 grid: found.rhythm.grid,

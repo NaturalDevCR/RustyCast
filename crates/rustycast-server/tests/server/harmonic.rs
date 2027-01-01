@@ -473,3 +473,31 @@ fn separate_and_compare_local_models() {
     assert_eq!(select(false)["sections"], fast["sections"]);
     assert_eq!(select(true)["sections"], result["sections"]);
 }
+
+#[test]
+fn station_restores_all_modes_and_switching_keeps_each_count() {
+    use rustycast_engine::{BeatMode::*, BeatOutcome::*};
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    s.app.store.count_beat(id, Smart, SharedTempo).unwrap();
+    s.app.store.count_beat(id, Conservative, Tempo).unwrap();
+    s.app.store.count_beat(id, Dj, Aligned).unwrap();
+    let s = Server::open(s.shut_down());
+    let path = format!("/stations/{id}/settings");
+    for mode in ["conservative", "smart", "dj"] {
+        let mut body = s.api(&admin, "GET", &path, Value::Null).ok();
+        body["settings"]["beat_match"] = json!(true);
+        body["settings"]["auto_dj"]["beat_mode"] = json!(mode);
+        s.api(&admin, "PUT", &path, body).ok();
+        let status = s.status(&admin, id);
+        assert_eq!(status["beat_mode"], mode);
+        assert_eq!(
+            status["beat_stats_by_mode"],
+            json!({
+                "conservative":{"tempo":1},"smart":{"shared_tempo":1},"dj":{"aligned":1}
+            })
+        );
+        assert_eq!(status["beat_stats"], json!({"tempo":1,"shared_tempo":1,"aligned":1}));
+    }
+}

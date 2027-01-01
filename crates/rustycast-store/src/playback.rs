@@ -1,3 +1,5 @@
+use rustycast_engine::{BeatMode, BeatOutcome};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::{OptionalExtension, Row, params};
@@ -156,7 +158,39 @@ fn facts() -> String {
     )
 }
 
+pub type BeatStats = BTreeMap<BeatMode, BTreeMap<BeatOutcome, u64>>;
+
 impl Store {
+    /// Mode and outcome use their serialized names, independent of enum ordering.
+    pub fn count_beat(&self, station: i64, mode: BeatMode, outcome: BeatOutcome) -> Result<()> {
+        self.write(|t| {
+            t.execute(
+                "INSERT INTO beat_stats(station,mode,outcome,count)
+                       VALUES (?1,json_extract(?2,'$'),json_extract(?3,'$'),1)
+                       ON CONFLICT(station,mode,outcome) DO UPDATE SET count=count+1",
+                params![station, Json(mode), Json(outcome)],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn beat_stats(&self, station: i64) -> Result<BeatStats> {
+        self.read(|c| {
+            let mut query = c.prepare_cached(
+                "SELECT json_quote(mode),json_quote(outcome),count
+                                            FROM beat_stats WHERE station=?1",
+            )?;
+            let mut rows = query.query([station])?;
+            let mut stats = BeatStats::new();
+            while let Some(r) = rows.next()? {
+                let Json(mode) = r.get(0)?;
+                let Json(outcome) = r.get(1)?;
+                stats.entry(mode).or_default().insert(outcome, r.get::<_, i64>(2)? as u64);
+            }
+            Ok(stats)
+        })
+    }
+
     /// Aggregate likes and total votes for songs that reach the minimum.
     pub fn dj_ratings(&self, minimum: u32) -> Result<std::collections::HashMap<i64, (u32, u32)>> {
         self.read(|c| {

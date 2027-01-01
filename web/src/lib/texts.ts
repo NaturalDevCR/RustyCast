@@ -809,13 +809,20 @@ export const texts = {
     'Use Smart transitions and give beat alignment more weight when choosing songs.',
     'Usa la sincronización inteligente y da más prioridad a los beats al elegir canciones.',
   ],
-  'beat_match.stats': [
-    'Beats aligned · {matched} of {total}',
-    'Beats sincronizados · {matched} de {total}',
+  'beat_match.count': ['{matched} of {total}', '{matched} de {total}'],
+  'beat_match.empty': ['No transitions yet', 'Sin transiciones aún'],
+  'beat_match.all': ['All modes', 'Todos los modos'],
+  'beat_match.delta': [
+    'Smart vs. Conservative · {diff} percentage points',
+    'Inteligente frente a Conservador · {diff} puntos porcentuales',
   ],
-  'beat_match.session': [
-    'Live transitions since startup, excluding skips and jingles.',
-    'Transiciones al aire desde el arranque, sin saltos ni cuñas.',
+  'beat_match.saved': [
+    'Saved per mode across restarts. Select a mode for details. Only live song transitions count. Skips and jingles are excluded.',
+    'Se guardan por modo incluso al reiniciar. Selecciona un modo para ver el detalle. Solo cuentan las transiciones al aire, sin saltos ni cuñas.',
+  ],
+  'beat_match.energy_hint': [
+    'An energy gap means the ending and the next opening differ by more than 2 energy points.',
+    'Hay diferencia de energía cuando el final de una canción y el inicio de la siguiente difieren en más de 2 puntos.',
   ],
   'beat_match.aligned': [
     'Incoming tempo adjusted or already aligned',
