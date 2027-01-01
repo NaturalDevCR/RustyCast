@@ -8,7 +8,16 @@ use rustycast_cues::Profile;
 use std::sync::Arc;
 
 #[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, utoipa::ToSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    utoipa::ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum BeatOutcome {
@@ -38,7 +47,6 @@ const BACK_SECS: f64 = 20.0;
 /// What has to be known about a song to match its beats. Only for songs with a reliable beat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Beats {
-    pub mode: BeatMode,
     /// Two-second source windows, including any corrected voice analysis.
     pub profiles: Arc<[Profile]>,
     /// Estimated phrase boundaries, in source seconds. Empty when alignment is off.
@@ -153,7 +161,7 @@ pub fn plan_beats(
     }
     let (old, new) = before.beats.as_ref().zip(next.beats.as_ref()).ok_or(Grid)?;
     let compatible = old.key.compatible().contains(&new.key);
-    let extended = new.mode != BeatMode::Conservative;
+    let extended = next.beat_mode != BeatMode::Conservative;
     if !compatible && (!extended || old.profiles.is_empty() || new.profiles.is_empty()) {
         return Err(Key);
     }
@@ -307,7 +315,6 @@ mod tests {
     /// 200 seconds with an automatic mix point at 190.
     fn song(bpm: f32, offset: f32) -> TrackRequest {
         let beats = Beats {
-            mode: BeatMode::Conservative,
             profiles: Default::default(),
             phrases: vec![],
             grid: Grid::new(vec![Anchor { time: offset, bpm }]),
@@ -317,6 +324,7 @@ mod tests {
             mix_at: None,
         };
         TrackRequest {
+            beat_mode: BeatMode::Conservative,
             cue_out: Some(200.0),
             mix_at: Some(190.0),
             crossfade: true,
@@ -411,11 +419,11 @@ mod tests {
             let b = song(bpm, 0.1);
             let original = beat_match(&a, &b, 8.).unwrap();
             for mode in [BeatMode::Smart, BeatMode::Dj] {
-                let b = change(b.clone(), |b| b.mode = mode);
+                let b = TrackRequest { beat_mode: mode, ..b.clone() };
                 assert_eq!(beat_match(&a, &b, 8.), Some(original));
             }
         }
-        let smart = |bpm| change(song(bpm, 0.1), |b| b.mode = BeatMode::Smart);
+        let smart = |bpm| TrackRequest { beat_mode: BeatMode::Smart, ..song(bpm, 0.1) };
         for bpm in [110., 132., 66., 264.] {
             let m = plan_beats(&a, &smart(bpm), 8.).unwrap();
             assert_eq!(m.outcome(), BeatOutcome::SharedTempo);
@@ -435,8 +443,8 @@ mod tests {
             Profile { rhythm: 0.7, level: 0.6, bass: 0.3, density: 0.15, ..Default::default() };
         let tune = Profile { density: 0.7, ..drums };
         let song_with = |k, p| {
-            change(song(120., 0.), |b| {
-                b.mode = BeatMode::Smart;
+            let smart = TrackRequest { beat_mode: BeatMode::Smart, ..song(120., 0.) };
+            change(smart, |b| {
                 b.key = key(k);
                 b.profiles = vec![p; 100].into();
             })
@@ -448,7 +456,9 @@ mod tests {
         assert_eq!(plan_beats(&song_with("8A", tune), &b, 8.), Err(BeatOutcome::Key));
         let vocal = song_with("2B", Profile { voice: 0.5, ..drums });
         assert_eq!(plan_beats(&a, &vocal, 8.), Err(BeatOutcome::Key));
-        assert!(beat_match(&a, &change(b, |b| b.mode = BeatMode::Conservative), 8.).is_none());
+        assert!(
+            beat_match(&a, &TrackRequest { beat_mode: BeatMode::Conservative, ..b }, 8.).is_none()
+        );
     }
 
     #[test]
@@ -458,7 +468,7 @@ mod tests {
         a.smart = Some(crate::SmartMix { vocal_tail: Some(15.), ..Default::default() });
         b.smart = Some(crate::SmartMix { vocal_in: Some(1.), ..Default::default() });
         assert_eq!(plan_beats(&a, &b, 8.), Err(BeatOutcome::Vocals));
-        b.beats.as_mut().unwrap().mode = BeatMode::Smart;
+        b.beat_mode = BeatMode::Smart;
         assert_eq!(plan_beats(&a, &b, 8.).unwrap().start, 184.);
     }
 

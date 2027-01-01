@@ -24,6 +24,8 @@ pub struct TrackRequest {
     pub mix_at: Option<f64>,
     /// Whether this track may overlap with its neighbours. Off for jingles and announcements.
     pub crossfade: bool,
+    /// Mode selected when this track was prepared, even when analysis is missing.
+    pub beat_mode: crate::BeatMode,
     /// Known and reliable beats, to match those of the neighbours.
     pub beats: Option<Beats>,
     pub smart: Option<crate::SmartMix>,

@@ -1274,6 +1274,12 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await stats.locator('summary').click()
   await expect(stats.getByText('Missing analysis or unstable beats')).toBeVisible()
   await expect(stats.locator('dd').first()).toContainText('100 %')
+  await expect(stats.locator('summary')).toContainText('DJ')
+  await stats.getByRole('button', { name: /^Smart/ }).click()
+  await expect(stats.getByRole('heading')).toContainText('No transitions yet')
+  await expect(stats.locator('dd')).toHaveCount(0)
+  await stats.getByRole('button', { name: /^DJ/ }).click()
+  await expect(stats.locator('dd').first()).toContainText('100 %')
   // So does the song on air. All of them, because the next one may begin at any time.
   const all = (await (await page.request.get('/api/v1/tracks')).json()).tracks
   const correctAll = async (data: { bpm?: number; key?: string; energy?: number }) => {

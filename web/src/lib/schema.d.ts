@@ -5798,9 +5798,16 @@ export interface components {
             timezone: string;
         };
         StationStatus: {
-            /** @description Live song transitions since station startup, excluding skips and jingles. */
+            beat_mode?: components["schemas"]["BeatMode"] | null;
+            /** @description Combined totals for clients predating the per-mode breakdown. */
             beat_stats: {
                 [key: string]: number;
+            };
+            /** @description Persisted song transitions per mode. Skips, jingles and previews are excluded. */
+            beat_stats_by_mode: {
+                [key: string]: {
+                    [key: string]: number;
+                };
             };
             /** @description Silent because of its closing hours. */
             closed: boolean;

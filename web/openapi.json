@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.24.0"
+    "version": "0.25.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -14600,6 +14600,7 @@
       "StationStatus": {
         "type": "object",
         "required": [
+          "beat_stats_by_mode",
           "beat_stats",
           "id",
           "slug",
@@ -14615,9 +14616,20 @@
           "streams"
         ],
         "properties": {
+          "beat_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BeatMode",
+                "description": "Active matching mode. Disabled stations keep their previous counts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "beat_stats": {
             "type": "object",
-            "description": "Live song transitions since station startup, excluding skips and jingles.",
+            "description": "Combined totals for clients predating the per-mode breakdown.",
             "additionalProperties": {
               "type": "integer",
               "format": "int64",
@@ -14636,6 +14648,41 @@
                 "vocals",
                 "ending",
                 "late"
+              ]
+            }
+          },
+          "beat_stats_by_mode": {
+            "type": "object",
+            "description": "Persisted song transitions per mode. Skips, jingles and previews are excluded.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "propertyNames": {
+                "type": "string",
+                "enum": [
+                  "aligned",
+                  "shared_tempo",
+                  "grid",
+                  "key",
+                  "energy",
+                  "tempo",
+                  "timing",
+                  "vocals",
+                  "ending",
+                  "late"
+                ]
+              }
+            },
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "conservative",
+                "smart",
+                "dj"
               ]
             }
           },

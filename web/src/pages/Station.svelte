@@ -27,6 +27,7 @@
   import { attempt } from '../lib/toast.svelte'
   import { votes } from '../lib/votes.svelte'
   import { ask } from '../ui/ask.svelte'
+  import BeatStats from '../ui/BeatStats.svelte'
   import Ambient from '../ui/Ambient.svelte'
   import Copy from '../ui/Copy.svelte'
   import Cover from '../ui/Cover.svelte'
@@ -41,9 +42,6 @@
 
   let { id }: { id: number } = $props()
   const s = $derived(live.stations.get(id)!)
-  const stats = $derived(s.beat_stats ?? {})
-  const total = $derived(Object.values(stats).reduce((sum, n) => sum + n, 0))
-  const matched = $derived((stats.aligned ?? 0) + (stats.shared_tempo ?? 0))
   const params = $derived({ path: { station: id } })
   onDestroy(() => monitor.stopPreview())
   const operator = $derived(live.can('operator'))
@@ -278,22 +276,7 @@
           {/if}
         </div>
       </div>
-      {#if total > 0}
-        <details class="border-t border-line px-5 py-3 text-sm">
-          <summary class="cursor-pointer font-medium">
-            {t('beat_match.stats', { matched, total })} · {Math.round((100 * matched) / total)} %
-          </summary>
-          <p class="hint mt-2">{t('beat_match.session')}</p>
-          <dl class="mt-2 grid gap-1">
-            {#each Object.entries(stats).sort((a, b) => b[1] - a[1]) as [outcome, n] (outcome)}
-              <div class="flex justify-between gap-2">
-                <dt>{t(`beat_match.${outcome as S['BeatOutcome']}`)}</dt>
-                <dd class="num shrink-0">{n} · {Math.round((100 * n) / total)} %</dd>
-              </div>
-            {/each}
-          </dl>
-        </details>
-      {/if}
+      {#key id}<BeatStats station={s} />{/key}
       <ol>
         {#each upcoming as u, i (`${i}-${u.track}`)}
           <li class="group flex items-center gap-3 border-t border-line px-5 py-2">
