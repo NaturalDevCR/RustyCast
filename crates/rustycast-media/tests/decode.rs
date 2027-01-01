@@ -152,6 +152,94 @@ fn common_formats_decode_correctly() {
     assert!(tested >= 6, "only {tested} formats could be tested");
 }
 
+/// Something that is different at every moment, so that even one missing sample is noticed.
+fn sweep(path: &Path, rate: u32, secs: f32) {
+    let mut noise = 1u32;
+    let mut low = 0.0f32;
+    let mut phase = 0.0f32;
+    let frames = (secs * rate as f32) as usize;
+    write_wav(
+        path,
+        rate,
+        2,
+        (0..frames).map(|i| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            low += 0.2 * (noise as f32 / u32::MAX as f32 - 0.5 - low);
+            let freq = 200.0 + 1800.0 * i as f32 / frames as f32;
+            phase = (phase + freq / rate as f32).fract();
+            let tone = 0.3 * (2.0 * PI * phase).sin();
+            vec![tone + 0.5 * low, 0.7 * tone - 0.5 * low]
+        }),
+    );
+}
+
+#[test]
+fn a_jump_lands_on_the_same_samples() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for rate in [44_100, 48_000, 96_000] {
+        let path = dir.path().join(format!("{rate}.wav"));
+        sweep(&path, rate, 20.0);
+        files.push((path, 1e-5));
+    }
+    let source = files[0].0.clone();
+    let formats: &[(&str, &[&str], f32)] = &[
+        ("cbr.mp3", &["-c:a", "libmp3lame", "-b:a", "192k"], 1e-3),
+        ("vbr.mp3", &["-c:a", "libmp3lame", "-q:a", "2"], 1e-3),
+        ("plain.mp3", &["-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0"], 1e-3),
+        ("a.flac", &[], 1e-5),
+        ("a.aiff", &[], 1e-5),
+        // AAC replaces noise by other noise, which is never the same. One sample too early or too
+        // late would be a difference of 0.08.
+        ("aac.m4a", &["-c:a", "aac", "-b:a", "192k"], 0.03),
+        ("alac.m4a", &["-c:a", "alac"], 1e-5),
+        ("raw.aac", &["-c:a", "aac", "-b:a", "192k"], 0.03),
+        ("a.ogg", &["-c:a", "vorbis", "-strict", "-2", "-b:a", "192k"], 1e-3),
+        ("a.opus", &["-c:a", "libopus", "-b:a", "160k"], 1e-2),
+    ];
+    for (name, options, tolerance) in formats.iter().filter(|_| ffmpeg_available()) {
+        let path = dir.path().join(name);
+        let made = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-i"])
+            .arg(&source)
+            .args(*options)
+            .arg(&path)
+            .status()
+            .unwrap();
+        if made.success() {
+            files.push((path, *tolerance));
+        }
+    }
+    // Cut out of a longer one: the first packets refer to others that are missing.
+    if let Ok(whole) = std::fs::read(dir.path().join("plain.mp3")) {
+        let path = dir.path().join("cut.mp3");
+        std::fs::write(&path, &whole[whole.len() / 5..]).unwrap();
+        files.push((path, 1e-3));
+    }
+    for (path, tolerance) in files {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let whole = decode(&path).unwrap();
+        for frame in [300_001u64, 480_000, 700_123] {
+            let (mut decoder, start) = Decoder::open_near(&path, frame).unwrap();
+            let mut out = Vec::new();
+            while decoder.read(&mut out).unwrap() {}
+            let skip = (frame - start) as usize * 2;
+            let expected = &whole[frame as usize * 2..];
+            let worst =
+                out[skip..].iter().zip(expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(start > frame - 48_000 && start <= frame, "{name} begins at {start}");
+            assert_eq!(out.len() - skip, expected.len(), "{name}");
+            assert!(worst < tolerance, "{name} at {frame} differs by {worst}");
+        }
+        // Too early to be worth it, or not there at all.
+        for frame in [0, 20_000, u64::MAX / 2] {
+            assert_eq!(Decoder::open_near(&path, frame).unwrap().1, 0, "{name} at {frame}");
+        }
+    }
+}
+
 #[test]
 fn vorbis_decodes_correctly() {
     let dir = tempfile::tempdir().unwrap();

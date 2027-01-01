@@ -28,6 +28,8 @@ mod harmonic;
 mod listeners;
 #[path = "server/moods.rs"]
 mod moods;
+#[path = "server/preview.rs"]
+mod preview;
 #[path = "server/rules.rs"]
 mod rules;
 #[path = "server/splits.rs"]

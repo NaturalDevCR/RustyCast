@@ -29,6 +29,7 @@ pub struct TrackRequest {
     /// Known and reliable beats, to match those of the neighbours.
     pub beats: Option<Beats>,
     pub smart: Option<crate::SmartMix>,
+    pub outro: Option<std::sync::Arc<crate::Outro>>,
 }
 
 /// Time left until the next song can mix in, or until a jingle can start.

@@ -137,7 +137,13 @@ In **Administration → Modules → Deep analysis**, start with **Parallel track
 
 Pause the queue, wait for active songs to finish and select **Test models** for an offline benchmark. It measures one synthetic 31-second recording with the full thread budget and shows the time spent on vocal separation and section detection. It leaves the library untouched. To compare throughput with multiple workers, check the times in the queue log.
 
-If you already have deep-v1, select **Update** to install deep-v2 with Demucs 4.1.0. The previous version continues working until you update. **Repair** reinstalls the runtime pinned to this server release. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results, edits and settings remain. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
+#### Choosing a separation model
+
+Demucs is the default and works on CPU. For [Stem Fission Small](https://github.com/facebookresearch/stem-fission), pause the queue, wait for active jobs to finish and choose **Install Stem Fission Small**. Allow 6 GiB of free disk space and 6 GiB of available RAM for setup. The worker downloads about 1.8 GB of pinned code and weights, verifies SHA-256 digests and runs a short CPU check. Installation leaves the current selection unchanged. Choose **Separation model**, save and run **Test models** before resuming. Small processes one song at a time, including on CPU. Its CPU implementation splits spectral operations into smaller batches to limit peak memory. The benchmark can take several minutes. All-In-One still identifies sections on CPU.
+
+To use either model in transitions, enable **Mix with separated vocals and bass**, save, then queue the songs in the library. New files follow the automatic analysis setting. See [mixing with stems](library.md#mixing-with-stems) for storage and playback details.
+
+If you already have deep-v1, select **Update** to install deep-v2 with Demucs 4.1.0. The previous version continues working until you update. **Repair** reinstalls the runtime pinned to this server release. A new runtime becomes active only after it passes the test. Disable the module to suspend new analyses. Uninstalling removes the managed environment, models and pending work. Existing results and edits remain. Uninstalling resets the separator to Demucs. Delete cached stems separately to reclaim their disk space. Users with an external Python environment can still test and configure it in the panel. Remove the external override and restart the service to switch to managed installation.
 
 ### Manual setup for developers
 

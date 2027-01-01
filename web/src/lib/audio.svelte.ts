@@ -1,29 +1,60 @@
 import type { S } from './api'
-import { audition } from './transition'
+import { audition, type Sound } from './transition'
 import { toasts } from './toast.svelte'
 import { t } from './i18n.svelte'
 
 /** Listens to a station, or to a single track, inside the panel. */
 class Monitor {
   preview = $state<string | null>(null)
-  #endPreview?: () => void
+  /** Where the preview comes from: the engine of the server, or an imitation by the browser. */
+  previewed = $state.raw<{
+    song: S['UpcomingTrack']
+    from: 'loading' | 'server' | 'browser'
+    stems: boolean
+  } | null>(null)
+  /** Every preview begins as it will be on air. */
+  sound = $state<Sound>('air')
+  #audition?: ReturnType<typeof audition>
 
   stopPreview() {
-    this.#endPreview?.()
-    this.#endPreview = undefined
-    this.preview = null
+    this.#audition?.stop()
+    this.#audition = undefined
+    this.preview = this.previewed = null
+    this.sound = 'air'
   }
 
-  togglePreview(key: string, song: S['UpcomingTrack']) {
-    if (this.preview === key) return this.stopPreview()
+  /** Changes what is heard of the preview, at the same position. */
+  compare(sound: Sound) {
+    this.sound = sound
+    this.#audition?.select(sound)
+  }
+
+  /** With `renew`, one that is playing begins again. */
+  togglePreview(
+    key: string,
+    song: S['UpcomingTrack'],
+    station: number,
+    index: number,
+    renew = false,
+  ) {
+    if (this.preview === key && !renew) return this.stopPreview()
     this.stop()
     this.preview = key
+    const about = { song, stems: false }
+    this.previewed = { ...about, from: 'loading' }
     const finish = (error: boolean) => {
       this.stopPreview()
       if (error) toasts.show(t('entry.failed'), true)
     }
     try {
-      this.#endPreview = audition(song, finish)
+      this.#audition = audition(song, station, index, {
+        finish,
+        ready: (stems) => (this.previewed = { ...about, from: 'server', stems }),
+        fallback: () => {
+          this.previewed = { ...about, from: 'browser' }
+          toasts.show(t('entry.preview_fallback'))
+        },
+      })
     } catch {
       finish(true)
     }

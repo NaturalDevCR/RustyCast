@@ -63,6 +63,10 @@ pub struct Structure {
     pub marks: Vec<Mark>,
     pub deep: bool,
     pub cached: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separator: Option<Separator>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stems: Option<bool>,
     pub available: bool,
     pub processing: bool,
     pub failed: bool,
@@ -141,8 +145,20 @@ pub struct Mark {
     pub kind: Option<SectionKind>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Separator {
+    #[default]
+    Demucs,
+    Small,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Deep {
+    #[serde(default)]
+    pub separator: Separator,
+    #[serde(default)]
+    pub stem_digest: Option<String>,
     pub vocals: Vec<[f32; 2]>,
     pub sections: Vec<Mark>,
     pub bars: Vec<f32>,
@@ -298,6 +314,8 @@ fn corrections_replace_estimates_without_changing_the_source() {
 fn an_isolated_speech_tag_cannot_be_promoted_to_a_verse_by_the_second_model() {
     let mut map = Structure { speech: vec![[20., 28.]], ..Default::default() };
     let model = Deep {
+        separator: Default::default(),
+        stem_digest: None,
         vocals: vec![[20.2, 28.]],
         sections: vec![Mark { time: 20.21, kind: Some(SectionKind::Verse) }],
         bars: vec![18., 20.],

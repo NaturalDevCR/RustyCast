@@ -201,6 +201,7 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   const status: components['schemas']['DeepStatus'] = {
     supported: true,
     installed: false,
+    small_installed: false,
     external: false,
     ready: false,
     cpus: 24,
@@ -232,6 +233,7 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       const { action } = request.postDataJSON()
       actions.push(action)
       if (action === 'install') Object.assign(status, { stage: 'downloading', progress: 42 })
+      if (action === 'install_small') status.small_installed = true
       if (action === 'test') status.problem = 'Model missing'
       if (action === 'repair') {
         status.problem = null
@@ -293,6 +295,15 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   const threads = view.getByLabel('CPU threads')
   await expect(threads.locator('option')).toHaveCount(16)
   await expect(view.getByText('2.00×')).toBeVisible()
+  const separator = view.getByRole('combobox', { name: 'Separation model' })
+  await expect(separator).toHaveValue('demucs')
+  await expect(separator.locator('[value=small]')).toBeDisabled()
+  await click('Install Stem Fission Small')
+  await confirm('Install Stem Fission Small')
+  await separator.selectOption('small')
+  await expect(view.getByLabel('Parallel tracks')).toBeDisabled()
+  await separator.selectOption('demucs')
+  await view.getByLabel('Mix with separated vocals and bass').check()
   await threads.selectOption('4')
   await view.getByLabel('Parallel tracks').selectOption('2')
   await view.getByLabel('Automatically queue new songs').check()
@@ -328,6 +339,8 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
       paused: true,
       threads: 4,
       parallel: 2,
+      separator: 'demucs',
+      stems: true,
       start_hour: 22,
       end_hour: 6,
       exclusions: {
@@ -425,7 +438,15 @@ test('deep analysis installation, settings, queue scopes and removal', async ({ 
   await click('Uninstall')
   await confirm('Uninstall')
   await expect(view.getByRole('button', { name: 'Install deep analysis' })).toBeEnabled()
-  expect(actions).toEqual(['install', 'test', 'repair', 'update', 'clear', 'uninstall'])
+  expect(actions).toEqual([
+    'install',
+    'test',
+    'repair',
+    'update',
+    'install_small',
+    'clear',
+    'uninstall',
+  ])
   Object.assign(status, { external: true, installed: true, ready: true, problem: 'missing FFmpeg' })
   await view.setViewportSize({ width: 375, height: 760 })
   await view.evaluate(() => localStorage.setItem('lang', 'es'))
@@ -921,6 +942,163 @@ test('a station plays the folder of a playlist', async () => {
   await expect(page.locator('ol > li').first()).toContainText('Concert pitch')
 })
 
+test('a preview compares both sounds at the same position and falls back', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: await page.context().storageState() })
+  const view = await context.newPage()
+  view.on('pageerror', (e) => problems.push(e.message))
+  // What reaches the speakers, and when the clips were started.
+  await view.addInitScript(() => {
+    const heard = { starts: [] as number[], level: () => 0 }
+    Object.assign(window, { heard })
+    const { start } = AudioBufferSourceNode.prototype
+    AudioBufferSourceNode.prototype.start = function (at = 0, ...rest) {
+      heard.starts.push(at)
+      start.call(this, at, ...rest)
+    }
+    const { connect } = AudioNode.prototype
+    const meters = new WeakMap<BaseAudioContext, AnalyserNode>()
+    AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode, ...rest: number[]) {
+      if (to instanceof AudioDestinationNode) {
+        const meter = meters.get(this.context) ?? this.context.createAnalyser()
+        meters.set(this.context, meter)
+        connect.call(this, meter)
+        heard.level = () => {
+          const data = new Float32Array(32)
+          meter.getFloatTimeDomainData(data)
+          return data[31]
+        }
+      }
+      return connect.call(this, to, ...rest)
+    } as typeof connect
+  })
+  const level = () =>
+    view.evaluate(() => (window as unknown as { heard: { level(): number } }).heard.level())
+  const starts = () =>
+    view.evaluate(() => (window as unknown as { heard: { starts: number[] } }).heard.starts)
+  let answer: 'wait' | 'clip' | 'busy' = 'wait'
+  let proceed = () => {}
+  let requests = 0
+  let originals = 0
+  await view.route('**/stations/*/queue/preview', async (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('POST')
+    expect(request.postDataJSON()).toMatchObject({
+      index: expect.any(Number),
+      from_track: expect.any(Number),
+      track: expect.any(Number),
+    })
+    requests++
+    if (answer === 'busy')
+      return route.fulfill({ status: 429, json: { code: 'busy', message: 'preview busy' } })
+    if (answer === 'wait') await new Promise<void>((resolve) => (proceed = resolve))
+    // Four seconds: 0.5 as on air, 0.1 before processing.
+    const frame = Buffer.alloc(16)
+    ;[0.5, 0.5, 0.1, 0.1].forEach((x, i) => frame.writeFloatLE(x, 4 * i))
+    await route
+      .fulfill({
+        contentType: 'application/octet-stream',
+        headers: { 'x-preview-stems': 'vocals,bass', 'x-preview-state': 'settled' },
+        body: Buffer.alloc(4 * 48_000 * 16, frame),
+      })
+      .catch(() => {})
+  })
+  view.on('request', (r) => {
+    if (r.url().endsWith('/audio')) originals++
+  })
+  await view.goto(page.url())
+  const play = view.getByRole('button', { name: /^Preview transition into/ }).first()
+  const bar = view.getByRole('region', { name: /^Preview transition into/ })
+  const air = bar.getByRole('button', { name: 'On-air sound' })
+  const mix = bar.getByRole('button', { name: 'Mix without DSP' })
+  const stop = bar.getByRole('button', { name: 'Stop preview' })
+
+  await play.click()
+  await expect(bar.getByRole('status')).toHaveText('Rendering the preview…')
+  await expect(air).toHaveAttribute('aria-pressed', 'true')
+  proceed()
+  await expect(bar.getByRole('status')).toContainText('With station processing')
+  await expect(bar.getByRole('status')).toContainText('separated tracks')
+  // Nothing is normalized on the way.
+  await expect.poll(level).toBeCloseTo(0.5, 3)
+  await mix.click()
+  await expect(bar.getByRole('status')).toContainText('Before station processing')
+  await expect.poll(level).toBeCloseTo(0.1, 3)
+  await air.focus()
+  await view.keyboard.press('Enter')
+  await expect.poll(level).toBeCloseTo(0.5, 3)
+  const times = await starts()
+  expect(times).toHaveLength(2)
+  expect(times[0]).toBe(times[1])
+  // Somebody changes the sound, and with it every transition.
+  const rows = '**/stations/*/queue'
+  await view.route(rows, async (route) => {
+    const response = await route.fetch()
+    const list = await response.json()
+    for (const row of list) if (row.preview) row.preview.sound = 'another'
+    await route.fulfill({ response, json: list })
+  })
+  const renew = bar.getByRole('button', { name: 'Render again' })
+  await expect(renew).toHaveCount(0)
+  const station = Number(new URL(view.url()).pathname.match(/\d+/)?.[0] ?? 1)
+  const headers = { 'X-RustyCast': '1' }
+  const path = `/api/v1/stations/${station}/dsp/preset`
+  await context.request.post(path, { headers, data: { preset: 'bar' } })
+  await expect(bar.getByRole('status')).toHaveText('This transition has changed.')
+  answer = 'clip'
+  await renew.click()
+  await expect(renew).toHaveCount(0)
+  await expect(bar.getByRole('status')).toContainText('With station processing')
+  await expect.poll(level).toBeCloseTo(0.5, 3)
+  expect(requests).toBe(2)
+  await context.request.post(path, { headers, data: { preset: 'neutral' } })
+  // It ends by itself.
+  await expect(bar).toHaveCount(0, { timeout: 10_000 })
+  expect(requests).toBe(2)
+  expect(originals).toBe(0)
+
+  // Stopping also cancels the request, and every preview begins as on air.
+  answer = 'wait'
+  const canceled = view.waitForEvent('requestfailed', (r) => r.url().endsWith('/queue/preview'))
+  await play.click()
+  await mix.click()
+  await stop.click()
+  await canceled
+  proceed()
+  await expect(bar).toHaveCount(0)
+  answer = 'clip'
+  await play.click()
+  await expect(air).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(level).toBeCloseTo(0.5, 3)
+  await stop.click()
+
+  answer = 'busy'
+  await play.click()
+  await expect(view.getByText(/Playing the standard preview/)).toBeVisible()
+  await expect(bar.getByRole('status')).toContainText('without station processing')
+  await expect(air).toHaveCount(0)
+  await expect.poll(() => originals).toBeGreaterThanOrEqual(2)
+  await stop.click()
+  await expect(bar).toHaveCount(0)
+  await context.close()
+})
+
+test('the server renders a real transition for the headphones', async () => {
+  const answer = page.waitForResponse((r) => r.url().endsWith('/queue/preview'))
+  await page
+    .getByRole('button', { name: /^Preview transition into/ })
+    .first()
+    .click()
+  const response = await answer
+  expect(response.status()).toBe(200)
+  expect(response.headers()['x-preview-stems']).toBe('none')
+  const bar = page.getByRole('region', { name: /^Preview transition into/ })
+  await expect(bar.getByRole('status')).toHaveText('With station processing')
+  await bar.getByRole('button', { name: 'Mix without DSP' }).click()
+  await expect(bar.getByRole('status')).toHaveText('Before station processing')
+  await bar.getByRole('button', { name: 'Stop preview' }).click()
+  await expect(bar).toHaveCount(0)
+})
+
 test('songs of a playlist are heard, taken out and moved', async () => {
   await go('Playlists')
   const lobby = page.url()
@@ -1161,7 +1339,10 @@ test('bands of the equalizer can be dynamic, and a playlist has its own sound', 
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toHaveCount(0)
   await page.getByRole('navigation').getByRole('link', { name: 'Sound' }).click()
-  await expect(page.getByText('“Day” is playing with its own preset: Evening')).toBeVisible()
+  // A song from the queue may still be on air, and has no playlist.
+  await expect(page.getByText('“Day” is playing with its own preset: Evening')).toBeVisible({
+    timeout: 20_000,
+  })
 })
 
 test('the auto-DJ mixes by tempo and key', async () => {
@@ -1264,7 +1445,8 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(page.getByText('Scheduled energy target')).toHaveCount(0)
   const preview = page.getByRole('button', { name: /^Preview transition into/ }).nth(1)
   await preview.click()
-  await expect(button('Stop preview')).toBeVisible()
+  const bar = page.getByRole('region', { name: /^Preview transition into/ })
+  await expect(bar.getByRole('button', { name: 'Stop preview' })).toBeVisible()
   await expect(button('Stop preview')).toHaveCount(0, { timeout: 15000 })
   await expect(page.getByText(/Could not preview/)).toHaveCount(0)
   // The short fixtures have no beat grid. A real transition should increment

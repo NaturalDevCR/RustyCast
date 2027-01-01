@@ -163,7 +163,7 @@ The auto-DJ can choose an earlier downbeat so the first sung line arrives near t
 
 **Align musical phrases** favours starts at four-bar boundaries. A lead-in can begin on an earlier downbeat for an aligned verse or chorus. With **Match beats**, it also favours matching phrases at the exit where the tempos allow it. **Avoid overlapping voices** favours entries with enough instrumental space while the previous voice fades. These are estimates. A backing vocal can look like a verse and a quiet singer may go undetected.
 
-Open a song to listen from a section. Managers can mark a verse, rhythm change or chorus at the playhead, or reject an entry. These edits save immediately, can be removed individually and survive a rescan of the same audio. A mark guides the auto-DJ within its usual limits. Use its flag and save to make that start permanent. **Up next** shows the selected section and time when the auto-DJ skips ahead. Use the headphones to audition a transition locally without affecting the broadcast. Browser timing, playback speed, filters and levels approximate the on-air mix.
+Open a song to listen from a section. Managers can mark a verse, rhythm change or chorus at the playhead, or reject an entry. These edits save immediately, can be removed individually and survive a rescan of the same audio. A mark guides the auto-DJ within its usual limits. Use its flag and save to make that start permanent. **Up next** shows the selected section and time when the auto-DJ skips ahead. Use the headphones to [hear it first](#hearing-a-transition-first) without affecting the broadcast.
 
 **Learn from corrections** is off by default. With smart starts enabled, the auto-DJ can adjust its confidence by up to 15 percentage points after corrections on three songs of a similar entry type in the playlist. Five manual energy scores in the same energy range allow an adjustment of up to one point for other songs. Removing the corrections removes their influence. Manual ratings stay intact.
 
@@ -204,7 +204,44 @@ With **Smart** or **DJ** and a crossfade above zero, the auto-DJ considers the e
 
 The detector uses the automatic mix point, the measured drop in level and the timing of voices and downbeats. It can move the entry to an earlier instrumental bar or keep the intro to avoid cutting into a lyric. A manually set mix point or end is excluded from automatic ending classification. A manual start always takes precedence. **Original** and **Conservative** keep their previous transition behaviour, including **Quick start** at an unmatched mix point.
 
-Use the headphones to compare the planned transition before broadcast. The preview uses the same fade times, equal-power curves and bass handoff. Browser playback and the station’s processing can still sound different. No extra analysis pass or model installation is required for these transitions.
+Use the headphones to [hear it first](#hearing-a-transition-first). No extra analysis pass or model installation is required for these transitions.
+
+### Mixing with stems
+
+In **Administration → Modules → Deep analysis**, enable **Mix with separated vocals and bass** and save. Both Demucs and Stem Fission Small can prepare songs on CPU. In the library, queue a folder or the entire library to analyze new songs and refresh results that lack stems or used another model. Selecting individual songs with this option enabled rebuilds their stems even if a saved result exists. Queue jobs respect exclusions and preserve a previous choice of Standard analysis. Switch the song to Deep to use its stems. Open a song to see the separator and whether its outro was saved.
+
+Use Smart or DJ entries with a nonzero crossfade. When the singers would overlap, the outgoing vocal can fade away while the accompaniment continues. With bass exchange enabled the mixer can lower the isolated outgoing bass while the incoming deck uses its usual bass filter. The engine uses only the last 20 seconds of the recording. It falls back to the ordinary transition if the mix is outside that range, if the outgoing tempo is changing, or if the cache is missing or fails validation. Jingles, skips and clean endings keep their usual behavior.
+
+In **Up next**, look for **Isolated vocal fade** or **Isolated bass swap**. Use the headphones to [hear it first](#hearing-a-transition-first). The preview reads the saved stems without running another analysis and says which ones it used. If they are missing or fail validation, it plays the ordinary transition, as the station would.
+
+Each prepared song costs about 7.68 MB (7.68 GB for 1,000 songs) in the data directory under `modules/stems-v1`. Backups omit these files. Turning mixing off leaves them available for later. **Delete cached stems** frees that space and preserves section maps, edits and music. Pause the queue first to prevent new jobs from refilling the cache.
+
+### Hearing a transition first
+
+The headphones in **Up next** play the transition into that song in your browser. The server renders it with the same mixer and sound processing as the broadcast, from about three seconds before the mix to four seconds after the fades. The station keeps playing, and its queue, history and statistics stay as they are.
+
+A bar at the bottom shows when the clip is being prepared, which stems it uses and whether the browser had to step in. Switch between two versions without losing your place:
+
+| Version | What you hear |
+| --- | --- |
+| On-air sound (default) | The mix after the station’s sound processing: automatic gain, equalizer, multiband compression, stereo width and limiter, in the same order and with the same settings as on air. |
+| Mix without DSP | The same mix before that processing. |
+
+Both versions include the gain of each song, the tempo changes, the filters, the stems and the station volume. Differences in level between them are real. If one of them would exceed full scale, both are turned down by the same amount.
+
+The preview uses the sound the station is expected to have at that moment, including your changes to a preset. If a playlist or the schedule brings another preset, you also hear the gradual change from one to the other.
+
+Automatic gain and compression react to what played before. For the next transition, the preview continues from a copy of the processors on air if the station has reached the last stretch of the song. In all other cases it first plays at least 20 seconds of the outgoing song silently so that the processors settle. With a wide and very slow automatic gain, this takes up to 250 seconds of the song, which is enough for every possible setting.
+
+Small differences from the broadcast remain:
+
+- The processors on air have heard everything since the station started. If the outgoing song is shorter than the silent lead-in, a very slow automatic gain may not reach the same level.
+- The stream is encoded for listeners afterwards. The preview is uncompressed.
+- A gradual change between presets can begin a few milliseconds earlier or later on air.
+
+The plan can still change through skips, queue edits, jingles, schedule changes or new settings. The bar then says **This transition has changed**, and **Render again** plays it as it is planned now.
+
+The server prepares up to two previews at once and stops if you close one early. Each has 45 seconds to finish, and normally takes less than one. In recordings longer than five minutes the server jumps close to the transition instead of decoding everything before it. If a format does not allow an exact jump, or needs FFmpeg, it decodes from the beginning. Clips are not stored. If the server is busy or cannot finish, the panel says so and the browser plays an approximation with the same fade times and bass handoff. It has no station processing or stems, and only one version.
 
 ### Songs that fit together
 
@@ -252,7 +289,7 @@ For example, going from 120 to 132 BPM would require slowing the new song by mor
 - For conflicting keys, the engine checks two-second profiles across both passages. At least one side must have strong rhythmic attacks, bass pulses and low spectral density. Both need very little voice activity. If only one sounds percussive, the overlap is limited to about four seconds. These are estimates. Missing profiles keep the stricter key rule.
 - If the engine cannot prepare a safe match, it uses the normal transition. Skips and jingles follow their own timing.
 
-**Up next** shows the expected transition and the reason when the beats cannot align. **Shared tempo** means both songs change speed. Expand **Beats aligned** above the list to compare Conservative, Smart and DJ. Each station saves counts by mode across restarts. Select a mode to see its breakdown without changing playback. Once both Smart and Conservative have a recorded transition, the panel shows the difference in percentage points (Smart minus Conservative). For a fair comparison, use the same fixed-order playlist and crossfade. Earlier versions kept only combined counts in memory, so recording starts with the upgrade. The totals include only live song transitions with matching enabled and a positive crossfade. Skips, jingles and previews do not count. The browser preview approximates the overlap at the planned speeds and omits the full ramps.
+**Up next** shows the expected transition and the reason when the beats cannot align. **Shared tempo** means both songs change speed. Expand **Beats aligned** above the list to compare Conservative, Smart and DJ. Each station saves counts by mode across restarts. Select a mode to see its breakdown without changing playback. Once both Smart and Conservative have a recorded transition, the panel shows the difference in percentage points (Smart minus Conservative). For a fair comparison, use the same fixed-order playlist and crossfade. Earlier versions kept only combined counts in memory, so recording starts with the upgrade. The totals include only live song transitions with matching enabled and a positive crossfade. Skips, jingles and previews do not count.
 
 ## Folders for single stations
 

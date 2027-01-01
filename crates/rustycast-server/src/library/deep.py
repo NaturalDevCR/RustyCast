@@ -1,4 +1,4 @@
-"""Embedded analysis worker. Only --prepare may fetch model weights."""
+"""Embedded analysis worker. Only explicit setup actions fetch model files."""
 import contextlib
 from functools import cache
 import time
@@ -9,6 +9,8 @@ from pathlib import Path
 import sys
 
 PREPARE = sys.argv[1:] == ["--prepare"]
+INSTALL_SMALL = sys.argv[1:] == ["--install-small"]
+SMALL = os.getenv("RUSTYCAST_SEPARATOR") == "small"
 TEST = sys.argv[1:] == ["--test"]
 MANAGED = os.environ.get("RUSTYCAST_DEEP_MANAGED") == "1"
 THREADS = max(1, min(16, int(os.environ.get("RUSTYCAST_DEEP_THREADS", "2"))))
@@ -100,12 +102,104 @@ def publish(path, data):
     scratch.replace(path)
 
 
+# Pinned inference files for the CPU runtime.
+FISSION_FILES = {
+    "stem_fission/__init__.py": "cd416cd3dd4f046e6616263407039b139479e17e9f7bb6af80351a0e5676a4f0",
+    "stem_fission/audio.py": "aba30f36379e131be09ada2b5dae9d85885c19df6e0f0b300d49a348a5391570",
+    "stem_fission/encoder.py": "9dbe421fa4adadbb5c1b7cd230f6c32e6c2af261f9680dc56a96a5ad257e76d7",
+    "stem_fission/models.py": "a24b31002c5857f79eb8e47c5994fdd7cebeadf1903cf8ac1769062755edae1f",
+    "stem_fission/pipeline.py": "2eedfe38cd29da87448e970d40180fa9e5ef46a22374b098722d244ef87353b7",
+    "stem_fission/rotary.py": "62655ae8da4182f32fe0d2afa0948fa0a39cc2b1758cd8713e8d4d1b0672c629",
+    "stem_fission/separator.py": "4f894dd25bfeb61a6c8ce7125ae02e6bc62507a344d07dead671b611737158c9",
+    "LICENSE": "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93",
+    "LICENSE_PupuM2D": "70572f35d4aefaf0132cbb0e3a697cfa54498a955a0b1583657e61b034ba3c0d",
+    "stem-fission-v1-Small-encoder-da2aaa09.pt": "da2aaa09c546e89a4cb7329797e0dc8c7430befb42652e62fe184f6b71b3ceee",
+    "stem-fission-v1-Small-separator-967e9642.pt": "967e9642af28005e741453542be00846cccb0dbd58bff67c0164514f60ebcef3",
+}
+
+
+def small_files():
+    import urllib.request
+    directory = Path(os.environ["RUSTYCAST_FISSION_DIR"])
+    for name, expected in FISSION_FILES.items():
+        path = directory / name
+        if INSTALL_SMALL:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            base = ("https://huggingface.co/facebook/stem-fission/resolve/42d524af9997186360cc6a5dcc227c6100ac178a/"
+                    if name.endswith(".pt") else
+                    "https://raw.githubusercontent.com/facebookresearch/stem-fission/5f4ab8b5a12427bba01634497e80f1692f2d6693/")
+            with urllib.request.urlopen(base + name, timeout=120) as src, path.open("xb") as dst:
+                limit = 1650000000 if name.endswith(".pt") else 100000
+                while part := src.read(1024 * 1024):
+                    limit -= len(part)
+                    if limit < 0:
+                        raise ValueError("Oversized Stem Fission download")
+                    dst.write(part)
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+                raise ValueError(f"Incorrect Stem Fission file: {name}")
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(directory))
+    return directory
+
+
+def cpu_blocks():
+    # Two padded 3x3 convolutions need two context frames on each side.
+    # Frequency attention is independent per frame. Never split a time sequence.
+    from stem_fission.separator import SpectralEncoder, SpectralDecoder, TransformerBlock
+
+    def tiled(fn, axis, out_axis):
+        def call(self, x):
+            n = x.size(axis)
+            result = []
+            for i in range(0, n, 32):
+                lo, hi = max(i - 2, 0), min(n, i + 34)
+                y = fn(self, x.narrow(axis, lo, hi - lo))
+                result.append(y.narrow(out_axis, i - lo, min(32, n - i)).contiguous())
+            return torch.cat(result, dim=out_axis)
+        return call
+
+    SpectralEncoder.forward = tiled(SpectralEncoder.forward, 2, 1)
+    SpectralDecoder.forward = tiled(SpectralDecoder.forward, 1, 2)
+    original = TransformerBlock.forward
+
+    def process(self, x, rotary):
+        return torch.cat([original(self, part, rotary) for part in x.split(32, dim=0)], 0)
+    TransformerBlock.forward = process
+
+
+@cache
+def fission(device):
+    directory = small_files()
+    from stem_fission import StemSeparator
+    if device == "cpu":
+        cpu_blocks()
+    return StemSeparator.from_pretrained("v1-Small", device=device, quality="medium", weights_dir=directory)
+
+
+def save_tail(root, sources, frames):
+    # Same sample clock as the station decoder. Resample an extra second of context.
+    from scipy.signal import resample_poly
+    first = frames - 20 * 48000
+    start = max(0, first // 48000 - 1)
+    part = torch.cat([sources[key][:, start * 44100:] for key in ("vocals", "bass")])
+    data = resample_poly(part.numpy(), 160, 147, axis=1)
+    data = data[:, first - start * 48000:frames - start * 48000]
+    if data.shape != (4, 960000) or not np.isfinite(data).all():
+        raise ValueError("Invalid stem tail")
+    with (root / "tail.pcm").open("wb") as out:
+        out.write(first.to_bytes(8, "little"))
+        np.rint(np.clip(data.T, -1, 1) * 32767).astype("<i2").tofile(out)
+
+
 @cache
 def networks():
     torch.set_num_threads(THREADS)
     if MANAGED:
         torch.backends.mkldnn.enabled = False
-    if LEGACY:
+    if SMALL:
+        model = None
+    elif LEGACY:
         from demucs.pretrained import get_model
         model = get_model("htdemucs")
     else:
@@ -113,7 +207,7 @@ def networks():
         # a second lookup of a floating revision or automatic legacy fallback.
         from demucs.hf import load_safetensors_model
         model = BagOfModels([load_safetensors_model(weights())])
-    return (model.cpu().eval(),
+    return (None if SMALL else model.cpu().eval(),
             load_pretrained_model(model_name="harmonix-fold0", device="cpu"))
 
 
@@ -157,8 +251,15 @@ def analyze(path, root):
         publish(root / "progress.json", dict(phase=phase, percent=percent, device=device))
 
     report("decoding", 2)
-    rate = model.samplerate
-    if LEGACY:
+    rate = 44100
+    raw = root / "mix.f32"
+    if raw.is_file():
+        import torchaudio
+        samples = np.fromfile(raw, dtype="<f4").reshape(-1, 2)
+        frames = len(samples)
+        wave = torchaudio.functional.resample(torch.from_numpy(samples.T.copy()), 48000, rate)
+        del samples
+    elif LEGACY:
         # Preserve the old torchaudio fallback on installations that still have it.
         from demucs.separate import load_track
         wave = load_track(path, 2, rate)
@@ -172,9 +273,21 @@ def analyze(path, root):
 
     def separate():
         report("separating", 5)
+        if SMALL:
+            separator = fission(device)
+            total = 1 + (wave.shape[1] + 4 * rate - 1) // (4 * rate)
+            done = 0
+
+            def progress(*_):
+                nonlocal done
+                done += 1
+                report("separating", min(65, 5 + 60 * done // total))
+            with separator.encoder.register_forward_hook(progress):
+                return separator.separate(wave, rate)
         pool = Segments(lambda n, total: report("separating", 5 + 60 * n // total))
-        return apply_model(model, ((wave - ref.mean()) / std)[None], device=device,
+        values = apply_model(model, ((wave - ref.mean()) / std)[None], device=device,
                            shifts=0, split=True, pool=pool)[0] * std + ref.mean()
+        return dict(zip(model.sources, values))
 
     sources = None
     try:
@@ -185,7 +298,10 @@ def analyze(path, root):
         # Retry the same recording on the CPU if a GPU operation fails or runs out of VRAM.
         device = "cpu"
         os.environ["RUSTYCAST_DEEP_DEVICE"] = "cpu"
-        model.cpu()
+        if SMALL:
+            fission.cache_clear()
+        else:
+            model.cpu()
     if sources is None:
         torch.cuda.empty_cache()
         sources = separate()
@@ -193,9 +309,11 @@ def analyze(path, root):
     report("spectrogram", 66)
     stems = root / "demix" / "htdemucs" / "track"
     stems.mkdir(parents=True)
-    for name, stem in zip(model.sources, sources):
+    if raw.is_file():
+        save_tail(root, sources, frames)
+    for name, stem in sources.items():
         sf.write(stems / (name + ".wav"), stem.numpy().T, rate)
-    voice = intervals(sources[model.sources.index("vocals")].numpy(), wave.numpy(), rate)
+    voice = intervals(sources["vocals"].numpy(), wave.numpy(), rate)
     del sources, stem, wave, ref
     # Use the same inference path as allin1.analyze without reloading the network,
     # rechecking separated files or writing an additional copy of the full recording.
@@ -215,6 +333,12 @@ def analyze(path, root):
 
 if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
+        if INSTALL_SMALL:
+            torch.set_num_threads(THREADS)
+            probe = fission("cpu").separate(torch.zeros(2, 44100), 44100)
+            if len(probe) != 4 or not all(torch.isfinite(v).all() for v in probe.values()):
+                raise ValueError("Stem Fission test failed")
+            raise SystemExit(0)
         weights()
         if PREPARE:
             raise SystemExit(0)

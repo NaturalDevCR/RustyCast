@@ -31,6 +31,7 @@ pub(super) struct Runner {
     last_used: Instant,
     pub threads: usize,
     pub gpu: bool,
+    separator: Separator,
     jobs: u32,
 }
 
@@ -53,6 +54,7 @@ impl Runner {
         python: &Path,
         threads: usize,
         gpu: bool,
+        separator: Separator,
         mode: &str,
     ) -> WorkerResult<Self> {
         let home = tempfile::tempdir_in(&app.config.data_dir)?;
@@ -66,7 +68,14 @@ impl Runner {
                 .env("TMPDIR", &root)
                 .env("RUSTYCAST_DEEP_MANAGED", "1");
         }
+        let model_dir =
+            if mode == "--install-small" { root.join("small") } else { install::small_dir(app) };
         let child = cmd
+            .env("RUSTYCAST_FISSION_DIR", std::path::absolute(model_dir)?)
+            .env(
+                "RUSTYCAST_SEPARATOR",
+                if separator == Separator::Small { "small" } else { "demucs" },
+            )
             .args(["-I", "-c", include_str!("../deep.py"), mode])
             .env("RUSTYCAST_DEEP_THREADS", threads.to_string())
             .env("RUSTYCAST_DEEP_DEVICE", if gpu { "auto" } else { "cpu" })
@@ -76,7 +85,12 @@ impl Runner {
             .stdout(fs::File::create(root.join("output"))?)
             .stderr(fs::File::create(root.join("worker.log"))?)
             .spawn()?;
-        Ok(Self { child, home, last_used: Instant::now(), threads, gpu, jobs: 0 })
+        Ok(Self { child, home, last_used: Instant::now(), threads, gpu, separator, jobs: 0 })
+    }
+
+    pub fn install_small(&mut self, app: &App) -> WorkerResult<PathBuf> {
+        self.wait(app, None)?;
+        Ok(self.home.path().join("small"))
     }
 
     pub fn reusable(&mut self) -> bool {
@@ -115,7 +129,14 @@ impl Runner {
             if app.config.memory.available().is_some_and(|left| left < 384 << 20) {
                 return Err(LowMemory.into());
             }
-            if app.is_stopping() || start.elapsed() > Duration::from_secs(1800) {
+            if app.is_stopping()
+                || start.elapsed()
+                    > Duration::from_secs(if self.separator == Separator::Small {
+                        7200
+                    } else {
+                        1800
+                    })
+            {
                 return Err("interrupted or timed out".into());
             }
             if let Ok(data) = fs::read(&progress_path)
@@ -156,15 +177,46 @@ impl Runner {
         id: i64,
         file: &Path,
         duration: f32,
+        stems: Option<&[u8]>,
     ) -> WorkerResult<Deep> {
         let job = tempfile::tempdir_in(self.home.path())?;
         let root = job.path().canonicalize()?;
+        // Use the very same decoder and gapless trimming as the player. An MP3
+        // offset of just a few samples makes subtraction of a vocal unusable.
+        if stems.is_some() {
+            let mut decoder = rustycast_media::Decoder::open(file)?;
+            let mut pcm = fs::File::create(root.join("mix.f32"))?;
+            let mut block = Vec::new();
+            let mut bytes = Vec::new();
+            loop {
+                if app.is_stopping() || decoder.frames() > 601 * 48000 {
+                    return Err("interrupted or excessive audio".into());
+                }
+                block.clear();
+                let more = decoder.read(&mut block)?;
+                bytes.clear();
+                bytes.extend(block.iter().flat_map(|sample| sample.to_le_bytes()));
+                pcm.write_all(&bytes)?;
+                if !more {
+                    break;
+                }
+            }
+        }
         let request = serde_json::to_string(&(file, &root))?;
         writeln!(self.child.stdin.as_mut().ok_or("missing worker pipe")?, "{request}")?;
         let data = self.wait(app, Some((id, &root)))?;
         self.last_used = Instant::now();
         self.jobs += 1;
-        validate(serde_json::from_slice(&data)?, duration)
+        let mut result = validate(serde_json::from_slice(&data)?, duration)?;
+        result.separator = self.separator;
+        result.stem_digest = if let Some(hash) = stems {
+            let path = root.join("tail.pcm");
+            let digest = stems::publish(app, id, hash, &path)?;
+            Some(digest)
+        } else {
+            None
+        };
+        Ok(result)
     }
 }
 
@@ -183,6 +235,8 @@ pub(super) fn execute(
         Task::Prepare => "--prepare",
         Task::Test => "--test",
     };
-    let gpu = lock(&app.deep).settings.gpu();
-    Runner::spawn(app, python, threads, gpu, mode)?.wait(app, None)
+    let settings = lock(&app.deep).settings.clone();
+    let separator =
+        if matches!(task, Task::Test) { settings.separator() } else { Separator::Demucs };
+    Runner::spawn(app, python, threads, settings.gpu(), separator, mode)?.wait(app, None)
 }

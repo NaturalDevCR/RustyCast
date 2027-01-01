@@ -20,6 +20,8 @@ pub struct Transition {
     pub fade_in: f64,
     pub fade_out: f64,
     pub bass_swap: bool,
+    pub stem_vocal: Option<f64>,
+    pub stem_bass: bool,
 }
 
 pub(crate) const QUICK_START_SECS: f64 = 0.02;
@@ -47,9 +49,40 @@ impl TrackRequest {
         matched: Option<crate::BeatMatch>,
         swap: bool,
     ) -> Transition {
+        self.plan_transition(next, overlap, matched, swap, None)
+    }
+
+    /// Predict without loading the samples for every track in the queue.
+    pub fn forecast_transition(
+        &self,
+        next: &Self,
+        at: f64,
+        overlap: f64,
+        matched: Option<crate::BeatMatch>,
+        swap: bool,
+    ) -> Transition {
+        let covered = matched.is_none_or(|m| m.outgoing == 1.)
+            && self.outro.as_ref().is_some_and(|o| o.covers_secs(at, overlap));
+        self.plan_transition(next, overlap, matched, swap, covered.then_some(at))
+    }
+
+    pub(crate) fn plan_transition(
+        &self,
+        next: &Self,
+        overlap: f64,
+        matched: Option<crate::BeatMatch>,
+        swap: bool,
+        stem_at: Option<f64>,
+    ) -> Transition {
         use TransitionKind::*;
-        let mut plan =
-            Transition { kind: Blend, fade_in: overlap, fade_out: overlap, bass_swap: false };
+        let mut plan = Transition {
+            kind: Blend,
+            fade_in: overlap,
+            fade_out: overlap,
+            bass_swap: false,
+            stem_vocal: None,
+            stem_bass: false,
+        };
         if self.smart.is_some_and(|a| a.dry_end) {
             plan.kind = Clean;
             plan.fade_in = QUICK_START_SECS;
@@ -66,13 +99,29 @@ impl TrackRequest {
                 // An immediate vocal has no pickup. Use a short smooth handoff.
                 let window = (lead / speed - 0.08).max(0.25).min(overlap);
                 plan.fade_in = window;
-                plan.fade_out = window;
+                // A manual or beat-aligned mix may start well before the final
+                // fade window. Vocal tail is relative to the actual cue out.
+                let until_end = self.cue_out.zip(stem_at).map_or(overlap, |(end, at)| end - at);
+                if stem_at.is_some()
+                    && overlap >= 0.5
+                    && lead / speed < overlap
+                    && self
+                        .smart
+                        .and_then(|m| m.vocal_tail)
+                        .is_some_and(|tail| tail + lead / speed < until_end)
+                {
+                    // Bring the singer in on time, but keep the old accompaniment underneath.
+                    plan.stem_vocal = Some(lead / speed);
+                } else {
+                    plan.fade_out = window;
+                }
             }
         } else if self.mix_at.is_some() && matched.is_none() {
             plan.kind = Quick;
             plan.fade_in = QUICK_START_SECS;
         }
         plan.bass_swap = swap && plan.fade_out >= 0.2 && matches!(plan.kind, Blend | Quick);
+        plan.stem_bass = plan.bass_swap && stem_at.is_some();
         plan
     }
 }
@@ -102,6 +151,19 @@ mod tests {
         assert_eq!(safe.kind, TransitionKind::Blend);
         assert!((1.3..=1.5).contains(&safe.fade_in));
         assert!(safe.fade_out <= 1.5);
+    }
+
+    #[test]
+    fn an_early_mix_checks_the_vocal_against_the_actual_exit() {
+        let a = song(SmartMix { vocal_tail: Some(4.), ..Default::default() });
+        let b = song(SmartMix { vocal_in: Some(1.), ..Default::default() });
+        let early = a.plan_transition(&b, 3., None, true, Some(114.));
+        assert_eq!(early.stem_vocal, Some(1.));
+        assert!(early.stem_bass);
+        assert_eq!(early.fade_out, 3.);
+        let late = a.plan_transition(&b, 3., None, false, Some(117.));
+        assert_eq!(late.stem_vocal, None);
+        assert!(!late.stem_bass);
     }
 
     #[test]

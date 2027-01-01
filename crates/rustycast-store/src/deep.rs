@@ -136,12 +136,12 @@ pub(crate) fn filter(value: &'static str) -> String {
 pub(crate) fn state() -> String {
     format!("CASE
         WHEN t.analysis!='done' THEN NULL
+        WHEN EXISTS (SELECT 1 FROM deep_queue q WHERE q.track=t.id AND q.identity=t.content_hash) THEN 'queued'
         WHEN EXISTS (SELECT 1 FROM track_structure s WHERE s.track=t.id AND s.model IS NOT NULL) THEN 'done'
         WHEN t.missing_since IS NOT NULL OR t.trashed_at IS NOT NULL OR t.content_hash IS NULL
              OR t.duration NOT BETWEEN 30 AND 600 OR t.duration IS NULL
              OR NOT EXISTS (SELECT 1 FROM track_structure s WHERE s.track=t.id) THEN NULL
         WHEN {EXCLUDED} THEN 'excluded'
-        WHEN EXISTS (SELECT 1 FROM deep_queue q WHERE q.track=t.id AND q.identity=t.content_hash) THEN 'queued'
         ELSE 'eligible' END")
 }
 

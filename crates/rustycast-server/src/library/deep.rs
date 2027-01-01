@@ -2,6 +2,7 @@
 mod install;
 mod process;
 mod queue;
+mod stems;
 use crate::{
     app::{App, lock},
     error::{ApiError, ApiResult},
@@ -10,7 +11,7 @@ pub(crate) use install::{Action, launch};
 use process::{Benchmark, Progress, Runner, Task, execute};
 pub(crate) use queue::DeepJob;
 pub(crate) use queue::{DeepSettings, DeepStatus, automatic, configure, enqueue, start, status};
-use rustycast_cues::{Deep, Structure};
+use rustycast_cues::{Deep, Separator, Structure};
 use std::collections::BTreeMap;
 use std::{
     fs,
@@ -19,6 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub(crate) use stems::{forecast_outro, outro};
 
 #[derive(Default)]
 pub(crate) struct Status {
@@ -53,7 +55,10 @@ impl Status {
         Ok(Self { settings: store.setting("deep")?.unwrap_or_default(), ..Self::default() })
     }
     pub(crate) fn ready(&self, app: &App) -> bool {
-        self.settings.enabled() && self.stage.is_none() && python(app).is_some()
+        self.settings.enabled()
+            && self.stage.is_none()
+            && python(app).is_some()
+            && (self.settings.separator() != Separator::Small || install::small_ready(app))
     }
     fn log(&mut self, message: String) {
         if self.logs.len() >= 40 {
@@ -77,6 +82,9 @@ pub(crate) fn view(app: &App, id: i64) -> ApiResult<Structure> {
     let status = lock(&app.deep);
     let mut map = app.store.structure(id)?;
     map.available = status.ready(app);
+    if map.deep {
+        map.stems = Some(stems::present(app, id));
+    }
     map.processing = status.running.contains_key(&id);
     map.failed = status.failed == Some(id);
     Ok(map)
@@ -105,7 +113,7 @@ fn start_locked(
     if status.running.contains_key(&id) {
         return Err(ApiError::conflict("deep analysis is already running"));
     }
-    if !enable || app.store.structure(id)?.cached {
+    if !enable || (!queued && app.store.structure(id)?.cached) {
         app.store.use_model(id, &hash, enable, None)?;
         if status.failed == Some(id) {
             status.failed = None;
@@ -128,7 +136,11 @@ fn start_locked(
     {
         return Err(ApiError::not_found());
     }
-    if queue::resource_limit(app).is_some() {
+    let previous = app.store.structure(id)?;
+    let activate = !previous.cached || previous.deep;
+    let separator = status.settings.separator();
+    let stems = status.settings.stems();
+    if queue::resource_limit(app, separator).is_some() {
         return Err(ApiError::conflict("not enough memory or disk for deep analysis"));
     }
     let threads = status.settings.per_job();
@@ -147,18 +159,26 @@ fn start_locked(
             let mut runner = cached;
             let result = (|| -> WorkerResult<()> {
                 if runner.is_none() {
-                    runner = Some(Runner::spawn(&worker, &interpreter, threads, gpu, "--serve")?);
+                    runner = Some(Runner::spawn(
+                        &worker,
+                        &interpreter,
+                        threads,
+                        gpu,
+                        separator,
+                        "--serve",
+                    )?);
                 }
                 let model = runner.as_mut().ok_or("missing worker")?.analyze(
                     &worker,
                     id,
                     &file,
                     duration as f32,
+                    stems.then_some(hash.as_slice()),
                 )?;
                 if rustycast_media::content_hash(&file)?.as_slice() != hash {
                     return Err("recording changed during analysis".into());
                 }
-                worker.store.use_model(id, &hash, true, Some(&model))?;
+                worker.store.use_model(id, &hash, activate, Some(&model))?;
                 Ok(())
             })();
             {
@@ -169,6 +189,7 @@ fn start_locked(
                     && !status.settings.paused()
                     && status.settings.per_job() == threads
                     && status.settings.gpu() == gpu
+                    && status.settings.separator() == separator
                     && let Some(mut cached) = runner.take()
                     && cached.reusable()
                 {
@@ -193,7 +214,10 @@ fn start_locked(
                     status.failed = Some(id);
                     status.log(format!("#{id}: {e}"));
                 } else {
-                    status.log(format!("#{id}: OK ({seconds}s, {threads} threads)"));
+                    let cache = if stems { ", stems" } else { "" };
+                    status.log(format!(
+                        "#{id}: OK ({separator:?}{cache}, {seconds}s, {threads} threads)"
+                    ));
                 }
             }
             worker.deep_signal.notify();

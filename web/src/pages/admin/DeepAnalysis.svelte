@@ -253,6 +253,49 @@
           {/each}
         </div>
         {const gpu = $derived(status.external && (settings.gpu ?? false))}
+        {const small = $derived(settings.separator === 'small')}
+        <div class="grid gap-3 rounded-lg border border-line p-3">
+          <div class="flex flex-wrap items-end gap-3">
+            <Field label={t('deep.separator')}>
+              <select
+                class="input"
+                value={settings.separator ?? 'demucs'}
+                disabled={working}
+                onchange={(e) =>
+                  edit({ separator: e.currentTarget.value === 'small' ? 'small' : 'demucs' })}
+              >
+                <option value="demucs">Demucs</option>
+                <option value="small" disabled={!status.small_installed}>Stem Fission Small</option>
+              </select>
+            </Field>
+            {#if !status.small_installed}
+              <button class="btn" aria-disabled={working} onclick={() => act('install_small')}>
+                {t('deep.install_small')}
+              </button>
+            {/if}
+          </div>
+          <p class="hint max-w-prose">{t('deep.small_help')}</p>
+          <label class="flex min-h-10 items-center gap-3">
+            <input
+              type="checkbox"
+              class="switch"
+              checked={settings.stems ?? false}
+              disabled={sending}
+              onchange={(e) => edit({ stems: e.currentTarget.checked })}
+            />
+            {t('deep.stems')}
+          </label>
+          <p class="hint max-w-prose">{t('deep.stems_help')}</p>
+          <div>
+            <button
+              class="btn btn-quiet"
+              aria-disabled={working}
+              onclick={() => act('clear_stems')}
+            >
+              {t('deep.clear_stems')}
+            </button>
+          </div>
+        </div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Field label={t('deep.threads')}>
             <select
@@ -269,8 +312,8 @@
           <Field label={t('deep.parallel')}>
             <select
               class="input"
-              value={gpu ? 1 : Math.min(settings.threads, settings.parallel ?? 0)}
-              disabled={sending || gpu}
+              value={gpu || small ? 1 : Math.min(settings.threads, settings.parallel ?? 0)}
+              disabled={sending || gpu || small}
               onchange={(e) => edit({ parallel: Number(e.currentTarget.value) })}
             >
               <option value={0}>{t('deep.auto_jobs')}</option>

@@ -83,6 +83,10 @@ impl Stretch {
         }
     }
 
+    pub fn steady(&self) -> bool {
+        self.done && self.input.is_empty()
+    }
+
     pub fn outgoing(speed: f64) -> Self {
         let mut s = Self::new(Glide { speed, hold: f64::INFINITY, back: 0. });
         s.exit = true;

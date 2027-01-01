@@ -12,13 +12,20 @@ use rustycast_media::{AbortHandle, Decoder};
 use crate::stretch::{Glide, Stretch};
 use crate::{BLOCK_SAMPLES, BeatMatch, TrackRequest, frames_to_secs, lock, secs_to_frames};
 
+/// Up to here, decoding from the start is fast, and right even if the file is damaged.
+const FAR_SECS: f64 = 300.0;
+
 #[derive(Default)]
 struct Shared {
     /// Frames handed over so far, not counting what was cut off before the cue point.
     decoded: AtomicU64,
     // The worker reserves input blocks before stretching them. Never rewrite queued PCM.
     exit: Mutex<ExitQueue>,
+    // First steady output frame and the exact source offset after WSOLA.
+    steady: std::sync::OnceLock<(u64, i64)>,
     finished: AtomicBool,
+    /// Nobody listens any more.
+    dropped: AtomicBool,
     failure: Mutex<Option<String>>,
     abort: Mutex<AbortHandle>,
 }
@@ -42,11 +49,18 @@ pub(crate) struct Deck {
     offset: usize,
     consumed: u64,
     gain: Option<f32>,
+    handoff: Option<crate::stems::Handoff>,
 }
 
 impl Deck {
     /// Starts decoding. At most `lookahead_secs` of audio are kept in memory.
-    pub fn open(track: TrackRequest, beat_match: Option<BeatMatch>, lookahead_secs: f64) -> Self {
+    /// With `jump`, a late cue point is reached without decoding everything before it.
+    pub fn open(
+        track: TrackRequest,
+        beat_match: Option<BeatMatch>,
+        lookahead_secs: f64,
+        jump: bool,
+    ) -> Self {
         let glide = beat_match.map(|m| m.glide());
         let capacity = (secs_to_frames(lookahead_secs) as usize * 2 / BLOCK_SAMPLES).max(4);
         let (sender, blocks) = sync_channel(capacity);
@@ -54,8 +68,9 @@ impl Deck {
         let thread = {
             let (shared, track) = (shared.clone(), track.clone());
             move || {
-                let result =
-                    catch_unwind(AssertUnwindSafe(|| decode(&track, glide, &shared, &sender)));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    decode(&track, glide, jump, &shared, &sender)
+                }));
                 let failure = match result {
                     Ok(Ok(())) => None,
                     Ok(Err(reason)) => Some(reason),
@@ -82,6 +97,7 @@ impl Deck {
             offset: 0,
             consumed: 0,
             gain: None,
+            handoff: None,
         }
     }
 
@@ -181,6 +197,28 @@ impl Deck {
         self.track.cue_in + self.glide.map_or(0.0, |g| g.source(g.secs()))
     }
 
+    /// WSOLA's final offset can differ from the planned time by several
+    /// milliseconds. Only subtract when the decoder has confirmed exact alignment.
+    pub fn stem_start(&self, frames: u64) -> Option<u64> {
+        let outro = self.track.outro.as_ref()?;
+        if self.exit.is_some() {
+            return None;
+        }
+        let (steady, shift) = *self.shared.steady.get()?;
+        let first =
+            (secs_to_frames(self.track.cue_in) + self.consumed).checked_add_signed(shift)?;
+        (self.consumed >= steady && outro.covers(first, frames)).then_some(first)
+    }
+
+    pub fn handoff(&mut self, first: u64, length: u64, vocal: Option<f64>, bass: bool) {
+        self.handoff = Some(crate::stems::Handoff::new(first, length, vocal, bass));
+    }
+
+    /// Whether separated vocals and bass are taken out of the end.
+    pub fn stems(&self) -> (bool, bool) {
+        self.handoff.as_ref().map_or((false, false), crate::stems::Handoff::parts)
+    }
+
     /// Fills `out` as far as audio is available and returns the number of samples written.
     pub fn read(&mut self, out: &mut [f32], dsp: &rustycast_dsp::DspSettings) -> usize {
         // Read the live preset even for preloaded or already playing tracks.
@@ -200,6 +238,9 @@ impl Deck {
             self.offset += n;
             written += n;
         }
+        if let (Some(handoff), Some(outro)) = (&mut self.handoff, &self.track.outro) {
+            handoff.apply(outro, &mut out[..written]);
+        }
         if written > 0 {
             self.gain = Some(target);
             if start != target || target != 1.0 {
@@ -218,7 +259,9 @@ impl Deck {
 
 impl Drop for Deck {
     fn drop(&mut self) {
-        // The thread ends by itself once sending fails. Only a stuck ffmpeg needs help.
+        // The thread ends by itself once sending fails. On the way to a late cue point it sends
+        // nothing, and a stuck ffmpeg needs help.
+        self.shared.dropped.store(true, Ordering::Relaxed);
         lock(&self.shared.abort).abort();
     }
 }
@@ -226,23 +269,38 @@ impl Drop for Deck {
 fn decode(
     track: &TrackRequest,
     glide: Option<Glide>,
+    jump: bool,
     shared: &Shared,
     sender: &SyncSender<Vec<f32>>,
 ) -> Result<(), String> {
-    let mut decoder = Decoder::open(&track.path).map_err(|e| e.to_string())?;
+    let cue_in = secs_to_frames(track.cue_in);
+    let (mut decoder, start) = if jump && track.cue_in >= FAR_SECS {
+        Decoder::open_near(&track.path, cue_in)
+    } else {
+        Decoder::open(&track.path).map(|decoder| (decoder, 0))
+    }
+    .map_err(|e| e.to_string())?;
     *lock(&shared.abort) = decoder.abort_handle();
 
-    let mut skip = secs_to_frames(track.cue_in) as usize * 2;
+    let mut skip = (cue_in - start) as usize * 2;
     let mut left = match track.cue_out {
         Some(end) if end > track.cue_in => secs_to_frames(end - track.cue_in) as usize * 2,
         _ => usize::MAX,
     };
     let mut stretch = glide.map(Stretch::new);
+    let mut input_frames = 0u64;
+    let mut output_frames = 0u64;
+    if stretch.is_none() {
+        let _ = shared.steady.set((0, 0));
+    }
     let mut exit: Option<Stretch> = None;
     let mut raw = Vec::new();
     let mut decoded: Vec<f32> = Vec::with_capacity(BLOCK_SAMPLES * 8);
     let mut pending: Vec<f32> = Vec::with_capacity(BLOCK_SAMPLES * 8);
     loop {
+        if shared.dropped.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let more = decoder.read(&mut decoded);
         if skip > 0 {
             let n = skip.min(decoded.len());
@@ -255,7 +313,14 @@ fn decode(
         raw.clear();
         match &mut stretch {
             Some(stretch) => {
+                input_frames += decoded.len() as u64 / 2;
                 stretch.push(&decoded, &mut raw);
+                output_frames += raw.len() as u64 / 2;
+                if stretch.steady() && shared.steady.get().is_none() {
+                    let _ = shared
+                        .steady
+                        .set((output_frames, input_frames as i64 - output_frames as i64));
+                }
                 if ended {
                     stretch.finish(&mut raw);
                 }

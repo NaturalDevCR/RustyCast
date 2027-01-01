@@ -14,7 +14,7 @@ const PHASES: usize = 4;
 const TAPS: usize = 16;
 /// The interpolator sees peaks this many samples late.
 const FIR_DELAY: usize = TAPS / 2;
-const DELAY: usize = WINDOW - 1 + FIR_DELAY;
+pub(crate) const DELAY: usize = WINDOW - 1 + FIR_DELAY;
 /// Covers what 4x oversampling can still miss between its own points.
 const MARGIN_DB: f32 = 0.15;
 

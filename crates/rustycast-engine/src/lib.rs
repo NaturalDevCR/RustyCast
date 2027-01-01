@@ -1,18 +1,23 @@
 //! The part of RustyCast that makes sound: one real-time thread per station that mixes, processes
 //! and encodes audio, plus the hubs from which any number of listeners read the result.
 
+mod audition;
 mod beats;
 mod deck;
 pub mod encode;
 mod hls;
 mod hub;
+mod master;
 mod mixer;
 mod source;
 mod station;
+mod stems;
 mod stretch;
+pub use stems::Outro;
 mod transition;
 pub use transition::{SmartMix, Transition, TransitionKind};
 
+pub use audition::{Audition, AuditionError, Clip};
 pub use beats::{BeatMatch, BeatOutcome, Beats, beat_match, plan_beats};
 pub use hls::HlsSegmenter;
 pub use hub::{Hub, Packet, Subscription};
@@ -20,7 +25,7 @@ pub use mixer::{EndReason, MixerEvent};
 pub use rustycast_cues::BeatMode;
 pub use source::{FolderSource, StartDelay, TrackRequest, TrackSource};
 pub use station::{
-    Format, NowPlaying, OutputConfig, Station, StationConfig, StationEvent, StationState,
+    Format, NowPlaying, OutputConfig, Snapshot, Station, StationConfig, StationEvent, StationState,
 };
 
 use rustycast_dsp::SAMPLE_RATE_HZ;
