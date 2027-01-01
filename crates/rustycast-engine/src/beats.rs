@@ -256,6 +256,7 @@ pub fn plan_beats(
                 && start + lead / speed * outgoing < end - tail
                 && lead / speed < secs
                 && !(outgoing == 1.
+                    && lead / speed >= crate::stems::MIN_LEAD_SECS
                     && before.outro.as_ref().is_some_and(|o| o.covers_secs(start, secs)))
             {
                 reason = Vocals;

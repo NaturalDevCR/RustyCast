@@ -41,6 +41,11 @@ impl Outro {
     }
 }
 
+/// With less time before the next singer, no fade of the old voice sounds natural.
+pub(crate) const MIN_LEAD_SECS: f64 = 1.5;
+/// The old voice takes this long to go if there is time.
+const VOCAL_FADE_SECS: f64 = 3.0;
+
 pub(crate) struct Handoff {
     first: u64,
     pos: u64,
@@ -52,9 +57,10 @@ pub(crate) struct Handoff {
 impl Handoff {
     pub fn new(first: u64, length: u64, vocal: Option<f64>, bass: bool) -> Self {
         let vocal = vocal.map(|lead| {
-            // Leave room before the next syllable. Even an immediate start gets a short ramp.
+            // Leave room before the next syllable. The voice goes as gently as in a usual
+            // crossfade, because it is often in the middle of a line.
             let end = secs_to_frames((lead - 0.06).clamp(0.08, frames_to_secs(length).max(0.08)));
-            (end.saturating_sub(secs_to_frames(0.45)), end)
+            (end.saturating_sub(secs_to_frames(VOCAL_FADE_SECS)), end)
         });
         Self { first, pos: 0, length, vocal, bass }
     }
