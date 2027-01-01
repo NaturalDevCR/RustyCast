@@ -102,8 +102,10 @@ impl TrackRequest {
                 // A manual or beat-aligned mix may start well before the final
                 // fade window. Vocal tail is relative to the actual cue out.
                 let until_end = self.cue_out.zip(stem_at).map_or(overlap, |(end, at)| end - at);
+                // Without a common beat, two accompaniments only get in each other's way.
                 if stem_at.is_some()
-                    && overlap >= 0.5
+                    && matched.is_some()
+                    && lead / speed >= crate::stems::MIN_LEAD_SECS
                     && lead / speed < overlap
                     && self
                         .smart
@@ -156,14 +158,21 @@ mod tests {
     #[test]
     fn an_early_mix_checks_the_vocal_against_the_actual_exit() {
         let a = song(SmartMix { vocal_tail: Some(4.), ..Default::default() });
-        let b = song(SmartMix { vocal_in: Some(1.), ..Default::default() });
-        let early = a.plan_transition(&b, 3., None, true, Some(114.));
-        assert_eq!(early.stem_vocal, Some(1.));
+        let mut b = song(SmartMix { vocal_in: Some(1.5), ..Default::default() });
+        let beats = Some(crate::BeatMatch { outgoing: 1., start: 114., secs: 3., speed: 1. });
+        let early = a.plan_transition(&b, 3., beats, true, Some(114.));
+        assert_eq!(early.stem_vocal, Some(1.5));
         assert!(early.stem_bass);
         assert_eq!(early.fade_out, 3.);
-        let late = a.plan_transition(&b, 3., None, false, Some(117.));
+        let late = a.plan_transition(&b, 3., beats, false, Some(117.));
         assert_eq!(late.stem_vocal, None);
         assert!(!late.stem_bass);
+        // Without a common beat the old song has to make room, with its voice.
+        let clash = a.plan_transition(&b, 3., None, true, Some(114.));
+        assert_eq!((clash.stem_vocal, clash.fade_out), (None, clash.fade_in));
+        // There has to be time to let the voice go.
+        b.smart.as_mut().unwrap().vocal_in = Some(0.5);
+        assert_eq!(a.plan_transition(&b, 3., beats, true, Some(114.)).stem_vocal, None);
     }
 
     #[test]

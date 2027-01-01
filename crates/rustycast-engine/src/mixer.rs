@@ -111,15 +111,36 @@ impl Bass {
 struct Fade {
     position: u64,
     length: u64,
+    /// Length of the fade on the other deck, if it differs and both begin together.
+    other: u64,
 }
 
 impl Fade {
     fn new(length: u64) -> Self {
-        Self { position: 0, length }
+        Self::paired(length, length)
+    }
+
+    /// An old song that stays longer than the new one takes to come in would add to its level.
+    /// Both make room for each other instead.
+    fn paired(length: u64, other: u64) -> Self {
+        Self { position: 0, length, other }
     }
 
     fn done(&self) -> bool {
-        self.position >= self.length
+        self.position >= self.length.max(self.other)
+    }
+
+    fn angle(&self, length: u64) -> f32 {
+        FRAC_PI_2 * (self.position as f32 / length.max(1) as f32).min(1.0)
+    }
+
+    /// Brings the sum of both powers back to one.
+    fn share(&self, rising: u64, falling: u64) -> f32 {
+        if self.length == self.other {
+            return 1.0;
+        }
+        let power = self.angle(rising).sin().powi(2) + self.angle(falling).cos().powi(2);
+        power.max(1.0).sqrt().recip()
     }
 
     #[inline]
@@ -128,7 +149,7 @@ impl Fade {
             return 1.0;
         }
         self.position += 1;
-        (FRAC_PI_2 * self.position as f32 / self.length as f32).sin()
+        self.angle(self.length).sin() * self.share(self.length, self.other)
     }
 
     /// The falling counterpart.
@@ -138,7 +159,7 @@ impl Fade {
             return 0.0;
         }
         self.position += 1;
-        (FRAC_PI_2 * self.position as f32 / self.length as f32).cos()
+        self.angle(self.length).cos() * self.share(self.other, self.length)
     }
 }
 
@@ -295,7 +316,7 @@ impl Mixer {
         if !self.paused {
             self.paused = true;
             self.drop_prepared();
-            self.leave(secs_to_frames(STOP_FADE_SECS), EndReason::Skipped, events);
+            self.leave(Fade::new(secs_to_frames(STOP_FADE_SECS)), EndReason::Skipped, events);
         }
     }
 
@@ -318,15 +339,15 @@ impl Mixer {
         self.discard |= self.loading;
     }
 
-    fn leave(&mut self, fade: u64, reason: EndReason, events: &mut Vec<MixerEvent>) {
+    fn leave(&mut self, fade: Fade, reason: EndReason, events: &mut Vec<MixerEvent>) {
         if let Some(playing) = self.current.take() {
             events.push(MixerEvent::Ended {
                 track: playing.track.clone(),
                 played_secs: playing.deck.played_secs(),
                 reason,
             });
-            if fade > 0 && !playing.deck.is_over() {
-                self.leaving.push(Leaving { playing, fade: Fade::new(fade), reason });
+            if fade.length > 0 && !playing.deck.is_over() {
+                self.leaving.push(Leaving { playing, fade, reason });
             }
         }
         self.skip = false;
@@ -475,7 +496,7 @@ impl Mixer {
         let over = self.current.as_ref().is_some_and(|p| p.deck.is_over());
         if over && self.next.is_none() {
             // Report the end right away instead of when something else is found.
-            self.leave(0, EndReason::Finished, events);
+            self.leave(Fade::new(0), EndReason::Finished, events);
         }
         if self.current.is_none() && self.leaving.is_empty() && !self.silent {
             self.silent = true;
@@ -508,11 +529,16 @@ impl Mixer {
                 }
                 events.push(MixerEvent::Beat { mode: deck.track.beat_mode, outcome });
             }
-            self.leave(fade_out, reason, events);
+            let (rise, fall) = if stems.is_some_and(|(_, vocal)| vocal.is_some()) {
+                (Fade::paired(fade_in, fade_out), Fade::paired(fade_out, fade_in))
+            } else {
+                (Fade::new(fade_in), Fade::new(fade_out))
+            };
+            self.leave(fall, reason, events);
             let deck = self.next.take().expect("transition requires a prepared track");
             let track = Arc::new(deck.track.clone());
             events.push(MixerEvent::Started { track: track.clone() });
-            self.current = Some(Playing { deck, track, fade_in: Fade::new(fade_in), bass });
+            self.current = Some(Playing { deck, track, fade_in: rise, bass });
             self.silent = false;
         }
     }
@@ -555,7 +581,7 @@ impl Mixer {
                 );
                 let _ = self.to_loader.send(failed);
             }
-            self.leave(0, EndReason::Broken, events);
+            self.leave(Fade::new(0), EndReason::Broken, events);
         }
     }
 }
@@ -883,25 +909,67 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_vocal_leaves_the_instrumental_playing_under_the_next_line() {
+    fn a_separated_voice_fades_gently_and_only_over_matched_beats() {
         let dir = tempfile::tempdir().unwrap();
-        let mut a = track(1, constant(dir.path(), "old.wav", 0.5, 6.));
+        let beats = Beats {
+            profiles: Default::default(),
+            phrases: vec![],
+            grid: Grid::steady(120., 0.25),
+            bars: true,
+            key: MusicalKey::parse("8A").unwrap(),
+            energy: None,
+            mix_at: None,
+        };
+        let song = |id, name, level| TrackRequest {
+            cue_out: Some(30.),
+            mix_at: Some(22.),
+            beats: Some(beats.clone()),
+            ..track(id, constant(dir.path(), name, level, 30.))
+        };
+        let mut a = song(1, "old.wav", 0.5);
         a.smart = Some(crate::SmartMix { vocal_tail: Some(0.), ..Default::default() });
-        let mut b = track(2, constant(dir.path(), "new.wav", 0.1, 6.));
-        b.smart = Some(crate::SmartMix { vocal_in: Some(0.3), ..Default::default() });
-        let mut pcm = vec![0; crate::Outro::BYTES];
-        for frame in pcm[8..].chunks_exact_mut(8) {
-            frame[..4].copy_from_slice(&[0, 32, 0, 32]);
+        // The new song is silent, so that only the old one is measured.
+        let mut b = song(2, "new.wav", 0.);
+        b.smart = Some(crate::SmartMix { vocal_in: Some(3.), ..Default::default() });
+        let render = |voice: i16, b: &TrackRequest| {
+            let mut pcm = vec![0; crate::Outro::BYTES];
+            pcm[..8].copy_from_slice(&(10 * 48_000u64).to_le_bytes());
+            for frame in pcm[8..].chunks_exact_mut(8) {
+                frame[..2].copy_from_slice(&voice.to_le_bytes());
+                frame[2..4].copy_from_slice(&voice.to_le_bytes());
+            }
+            let mut a = a.clone();
+            a.outro = Some(Arc::new(crate::Outro::from_pcm(pcm).unwrap()));
+            let mut rig = Rig::new(vec![a, b.clone()], 8.);
+            rig.run(40.);
+            let start = rig.started()[1].1;
+            (0..28).map(|i| rig.level(start + 0.05 + f64::from(i) * 0.25)).collect::<Vec<_>>()
+        };
+        let (with, without) = (render(8192, &b), render(0, &b));
+        // Half of the old song is voice. This is the share of it that is gone.
+        let gone: Vec<f32> = with.iter().zip(&without).map(|(a, b)| 2. * (1. - a / b)).collect();
+        assert!(gone[0] < 0.02 && gone[12..].iter().all(|g| (g - 1.).abs() < 0.01), "{gone:?}");
+        assert!(gone.windows(2).all(|w| w[1] - w[0] < 0.2), "the voice is cut off: {gone:?}");
+        assert!(without[16] > 0.1, "the accompaniment goes on");
+
+        // Two rhythms that do not meet get no longer overlap than without stems.
+        b.beats = None;
+        let clash = render(8192, &b);
+        assert!(clash[12..].iter().all(|x| *x == 0.), "{clash:?}");
+    }
+
+    #[test]
+    fn a_long_exit_under_a_short_entry_keeps_the_power_constant() {
+        let (short, long) = (48_000, 4 * 48_000);
+        let (mut up, mut down) = (Fade::paired(short, long), Fade::paired(long, short));
+        let mut before = 0.;
+        for _ in 0..long {
+            let (new, old) = (up.next(), down.next_down());
+            assert!((new * new + old * old - 1.).abs() < 1e-3);
+            assert!(new >= before - 1e-4, "the new song never gets quieter");
+            before = new;
         }
-        for enabled in [false, true] {
-            a.outro = enabled.then(|| Arc::new(crate::Outro::from_pcm(pcm.clone()).unwrap()));
-            let mut rig = Rig::new(vec![a.clone(), b.clone()], 2.);
-            rig.run(7.);
-            let t = rig.onset();
-            let expected = if enabled { 0.1 + 0.25 * 0.5_f32.sqrt() } else { 0.1 };
-            assert!((rig.level(t + 5.) - expected).abs() < 0.02);
-            assert!((rig.level(t + 3.) - 0.5).abs() < 0.01);
-        }
+        assert!(up.done() && down.done() && up.next() == 1.);
     }
 
     #[test]

@@ -449,7 +449,15 @@ mod tests {
             x.copy_from_slice(&((i % 4_000) as i16 * 2).to_le_bytes());
         }
         smart.old.outro = Some(Arc::new(Outro::from_pcm(pcm).unwrap()));
-        let clip = identical(smart, 9.0, 34.0);
+        let clip = identical(smart.clone(), 9.0, 34.0);
+        assert!(!clip.stem_vocal && clip.stem_bass, "the beats do not match");
+        let mut vocal = smart;
+        vocal.old = with_beats(vocal.old, 120.0, 23.0);
+        vocal.new = with_beats(song(dir.path(), 3, 120.0, 0.5, 14.0), 120.0, 13.0);
+        vocal.new.smart = voice(None, Some(2.0));
+        let m = beat_match(&vocal.old, &vocal.new, 4.0).unwrap();
+        (vocal.matched, vocal.beat_match, vocal.at) = (Some(m), true, m.start);
+        let clip = identical(vocal, 9.0, 34.0);
         assert!(clip.stem_vocal && clip.stem_bass);
 
         // An ending that is heard to its last beat.
