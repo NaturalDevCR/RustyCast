@@ -1,6 +1,6 @@
 """Embedded analysis worker. Only explicit setup actions fetch model files."""
 import contextlib
-from functools import cache
+from functools import cache, partial
 import time
 import hashlib
 import json
@@ -41,6 +41,12 @@ from huggingface_hub import hf_hub_download
 from allin1.models import load_pretrained_model
 from allin1.helpers import run_inference
 from allin1.spectrogram import extract_spectrograms
+
+torch.set_num_threads(THREADS)
+if MANAGED:
+    # oneDNN generates machine code, which rustycast.service forbids for every process
+    # (MemoryDenyWriteExecute). This has to hold for all modes, including installation.
+    torch.backends.mkldnn.enabled = False
 
 
 # Existing deep-v1 slots and manually installed 4.0.1 environments keep using
@@ -168,13 +174,31 @@ def cpu_blocks():
     TransformerBlock.forward = process
 
 
+def depthwise(conv, x):
+    # Without oneDNN, Torch convolves hundreds of channels one after the other. These
+    # kernels have at most nine taps, so adding shifted copies is many times faster.
+    taps, pad, stride = conv.kernel_size[0], conv.padding[0], conv.stride[0]
+    x = torch.nn.functional.pad(x, (pad, pad))
+    span = (x.size(2) - taps) // stride * stride + 1
+    y = conv.bias[:, None].expand(x.size(0), -1, (span - 1) // stride + 1).clone()
+    for i in range(taps):
+        y.addcmul_(x[:, :, i:i + span:stride], conv.weight[:, :, i:i + 1].squeeze(1))
+    return y
+
+
 @cache
 def fission(device):
     directory = small_files()
     from stem_fission import StemSeparator
     if device == "cpu":
         cpu_blocks()
-    return StemSeparator.from_pretrained("v1-Small", device=device, quality="medium", weights_dir=directory)
+    separator = StemSeparator.from_pretrained("v1-Small", device=device, quality="medium", weights_dir=directory)
+    if device == "cpu":
+        for network in separator.separators.values():
+            for layer in network.modules():
+                if isinstance(layer, torch.nn.Conv1d) and layer.groups == layer.in_channels > 1:
+                    layer.forward = partial(depthwise, layer)
+    return separator
 
 
 def save_tail(root, sources, frames):
@@ -194,9 +218,6 @@ def save_tail(root, sources, frames):
 
 @cache
 def networks():
-    torch.set_num_threads(THREADS)
-    if MANAGED:
-        torch.backends.mkldnn.enabled = False
     if SMALL:
         model = None
     elif LEGACY:
@@ -334,7 +355,6 @@ def analyze(path, root):
 if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
         if INSTALL_SMALL:
-            torch.set_num_threads(THREADS)
             probe = fission("cpu").separate(torch.zeros(2, 44100), 44100)
             if len(probe) != 4 or not all(torch.isfinite(v).all() for v in probe.values()):
                 raise ValueError("Stem Fission test failed")

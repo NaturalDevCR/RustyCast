@@ -14,14 +14,31 @@ if [ "$STAGE" = prepare ]; then
     du -sh "$root"
 else
     root="/data/work/another path/runtime"
-    mkdir "/data/work/another path"
-    mv "/data/work/initial path" "$root"
+    if [ "$STAGE" = test ]; then
+        mkdir "/data/work/another path"
+        mv "/data/work/initial path" "$root"
+    fi
 fi
 export PATH="$root/bin:/usr/bin:/bin"
 python -I -c 'import sys, torch, demucs, safetensors
 assert demucs.__version__ == "4.1.0" and safetensors.__version__ == "0.8.0"
 assert sys.prefix == sys.argv[1] and sys.version_info[:2] == (3, 11)
 assert torch.version.cuda is None' "$root"
+
+if [ "$STAGE" = small ]; then
+    # Install the optional separator and analyze with it, under the same restrictions.
+    for mode in --install-small --test; do
+        env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" RUSTYCAST_DEEP_MANAGED=1 RUSTYCAST_DEEP_THREADS=4 \
+            RUSTYCAST_SEPARATOR=small RUSTYCAST_FISSION_DIR="$PWD/small" \
+            /dist/no-jit "$root/bin/python" -I -c "$worker" "$mode" >result.json
+    done
+    for stem in bass drums other vocals; do test -s "demix/htdemucs/track/$stem.wav"; done
+    python -I -c 'import json
+result = json.load(open("result.json"))
+assert result["benchmark"]["seconds"] > 0 and result["benchmark"]["device"] == "cpu"'
+    cat result.json
+    exit
+fi
 
 # Match the Rust worker's isolated invocation, including a fresh HOME per process.
 env -i PATH="$PATH" HOME="$PWD" TMPDIR="$PWD" RUSTYCAST_DEEP_MANAGED=1 RUSTYCAST_DEEP_THREADS=2 \
