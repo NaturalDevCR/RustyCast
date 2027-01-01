@@ -7,7 +7,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.23.0"
+    "version": "0.24.0"
   },
   "paths": {
     "/api/v1/alerts": {
@@ -7089,6 +7089,10 @@
             "type": "boolean",
             "default": false
           },
+          "beat_mode": {
+            "$ref": "#/components/schemas/BeatMode",
+            "default": "smart"
+          },
           "emergency_playlist": {
             "type": [
               "integer",
@@ -7231,6 +7235,29 @@
             "description": "The watched playlist these songs are from."
           }
         }
+      },
+      "BeatMode": {
+        "type": "string",
+        "enum": [
+          "conservative",
+          "smart",
+          "dj"
+        ]
+      },
+      "BeatOutcome": {
+        "type": "string",
+        "enum": [
+          "aligned",
+          "shared_tempo",
+          "grid",
+          "key",
+          "energy",
+          "tempo",
+          "timing",
+          "vocals",
+          "ending",
+          "late"
+        ]
       },
       "Benchmark": {
         "type": "object",
@@ -14446,6 +14473,7 @@
             "default": {
               "align_hour": false,
               "bass_swap": false,
+              "beat_mode": "smart",
               "emergency_playlist": null,
               "energy": [],
               "entry": {
@@ -14572,6 +14600,7 @@
       "StationStatus": {
         "type": "object",
         "required": [
+          "beat_stats",
           "id",
           "slug",
           "name",
@@ -14586,6 +14615,30 @@
           "streams"
         ],
         "properties": {
+          "beat_stats": {
+            "type": "object",
+            "description": "Live song transitions since station startup, excluding skips and jingles.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "aligned",
+                "shared_tempo",
+                "grid",
+                "key",
+                "energy",
+                "tempo",
+                "timing",
+                "vocals",
+                "ending",
+                "late"
+              ]
+            }
+          },
           "closed": {
             "type": "boolean",
             "description": "Silent because of its closing hours."
@@ -15892,6 +15945,7 @@
           "from_time",
           "overlap",
           "speed",
+          "outgoing_speed",
           "bass_swap",
           "from_gain",
           "to_gain"
@@ -15922,6 +15976,10 @@
           },
           "kind": {
             "$ref": "#/components/schemas/TransitionKind"
+          },
+          "outgoing_speed": {
+            "type": "number",
+            "format": "double"
           },
           "overlap": {
             "type": "number",
@@ -15988,6 +16046,17 @@
           "beat_match": {
             "type": "boolean",
             "description": "Its beats are going to match those of the song before."
+          },
+          "beat_outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BeatOutcome",
+                "description": "Forecast only. The live counters advance when the transition actually happens."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "bpm": {
             "type": [

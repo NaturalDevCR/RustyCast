@@ -32,6 +32,11 @@ impl Grid {
 
     /// Every beat from the first anchor up to `end`.
     pub fn beats(&self, end: f32) -> Vec<Beat> {
+        self.beats_between(f64::NEG_INFINITY, end)
+    }
+
+    /// Like filtering beats(end), but skip complete bars before a transition.
+    pub fn beats_between(&self, start: f64, end: f32) -> Vec<Beat> {
         let mut out = vec![];
         for (i, a) in self.0.iter().enumerate() {
             let period = 60. / a.bpm as f64;
@@ -40,12 +45,15 @@ impl Grid {
                 .0
                 .get(i + 1)
                 .map_or(end as f64, |b| (b.time as f64 - period * 0.5).min(end as f64));
-            for k in 0.. {
+            let first = (((start - a.time as f64) / period) as usize).saturating_sub(1);
+            for k in first.. {
                 let time = a.time as f64 + k as f64 * period;
                 if time >= limit {
                     break;
                 }
-                out.push(Beat { time: time as f32, first: k % 4 == 0 });
+                if f64::from(time as f32) >= start {
+                    out.push(Beat { time: time as f32, first: k % 4 == 0 });
+                }
             }
         }
         out

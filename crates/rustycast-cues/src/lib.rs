@@ -5,6 +5,15 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]
+pub enum BeatMode {
+    Conservative,
+    #[default]
+    Smart,
+    Dj,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum SectionKind {
     Speech,
     LeadIn,

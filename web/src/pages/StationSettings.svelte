@@ -140,6 +140,15 @@
           <p class="mt-2 text-sm text-warn" role="status">{t('beat_match.short')}</p>
         {/if}
       </div>
+      {#if s.beat_match}
+        <Field label={t('beat_match.mode')} hint={t(`beat_match.help.${s.auto_dj.beat_mode}`)}>
+          <select class="input" bind:value={s.auto_dj.beat_mode}>
+            <option value="conservative">{t('entry.conservative')}</option>
+            <option value="smart">{t('entry.smart')}</option>
+            <option value="dj">{t('entry.dj')}</option>
+          </select>
+        </Field>
+      {/if}
       <h3 class="sm:col-span-2">{t('separation')}</h3>
       <p class="hint -mt-3 sm:col-span-2">{t('separation.hint')}</p>
       <Field label={t('separation.track')}>

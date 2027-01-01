@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::Window;
 
+/// A read-only snapshot of the beat grids. Planning never touches the database.
+pub trait BeatPlanner: Send + Sync + std::fmt::Debug {
+    /// None when the previous song was outside the indexed playlists.
+    fn fits(&self, before: Mix, next: Mix) -> Option<bool>;
+}
+
 /// Everything that determines the program of one station.
 #[derive(Clone, Debug)]
 pub struct Rules {
@@ -23,12 +29,14 @@ pub struct Rules {
     pub dj: AutoDj,
     pub crossfade: f32,
     pub beat_match: bool,
+    pub beat_planner: Option<Arc<dyn BeatPlanner>>,
 }
 
 /// Preferences applied only to songs the station is free to choose.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(default)]
 pub struct AutoDj {
+    pub beat_mode: rustycast_cues::BeatMode,
     pub entry: crate::EntrySettings,
     /// One means only the next song.
     #[schema(minimum = 1, maximum = 10)]
@@ -45,6 +53,7 @@ pub struct AutoDj {
 impl Default for AutoDj {
     fn default() -> Self {
         Self {
+            beat_mode: Default::default(),
             entry: Default::default(),
             lookahead: 5,
             energy: Vec::new(),
@@ -82,6 +91,7 @@ impl Tags {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mix {
+    pub track: i64,
     /// A sharp automatic ending, a naturally fading outro and a confident downbeat.
     pub dry_end: bool,
     pub fading_end: bool,

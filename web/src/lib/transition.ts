@@ -26,6 +26,8 @@ export function transitionText(mix: S['TransitionPreview'], matched: boolean, t:
   if (mix.kind === 'quick' || mix.kind === 'on_beat')
     parts.push(t('dj.outgoing', { time: duration(mix.fade_out) }))
   if (matched) parts.push(t('dj.synced'))
+  if (matched && mix.outgoing_speed != null && mix.outgoing_speed !== 1)
+    parts.push(t('beat_match.shared_tempo'))
   if (mix.bass_swap) parts.push(t('dj.swap'))
   return parts.join(' · ')
 }
@@ -105,6 +107,9 @@ export function audition(song: S['UpcomingTrack'], finish: (error: boolean) => v
   const [old, next] = decks
   const a = prepare(old, mix.from_track, mix.from_time - lead, mix.from_gain)
   const b = prepare(next, song.track, song.cue_in, mix.to_gain)
+  // The short preview starts in the last seconds of the outgoing ramp.
+  old.playbackRate = mix.outgoing_speed ?? 1
+  old.preservesPitch = next.preservesPitch = true
   next.playbackRate = mix.speed
   next.onended = () => finish(false)
   function fade() {

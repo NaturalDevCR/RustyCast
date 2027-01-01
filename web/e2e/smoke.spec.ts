@@ -1210,6 +1210,9 @@ test('the auto-DJ mixes by tempo and key', async () => {
   const beats = page.getByRole('checkbox', { name: /^Match beats/ })
   await expect(beats).not.toBeChecked()
   await beats.check()
+  const beatMode = page.getByRole('combobox', { name: /^Beat matching mode/ })
+  await expect(beatMode).toHaveValue('smart')
+  await beatMode.selectOption('dj')
   await expect(page.getByText('hardly time to match')).toHaveCount(0)
   await page.getByRole('slider', { name: /^Crossfade/ }).fill('2')
   await expect(page.getByText('hardly time to match')).toBeVisible()
@@ -1221,6 +1224,7 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(mix).toBeChecked()
   await expect(tempo).toHaveValue('8')
   await expect(beats).toBeChecked()
+  await expect(beatMode).toHaveValue('dj')
   await expect(bass).toBeChecked()
   await expect(planning).toHaveValue('8')
   await expect(entry).toHaveValue('smart')
@@ -1263,6 +1267,13 @@ test('the auto-DJ mixes by tempo and key', async () => {
   await expect(button('Stop preview')).toBeVisible()
   await expect(button('Stop preview')).toHaveCount(0, { timeout: 15000 })
   await expect(page.getByText(/Could not preview/)).toHaveCount(0)
+  // The short fixtures have no beat grid. A real transition should increment
+  // the same diagnostic that the queue shows, independently of the preview.
+  const stats = page.locator('details').filter({ hasText: 'Beats aligned' })
+  await expect(stats.locator('summary')).toContainText('0 of', { timeout: 20000 })
+  await stats.locator('summary').click()
+  await expect(stats.getByText('Missing analysis or unstable beats')).toBeVisible()
+  await expect(stats.locator('dd').first()).toContainText('100 %')
   // So does the song on air. All of them, because the next one may begin at any time.
   const all = (await (await page.request.get('/api/v1/tracks')).json()).tracks
   const correctAll = async (data: { bpm?: number; key?: string; energy?: number }) => {

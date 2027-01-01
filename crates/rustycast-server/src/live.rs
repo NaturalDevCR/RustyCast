@@ -1,6 +1,6 @@
 //! A station on air: connects the engine with the program, the database and the listeners.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -29,6 +29,8 @@ use crate::error::{ApiError, ApiResult};
 
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct StationStatus {
+    /// Live song transitions since station startup, excluding skips and jingles.
+    pub beat_stats: BTreeMap<engine::BeatOutcome, u64>,
     pub id: i64,
     pub slug: String,
     pub name: String,
@@ -128,6 +130,7 @@ pub struct TransitionPreview {
     pub from_time: f64,
     pub overlap: f64,
     pub speed: f64,
+    pub outgoing_speed: f64,
     pub bass_swap: bool,
     pub from_gain: f32,
     pub to_gain: f32,
@@ -136,6 +139,8 @@ pub struct TransitionPreview {
 /// An entry of the upcoming queue.
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub struct UpcomingTrack {
+    /// Forecast only. The live counters advance when the transition actually happens.
+    pub beat_outcome: Option<engine::BeatOutcome>,
     pub selection: rustycast_scheduler::Selection,
     /// Effective start in file time. The library cue is never overwritten.
     pub cue_in: f64,
@@ -340,6 +345,7 @@ struct Current {
 }
 
 pub struct Live {
+    beat_stats: Mutex<BTreeMap<engine::BeatOutcome, u64>>,
     pub id: i64,
     app: Weak<App>,
     station: RwLock<Arc<Station>>,
@@ -396,6 +402,58 @@ pub fn timezone(name: &str) -> Result<TimeZone, String> {
     TimeZone::get(name).map_err(|_| format!("`{name}` is not a time zone"))
 }
 
+#[derive(Debug)]
+struct BeatLibrary {
+    data: HashMap<i64, rustycast_store::BeatData>,
+    mode: engine::BeatMode,
+    adaptive: bool,
+    phrases: bool,
+    fade: f64,
+}
+
+impl rustycast_scheduler::BeatPlanner for BeatLibrary {
+    fn fits(
+        &self,
+        before: rustycast_scheduler::Mix,
+        next: rustycast_scheduler::Mix,
+    ) -> Option<bool> {
+        let request = |m: rustycast_scheduler::Mix| {
+            let data = self.data.get(&m.track)?;
+            let energy = m
+                .energy
+                .zip(m.energy_start)
+                .zip(m.energy_end)
+                .map(|((whole, start), end)| Energy { whole, start, end });
+            Some(TrackRequest {
+                cue_in: f64::from(m.start),
+                cue_out: data.end,
+                mix_at: data.mix_at,
+                crossfade: true,
+                smart: self.adaptive.then(|| m.smart()),
+                beats: Some(Beats {
+                    mode: self.mode,
+                    profiles: data.profiles.clone(),
+                    phrases: if self.phrases && data.beats.bars {
+                        data.phrases.clone()
+                    } else {
+                        vec![]
+                    },
+                    grid: data.beats.grid.clone(),
+                    bars: data.beats.bars,
+                    key: rustycast_media::MusicalKey::from_index(i64::from(m.key?))?,
+                    energy,
+                    mix_at: data.manual,
+                }),
+                ..Default::default()
+            })
+        };
+        if before.key.is_none() || next.key.is_none() || !before.energy_fits(&next) {
+            return Some(false);
+        }
+        Some(beat_match(&request(before)?, &request(next)?, self.fade).is_some())
+    }
+}
+
 fn load_rules(
     store: &Store,
     station: &Station,
@@ -426,7 +484,33 @@ fn load_rules(
     }
     let clockwheels = store.clockwheels(station.id)?.into_iter().filter(|w| w.enabled);
     let settings = &station.settings;
+    let dj = &settings.auto_dj;
+    let beat_planner = if settings.beat_match
+        && settings.crossfade_secs > 0.
+        && dj.beat_mode != engine::BeatMode::Conservative
+    {
+        let mut ids: Vec<_> = playlists
+            .iter()
+            .filter(|p| !p.jingle)
+            .flat_map(|p| p.tracks.iter())
+            .filter(|t| t.mix.reliable_beats && t.mix.key.is_some())
+            .map(|t| t.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        Some(Arc::new(BeatLibrary {
+            data: store.beat_library(&ids)?,
+            mode: dj.beat_mode,
+            fade: settings.crossfade_secs,
+            adaptive: dj.entry.mode.adaptive(),
+            phrases: dj.entry.mode != rustycast_scheduler::EntryMode::Original
+                && dj.entry.align_phrases,
+        }) as Arc<dyn rustycast_scheduler::BeatPlanner>)
+    } else {
+        None
+    };
     let rules = Rules {
+        beat_planner,
         timezone: timezone(&settings.timezone).unwrap_or(TimeZone::UTC),
         closed: settings.closed.clone(),
         separation: settings.separation,
@@ -490,6 +574,7 @@ impl Live {
         let mood = app.store.planner_state(id)?.and_then(|s| s.mood);
         let moods = app.store.moods(id)?;
         let live = Arc::new(Self {
+            beat_stats: Mutex::default(),
             id,
             app: Arc::downgrade(app),
             station: RwLock::new(Arc::new(station)),
@@ -741,6 +826,7 @@ impl Live {
         let has_mp3 =
             station.settings.outputs.iter().any(|o| matches!(o.format, Format::Mp3 { .. }));
         StationStatus {
+            beat_stats: lock(&self.beat_stats).clone(),
             id: self.id,
             slug: slug.clone(),
             name: station.name.clone(),
@@ -1049,12 +1135,24 @@ impl Live {
             let next = self.request(&app, 0, track.clone(), d);
             let cue_in = next.cue_in;
             // Once both songs are known use the same match as playback.
-            let matched = before.as_ref().and_then(|(b, position)| {
-                let m = beat_match(b, &next, settings.crossfade_secs)?;
-                (m.start >= *position).then_some(m)
-            });
+            let decision = before
+                .as_ref()
+                .filter(|(b, _)| {
+                    settings.beat_match
+                        && settings.crossfade_secs > 0.
+                        && b.crossfade
+                        && next.crossfade
+                })
+                .map(|(b, position)| {
+                    let m = engine::plan_beats(b, &next, settings.crossfade_secs)?;
+                    if m.start < *position {
+                        return Err(engine::BeatOutcome::Late);
+                    }
+                    Ok(m)
+                });
+            let matched = decision.and_then(Result::ok);
             if let (Some(m), Some((_, position))) = (matched, &before) {
-                at = previous + Duration::from_secs_f64(m.start - position);
+                at = previous + Duration::from_secs_f64(m.starts_in(*position));
             }
             let preview = before.as_ref().and_then(|(old, position)| {
                 if !old.crossfade || !next.crossfade {
@@ -1082,6 +1180,7 @@ impl Live {
                     from_time: matched.map_or(position + delay.mix.as_secs_f64(), |m| m.start),
                     overlap,
                     speed: matched.map_or(1., |m| m.speed),
+                    outgoing_speed: matched.map_or(1., |m| m.outgoing),
                     bass_swap: plan.bass_swap,
                     from_gain: old.playback_gain_db(&dsp),
                     to_gain: next.playback_gain_db(&dsp),
@@ -1107,6 +1206,7 @@ impl Live {
                 key: track.key.value.map(String::from),
                 energy: track.energy.value,
                 beat_match: matched.is_some(),
+                beat_outcome: decision.map(|d| d.map_or_else(|e| e, engine::BeatMatch::outcome)),
                 source: d.source,
                 playlist: d
                     .source
@@ -1210,6 +1310,9 @@ impl Live {
                 }
             }
             StationEvent::Mixer(MixerEvent::Silence) => {}
+            StationEvent::Mixer(MixerEvent::Beat(outcome)) => {
+                *lock(&self.beat_stats).entry(outcome).or_default() += 1;
+            }
             StationEvent::State(state) => {
                 if state == StationState::Idle {
                     app.alert(&silent, AlertKind::StationSilent, Some(self.id), self.name());
@@ -1332,15 +1435,25 @@ impl Live {
             let e = track.energy;
             let energy = e.value.zip(d.entry.map(|point| point.energy).or(e.start)).zip(e.end);
             let cfg = settings.auto_dj.entry;
+            let mode = settings.auto_dj.beat_mode;
+            let structure = if mode != engine::BeatMode::Conservative
+                || cfg.align_phrases && cfg.mode != rustycast_scheduler::EntryMode::Original
+            {
+                app.store.structure(track.id).unwrap_or_default()
+            } else {
+                Default::default()
+            };
             let phrases = if cfg.mode != rustycast_scheduler::EntryMode::Original
                 && cfg.align_phrases
                 && beats.bars
             {
-                app.store.structure(track.id).unwrap_or_default().phrases
+                structure.phrases
             } else {
                 Vec::new()
             };
             Some(Beats {
+                mode,
+                profiles: structure.profiles.into(),
                 phrases,
                 grid: beats.grid,
                 bars: beats.bars,

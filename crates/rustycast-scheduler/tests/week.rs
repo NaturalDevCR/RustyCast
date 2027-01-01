@@ -63,6 +63,7 @@ fn rules(playlists: Vec<Playlist>) -> Rules {
         dj: AutoDj::default(),
         crossfade: 0.0,
         beat_match: false,
+        beat_planner: None,
     }
 }
 

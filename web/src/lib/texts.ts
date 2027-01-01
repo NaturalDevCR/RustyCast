@@ -793,9 +793,46 @@ export const texts = {
   ],
   'beat_match.enable': ['Match beats', 'Igualar beats'],
   'beat_match.hint': [
-    'When two songs fit by tempo, key and energy, the new one comes in at the speed of the other, beat on beat, and then returns to its own. A crossfade of 8 seconds or more sounds best.',
-    'Cuando dos canciones encajan por tempo, tonalidad y energía, la nueva entra a la velocidad de la otra, golpe sobre golpe, y luego vuelve a la suya. Suena mejor con un crossfade de 8 segundos o más.',
+    'Align beats without changing pitch. Try a crossfade of 8 seconds or more.',
+    'Sincroniza los golpes sin cambiar el tono. Prueba un crossfade de 8 segundos o más.',
   ],
+  'beat_match.mode': ['Beat matching mode', 'Modo de sincronización'],
+  'beat_match.help.conservative': [
+    'Adjust only the incoming song, up to 6%. Require compatible keys.',
+    'Ajusta solo la canción que entra hasta un 6 %. Requiere tonalidades compatibles.',
+  ],
+  'beat_match.help.smart': [
+    'Keep existing matches. If needed, try another bar, a shorter overlap or a gradual tempo change on both songs. Percussive passages can bridge different keys.',
+    'Conserva las mezclas que ya encajan. Si hace falta, prueba otro compás, acorta la mezcla o ajusta gradualmente ambos tempos. La percusión puede unir tonalidades distintas.',
+  ],
+  'beat_match.help.dj': [
+    'Use Smart transitions and give beat alignment more weight when choosing songs.',
+    'Usa la sincronización inteligente y da más prioridad a los beats al elegir canciones.',
+  ],
+  'beat_match.stats': [
+    'Beats aligned · {matched} of {total}',
+    'Beats sincronizados · {matched} de {total}',
+  ],
+  'beat_match.session': [
+    'Live transitions since startup, excluding skips and jingles.',
+    'Transiciones al aire desde el arranque, sin saltos ni cuñas.',
+  ],
+  'beat_match.aligned': [
+    'Incoming tempo adjusted or already aligned',
+    'Tempo ajustado en la entrada o ya alineado',
+  ],
+  'beat_match.shared_tempo': ['Shared tempo', 'Tempo compartido'],
+  'beat_match.grid': [
+    'Missing analysis or unstable beats',
+    'Falta análisis o el ritmo es inestable',
+  ],
+  'beat_match.key': ['Conflicting keys', 'Tonalidades incompatibles'],
+  'beat_match.energy': ['Energy gap', 'Diferencia de energía'],
+  'beat_match.tempo': ['Tempo gap', 'Diferencia de tempo'],
+  'beat_match.timing': ['No suitable overlap', 'Sin tiempo suficiente para mezclar'],
+  'beat_match.vocals': ['Overlapping voices', 'Cruce de voces'],
+  'beat_match.ending': ['Preserved ending or direct entry', 'Final protegido o entrada directa'],
+  'beat_match.late': ['Not ready in time', 'Preparación tardía'],
   'beat_match.short': [
     'With this crossfade there is hardly time to match beats.',
     'Con este crossfade casi no hay tiempo para igualar beats.',

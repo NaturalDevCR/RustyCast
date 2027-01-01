@@ -676,7 +676,7 @@ impl Planner {
             *songs = songs.saturating_add(1);
         }
         self.state.songs_since_request = self.state.songs_since_request.saturating_add(1);
-        self.state.last_mix = track.mix;
+        self.state.last_mix = Mix { track: track.id, ..track.mix };
         self.state.last_mix.continuous = true;
         self.recent.push_back(Played {
             at: now,

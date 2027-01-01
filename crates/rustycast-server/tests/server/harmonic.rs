@@ -165,6 +165,7 @@ fn the_queue_says_where_beats_will_match() {
         let fits =
             !pair.iter().any(|x| odd.contains(&x["track"])) || pair[0]["track"] == pair[1]["track"];
         assert_eq!(pair[1]["beat_match"], fits, "{pair:?}");
+        assert_eq!(pair[1]["beat_outcome"] == "aligned", fits);
     }
     // Only the last song and the first one fit, once in every round.
     assert!(matched(&songs) >= 4, "{songs:?}");
@@ -184,6 +185,72 @@ fn the_queue_says_where_beats_will_match() {
     let meet = |w: &&[Value]| w[0]["track"] == before_calm && w[1]["track"] == odd[1];
     let pairs: Vec<_> = now.windows(2).filter(meet).collect();
     assert!(pairs.len() >= 4 && pairs.iter().all(|w| w[1]["beat_match"] == true), "{pairs:?}");
+}
+
+#[test]
+fn the_dj_checks_the_real_grid_before_choosing_a_shared_tempo() {
+    let s = Server::new();
+    let admin = s.admin();
+    let id = s.station(&admin);
+    let tracks = s.api(&admin, "GET", "/tracks?sort=title", Value::Null).ok()["tracks"].clone();
+    // Leave two viable tracks, since the last playlist draw cannot repeat.
+    // The other four look ideal by BPM but have no beats in their openings.
+    for (i, t) in tracks.as_array().unwrap().iter().enumerate() {
+        let bpm = if matches!(i, 1 | 2) { 132. } else { 120. };
+        let result = AnalysisResult {
+            duration: 120.,
+            lufs: Some(-14.),
+            true_peak: -1.,
+            cue: CuePoints { cue_in: Some(0.), cue_out: Some(120.), mix_at: Some(119.) },
+            waveform: vec![0; 1000],
+            fingerprint: vec![],
+            content_hash: vec![i as u8; 32],
+            rhythm: Rhythm {
+                bpm: Some(bpm),
+                bpm_confidence: 0.9,
+                key: MusicalKey::parse("8A"),
+                key_confidence: 0.8,
+                grid: Grid::steady(bpm as f32, if matches!(i, 1 | 2) { 0.1 } else { 40.1 }),
+                bar_confidence: 0.9,
+                ..Default::default()
+            },
+            tag_bpm: None,
+            tag_key: None,
+        };
+        s.app
+            .store
+            .save_analysis(t["id"].as_i64().unwrap(), t["path"].as_str().unwrap(), &result)
+            .unwrap();
+    }
+    let lists = format!("/stations/{id}/playlists");
+    let mut list = s.api(&admin, "GET", &lists, Value::Null).ok()[0].clone();
+    list["settings"]["order"] = json!("weighted");
+    s.api(&admin, "PUT", &format!("{lists}/{}", list["id"]), list).ok();
+    let path = format!("/stations/{id}/settings");
+    let mut body = s.api(&admin, "GET", &path, Value::Null).ok();
+    body["settings"]["beat_match"] = json!(true);
+    body["settings"]["crossfade_secs"] = json!(8.);
+    body["settings"]["separation"] =
+        json!({"track_minutes":0,"artist_minutes":0,"title_minutes":0});
+    body["settings"]["auto_dj"]["lookahead"] = json!(1);
+    s.api(&admin, "PUT", &path, body).ok();
+    let queue = format!("/stations/{id}/queue");
+    s.api(&admin, "POST", &queue, json!({"track":tracks[0]["id"]})).ok();
+    let q = s.api(&admin, "GET", &format!("{queue}?count=6"), Value::Null).ok();
+    let index = q.as_array().unwrap().iter().position(|t| t["source"]["type"] == "queue").unwrap();
+    let selected = &q[index + 1];
+    assert_eq!(selected["bpm"], 132., "{q}");
+    assert_eq!(selected["reason"], "beats");
+    assert_eq!(selected["beat_outcome"], "shared_tempo");
+    let preview = &selected["preview"];
+    assert!(
+        (preview["outgoing_speed"].as_f64().unwrap() * 120.
+            - preview["speed"].as_f64().unwrap() * 132.)
+            .abs()
+            < 0.001
+    );
+    // Reading the forecast never records a live transition.
+    assert_eq!(s.status(&admin, id)["beat_stats"], json!({}));
 }
 
 #[test]
@@ -226,6 +293,7 @@ fn planning_settings_are_checked_saved_and_explained() {
     let path = format!("/stations/{id}/settings");
     let mut station = s.api(&admin, "GET", &path, Value::Null).ok();
     let dj = &mut station["settings"]["auto_dj"];
+    assert_eq!(dj["beat_mode"], "smart");
     assert_eq!(dj["use_votes"], false);
     assert_eq!(dj["lookahead"], 5);
     let mut body = station.clone();
@@ -242,7 +310,7 @@ fn planning_settings_are_checked_saved_and_explained() {
     s.api(&admin, "PUT", &format!("/stations/{id}/playlists/{list_id}"), list).ok();
     body["settings"]["auto_dj"] = json!({
         "entry":station["settings"]["auto_dj"]["entry"],
-        "lookahead":8, "align_hour":true, "bass_swap":true,
+        "beat_mode":"dj", "lookahead":8, "align_hour":true, "bass_swap":true,
         "use_votes":true,"minimum_votes":4, "emergency_playlist":list_id,
         "energy":[{"start":4.0,"end":11.0,"window":{"from":"20:00","to":"23:00","days":[]}}]
     });
